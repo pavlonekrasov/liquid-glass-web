@@ -670,14 +670,16 @@ export function GlassContainer({
     };
   }, [enableCssUnion, syncUnion, stage.layoutVersion]);
 
-  // Rebake when the material config changes
+  // Rebake when the material config changes by value. The config object is re-resolved
+  // whenever a parent passes a new `optics` object, so its identity alone says nothing.
+  const configKey = useMemo(() => JSON.stringify(stage.config), [stage.config]);
   useEffect(() => {
     if (!enableCssUnion || !lastRenderedRef.current) return;
     motionDispCacheRef.current = null;
     bakeSettledDisplacement();
   }, [
     enableCssUnion,
-    stage.config,
+    configKey,
     stage.reducedMotion,
     stage.capabilities.moreContrast,
     bakeSettledDisplacement,
