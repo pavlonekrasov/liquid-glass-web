@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import { GLASS_PHYSICS } from "../core/motion.ts";
+import type { RgbColor } from "../core/color.ts";
 import {
   bakeBodyOverlay,
   bakeLightOverlay,
@@ -18,6 +19,7 @@ import {
   type GlassOptics,
   type LensPart,
   type LensRect,
+  type Srgba,
 } from "../core/optics.ts";
 import type { Tile } from "../core/overlay.ts";
 import type { ResolvedGlassConfig } from "../core/presets.ts";
@@ -300,6 +302,21 @@ function buildFilterNode(
   };
 }
 
+/**
+ * Keeps a color's identity while its channels stay the same. Configs are re-resolved
+ * whenever a parent passes a new `optics` object (often every render), and each resolve
+ * builds fresh color objects; without this the bake effect re-encodes every tile.
+ */
+function useStableRgb(color: RgbColor): RgbColor {
+  const { r, g, b } = color;
+  return useMemo(() => ({ r, g, b }), [r, g, b]);
+}
+
+function useStableSrgba(color: Srgba): Srgba {
+  const { r, g, b, a } = color;
+  return useMemo(() => ({ r, g, b, a }), [r, g, b, a]);
+}
+
 function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(false);
   useEffect(() => {
@@ -406,6 +423,9 @@ export function useLiquidGlass(
       ? Math.min(LOUPE_RING_MAX, config.edgeRingAlpha + LOUPE_RING_BUMP)
       : config.edgeRingAlpha;
   const borderWidth = edgeAlpha > 0.005 ? 1 : 0;
+  const tintColor = useStableRgb(config.tintColor);
+  const highlightColor = useStableSrgba(config.highlightColor);
+  const shadeColor = useStableSrgba(config.shadeColor);
 
   const applyFilterScale = useCallback((s: number, dispersion: number) => {
     const f = filterRef.current;
@@ -466,8 +486,8 @@ export function useLiquidGlass(
       lift: config.lightLift,
       exponent: config.lightExponent,
       backBounce: config.backBounce,
-      highlight: config.highlightColor,
-      shade: config.shadeColor,
+      highlight: highlightColor,
+      shade: shadeColor,
     };
     const isOpaqueSheet = activeTintAlpha > 0.5;
     const lightRadius = isOpaqueSheet ? innerRadius : outerRadius;
@@ -503,7 +523,7 @@ export function useLiquidGlass(
       el.style.setProperty("--lgw-body-mask", `url("${bakedBody}")`);
       el.style.setProperty(
         "--lgw-body-color",
-        `rgb(${config.tintColor.r} ${config.tintColor.g} ${config.tintColor.b})`,
+        `rgb(${tintColor.r} ${tintColor.g} ${tintColor.b})`,
       );
       el.style.setProperty("--lgw-body-inset", `${borderWidth}px`);
     }
@@ -662,10 +682,10 @@ export function useLiquidGlass(
     config.lightLift,
     config.lightExponent,
     config.backBounce,
-    config.highlightColor,
-    config.shadeColor,
+    highlightColor,
+    shadeColor,
     config.rimAlphaMin,
-    config.tintColor,
+    tintColor,
     config.saturate,
     config.brightness,
     config.contrast,
