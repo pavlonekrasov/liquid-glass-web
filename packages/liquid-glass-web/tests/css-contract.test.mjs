@@ -53,4 +53,22 @@ test("library CSS enforces -webkit-backdrop-filter order, border-radius: inherit
     /\.lgw-chrome\s+\.lgw-glass-surface:not\(\.lgw-loupe\):not\(\.lgw-switch__loupe\):not\(\.lgw-slider__loupe\)/,
     ".lgw-chrome must exclude .lgw-loupe overlays from pointer-events: auto so active-tab scrubbing works",
   );
+
+  // Cross-tier .interactive() touch glow layer must stay non-interactive, clipped, z-index >= 0 (z-index: -1 stalls Chromium ~410ms), hidden on Tier 0 and a11y fallbacks
+  const touchGlowBlock = /\.lgw-touch-glow\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(
+    css,
+    /\.lgw-touch-glow\s*\{[^}]*pointer-events:\s*none[^}]*border-radius:\s*inherit/s,
+    ".lgw-touch-glow must set pointer-events: none and border-radius: inherit",
+  );
+  assert.equal(
+    /z-index:\s*-/.test(touchGlowBlock),
+    false,
+    ".lgw-touch-glow must NOT use negative z-index (stalls Chromium backdrop-filter compositor ~410ms)",
+  );
+  assert.match(
+    css,
+    /\[data-hic-webgl="true"\][\s\S]*?\.lgw-touch-glow[\s\S]*?visibility:\s*hidden/,
+    "Tier 0 WebGL2 already draws touch glow so DOM .lgw-touch-glow must be hidden there",
+  );
 });

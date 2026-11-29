@@ -12,6 +12,7 @@ import {
 } from "react";
 import { DialRoot, useDialKitController } from "dialkit";
 import {
+  GLASS_MOTION_PRESETS,
   GLASS_VARIANTS,
   GlassContainer,
   GlassOrb,
@@ -24,6 +25,7 @@ import {
   parseCssColor,
   type CssColorFormat,
   type GlassEnginePreference,
+  type GlassMotionPreset,
   type GlassShapeProfile,
   type GlassTabBarDiagnostics,
   type GlassTabItem,
@@ -117,6 +119,7 @@ export function MaterialLab() {
   const ctrl = useDialKitController(
     "Liquid Glass Lab",
     {
+      "export code": { type: "action" as const, label: "Export code" },
       Scene: {
         backdrop: {
           type: "select" as const,
@@ -171,6 +174,18 @@ export function MaterialLab() {
         shadow: [0.13, 0, 0.25, 0.01] as [number, number, number, number],
       },
       Motion: {
+        feel: {
+          type: "select" as const,
+          options: [
+            { value: "snappy", label: "Snappy" },
+            { value: "smooth", label: "Smooth" },
+            { value: "bouncy", label: "Bouncy" },
+          ],
+          default: "snappy",
+        },
+        response: [0.36, 0.2, 0.7, 0.02] as [number, number, number, number],
+        bounce: [0.14, 0, 0.4, 0.02] as [number, number, number, number],
+        elasticity: [1.0, 0, 1.5, 0.05] as [number, number, number, number],
         "merge radius": [22, 0, 36, 1] as [number, number, number, number],
         "interactive glow": true,
         "press compression": true,
@@ -189,7 +204,6 @@ export function MaterialLab() {
           default: "auto",
         },
       },
-      "export code": { type: "action" as const, label: "Export code" },
     },
     {
       id: "liquid-glass-material-lab",
@@ -206,6 +220,7 @@ export function MaterialLab() {
   const d = ctrl.values;
   const variant = d.Material.variant as GlassVariant;
   const profile = d.Material.profile as GlassShapeProfile;
+  const motionFeel = d.Motion.feel as GlassMotionPreset;
   const enginePref = d.Engine.engine as GlassEnginePreference;
   const backdrop = d.Scene.backdrop as LabBackdropId;
   const parkedLoupe = d.Scene["park loupe"];
@@ -222,6 +237,7 @@ export function MaterialLab() {
 
   // URL overrides, read once on mount (shareable links and the verify scripts)
   const initializedQueryRef = useRef(false);
+  const pendingUrlTintRef = useRef<{ tint: string; format: CssColorFormat | null } | null>(null);
   useEffect(() => {
     if (initializedQueryRef.current) return;
     initializedQueryRef.current = true;
@@ -235,6 +251,7 @@ export function MaterialLab() {
     const qFused = params.get("fused");
     const qTint = params.get("tint");
     const qTintFormat = params.get("tintFormat");
+    const qMotion = params.get("motion");
 
     if (
       qEngine === "auto" ||
@@ -254,8 +271,10 @@ export function MaterialLab() {
     ) {
       ctrl.setValue("Scene.backdrop", qBackdrop);
     }
-    if (qVariant === "regular" || qVariant === "clear" || qVariant === "tinted") {
-      ctrl.setValue("Material.variant", qVariant);
+    const validVariant =
+      qVariant === "regular" || qVariant === "clear" || qVariant === "tinted" ? qVariant : null;
+    if (validVariant) {
+      ctrl.setValue("Material.variant", validVariant);
     }
     if (qProfile === "circle" || qProfile === "c2squircle" || qProfile === "squircle") {
       ctrl.setValue("Material.profile", qProfile);
@@ -263,14 +282,25 @@ export function MaterialLab() {
     if (qPaused === "1" || qPaused === "true") ctrl.setValue("Scene.pause plasma", true);
     if (qParked === "1" || qParked === "true") ctrl.setValue("Scene.park loupe", true);
     if (qFused === "1" || qFused === "true") ctrl.setValue("Scene.fuse orb", true);
+    const validTintFormat = TINT_FORMATS.some((f) => f.value === qTintFormat)
+      ? (qTintFormat as CssColorFormat)
+      : null;
     const tint = qTint ? parseCssColor(qTint) : null;
     if (qTint && tint) {
       const written = cssColorFormat(qTint);
-      ctrl.setValue("Material.tint", isPickerFormat(written) ? qTint : formatCssColor(tint, "hex"));
-      if (written) ctrl.setValue("Material.tint format", written);
+      const nextTint = isPickerFormat(written) ? qTint : formatCssColor(tint, "hex");
+      const nextFormat = validTintFormat ?? written;
+      ctrl.setValue("Material.tint", nextTint);
+      if (nextFormat) ctrl.setValue("Material.tint format", nextFormat);
+      // Preserve an explicit URL tint when the variant-reset effect applies the URL variant's other defaults.
+      if (validVariant && validVariant !== "regular") {
+        pendingUrlTintRef.current = { tint: nextTint, format: nextFormat };
+      }
+    } else if (validTintFormat) {
+      ctrl.setValue("Material.tint format", validTintFormat);
     }
-    if (TINT_FORMATS.some((f) => f.value === qTintFormat)) {
-      ctrl.setValue("Material.tint format", qTintFormat as CssColorFormat);
+    if (qMotion === "snappy" || qMotion === "smooth" || qMotion === "bouncy") {
+      ctrl.setValue("Motion.feel", qMotion);
     }
   }, [ctrl]);
 
@@ -310,9 +340,12 @@ export function MaterialLab() {
     prevVariantRef.current = variant;
     const seed = GLASS_VARIANTS[variant];
     const keep = pickerFormatRef.current;
+    const urlTint = pendingUrlTintRef.current;
+    pendingUrlTintRef.current = null;
     ctrl.setValues({
       Material: {
-        tint: formatCssColor(seed.tintColor, isPickerFormat(keep) ? keep : "hex"),
+        tint: urlTint ? urlTint.tint : formatCssColor(seed.tintColor, isPickerFormat(keep) ? keep : "hex"),
+        ...(urlTint?.format ? { "tint format": urlTint.format } : {}),
         frost: seed.blur,
         "body opacity": seed.tintAlpha,
       },
@@ -328,10 +361,29 @@ export function MaterialLab() {
     });
   }, [variant, ctrl]);
 
-  // H hides every control. P and M are DialKit shortcuts on the Scene toggles.
+  // Changing the motion feel seeds the spring and elasticity sliders for that preset
+  const prevMotionFeelRef = useRef<GlassMotionPreset>(motionFeel);
+  useEffect(() => {
+    if (prevMotionFeelRef.current === motionFeel) return;
+    prevMotionFeelRef.current = motionFeel;
+    const seed = GLASS_MOTION_PRESETS[motionFeel];
+    ctrl.setValues({
+      Motion: {
+        response: seed.response,
+        bounce: seed.bounce,
+        elasticity: seed.elasticity,
+      },
+    });
+  }, [motionFeel, ctrl]);
+
+  // H hides every control (ignored while Export modal is open). P and M are DialKit shortcuts on the Scene toggles.
+  const exportOpenRef = useRef(exportOpen);
+  useEffect(() => {
+    exportOpenRef.current = exportOpen;
+  });
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (exportOpenRef.current || e.metaKey || e.ctrlKey || e.altKey) return;
       const t = e.target;
       if (
         t instanceof HTMLInputElement ||
@@ -358,21 +410,58 @@ export function MaterialLab() {
     [],
   );
 
+  const ior = d.Optics["refractive index"];
+  const bezel = d.Optics.bezel;
+  const thickness = d.Optics.thickness;
+  const bodyOpacity = d.Material["body opacity"];
+  const lightAngle = d["Light and shadow"]["light angle"];
+  const specular = d["Light and shadow"].specular;
+  const backBounce = d["Light and shadow"]["back bounce"];
+  const shadowStrength = d["Light and shadow"].shadow;
+  const pressCompression = d.Motion["press compression"];
+
   const opticsOverride = useMemo(
     () => ({
-      ior: d.Optics["refractive index"],
-      bezel: d.Optics.bezel,
-      thickness: d.Optics.thickness,
+      ior,
+      bezel,
+      thickness,
       tintColor: tintCss,
-      bodyOpacity: d.Material["body opacity"],
-      lightAngle: d["Light and shadow"]["light angle"],
-      specular: d["Light and shadow"].specular,
-      backBounce: d["Light and shadow"]["back bounce"],
-      shadowStrength: d["Light and shadow"].shadow,
-      pressCompression: d.Motion["press compression"],
+      bodyOpacity,
+      lightAngle,
+      specular,
+      backBounce,
+      shadowStrength,
+      pressCompression,
       edgeRingLight: variant !== "tinted" && backdrop !== "feed" && backdrop !== "grid",
     }),
-    [d, tintCss, variant, backdrop],
+    [
+      ior,
+      bezel,
+      thickness,
+      tintCss,
+      bodyOpacity,
+      lightAngle,
+      specular,
+      backBounce,
+      shadowStrength,
+      pressCompression,
+      variant,
+      backdrop,
+    ],
+  );
+
+  const motionResponse = d.Motion.response;
+  const motionBounce = d.Motion.bounce;
+  const motionElasticity = d.Motion.elasticity;
+
+  const motionConfig = useMemo(
+    () => ({
+      preset: motionFeel,
+      response: motionResponse,
+      bounce: motionBounce,
+      elasticity: motionElasticity,
+    }),
+    [motionFeel, motionResponse, motionBounce, motionElasticity],
   );
 
   const exportConfig: ExportableLabConfig = {
@@ -381,20 +470,24 @@ export function MaterialLab() {
     adaptiveContrast: d.Material["adaptive contrast"],
     tintColor: tintCss,
     frost: d.Material.frost,
-    bodyOpacity: d.Material["body opacity"],
+    bodyOpacity,
     refraction: d.Optics.refraction,
-    ior: d.Optics["refractive index"],
-    bezel: d.Optics.bezel,
-    thickness: d.Optics.thickness,
+    ior,
+    bezel,
+    thickness,
     loupeDispersion: d.Optics.dispersion,
-    lightAngle: d["Light and shadow"]["light angle"],
-    specular: d["Light and shadow"].specular,
-    backBounce: d["Light and shadow"]["back bounce"],
-    shadowStrength: d["Light and shadow"].shadow,
+    lightAngle,
+    specular,
+    backBounce,
+    shadowStrength,
     mergeRadius: d.Motion["merge radius"],
     fuseOrb,
     interactiveGlow: d.Motion["interactive glow"],
-    pressCompression: d.Motion["press compression"],
+    pressCompression,
+    motionPreset: motionFeel,
+    motionResponse,
+    motionBounce,
+    motionElasticity,
     engine: enginePref,
   };
 
@@ -461,6 +554,7 @@ export function MaterialLab() {
         frost={d.Material.frost}
         interactive={d.Motion["interactive glow"]}
         adaptiveContrast={d.Material["adaptive contrast"]}
+        motion={motionConfig}
         optics={opticsOverride}
         continuousScene={backdrop === "plasma" && !plasmaPaused}
         sceneKey={`${backdrop}-${plasmaPaused ? "p" : "r"}`}

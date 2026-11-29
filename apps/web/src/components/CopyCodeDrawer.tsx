@@ -3,168 +3,70 @@
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
-  cssColorFormat,
-  parseCssColor,
-  type GlassEnginePreference,
-  type GlassShapeProfile,
-  type GlassVariant,
-} from "@pavlonekrasov/liquid-glass-web";
+  exportFilename,
+  generateLabCode,
+  generateLabPrompt,
+  type ExportableLabConfig,
+  type ExportFormat,
+  type ExportScope,
+} from "../lib/labExport";
 import "./CopyCodeDrawer.css";
 
-export interface ExportableLabConfig {
-  variant: GlassVariant;
-  profile: GlassShapeProfile;
-  adaptiveContrast: boolean;
-  tintColor: string;
-  frost: number;
-  bodyOpacity: number;
-  refraction: number;
-  ior: number;
-  bezel: number;
-  thickness: number;
-  loupeDispersion: number;
-  lightAngle: number;
-  specular: number;
-  backBounce: number;
-  shadowStrength: number;
-  mergeRadius: number;
-  fuseOrb: boolean;
-  interactiveGlow: boolean;
-  pressCompression: boolean;
-  engine: GlassEnginePreference;
-}
+export type { ExportableLabConfig } from "../lib/labExport";
 
-export type ExportLanguage = "tsx" | "jsx";
-
-interface ExportLanguageOption {
-  readonly id: ExportLanguage;
+interface Option<T extends string> {
+  readonly id: T;
   readonly label: string;
-  readonly filename: string;
 }
 
-const EXPORT_LANGUAGES: readonly ExportLanguageOption[] = [
-  { id: "tsx", label: "TSX", filename: "Example.tsx" },
-  { id: "jsx", label: "JSX", filename: "Example.jsx" },
+const EXPORT_FORMATS: readonly Option<ExportFormat>[] = [
+  { id: "tsx", label: "TSX" },
+  { id: "jsx", label: "JSX" },
+  { id: "prompt", label: "Prompt" },
 ];
 
-/** The default tint written as hex is left out; any other color or syntax is exported as written. */
-function isDefaultTint(tint: string): boolean {
-  const parsed = parseCssColor(tint);
-  if (!parsed || cssColorFormat(tint) !== "hex" || parsed.alpha < 1) return false;
-  return Math.round(parsed.r) === 14 && Math.round(parsed.g) === 18 && Math.round(parsed.b) === 28;
+const EXPORT_SCOPES: readonly Option<ExportScope>[] = [
+  { id: "material", label: "Material only" },
+  { id: "scene", label: "Full scene" },
+];
+
+/** Arrow, Home and End keys move through a row (or radio group) of options; returns the next index or null. */
+function rovingIndex(key: string, index: number, count: number, includeVertical = false): number | null {
+  if (key === "ArrowRight" || (includeVertical && key === "ArrowDown")) return (index + 1) % count;
+  if (key === "ArrowLeft" || (includeVertical && key === "ArrowUp")) return (index - 1 + count) % count;
+  if (key === "Home") return 0;
+  if (key === "End") return count - 1;
+  return null;
 }
 
-export function generateLabCode(c: ExportableLabConfig, language: ExportLanguage = "tsx"): string {
-  const ts = language === "tsx";
-
-  const opticsLines: string[] = [];
-  if (Math.abs(c.ior - 1.5168) > 0.002) opticsLines.push(`  ior: ${c.ior.toFixed(4)},`);
-  if (c.bezel !== 16) opticsLines.push(`  bezel: ${c.bezel},`);
-  if (c.thickness !== 22) opticsLines.push(`  thickness: ${c.thickness},`);
-  if (!isDefaultTint(c.tintColor)) {
-    opticsLines.push(`  tintColor: "${c.tintColor}",`);
+/** Writes text to the clipboard, falling back to an off-screen textarea when navigator.clipboard is blocked. */
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to execCommand fallback (non-HTTPS origins, restricted permissions).
   }
-  if (Math.abs(c.bodyOpacity - 0.18) > 0.01) {
-    opticsLines.push(`  bodyOpacity: ${c.bodyOpacity.toFixed(2)},`);
+  const active = document.activeElement as HTMLElement | null;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "-9999px";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
   }
-  if (c.lightAngle !== -125) opticsLines.push(`  lightAngle: ${c.lightAngle},`);
-  if (Math.abs(c.specular - 0.82) > 0.01) {
-    opticsLines.push(`  specular: ${c.specular.toFixed(2)},`);
-  }
-  if (Math.abs(c.backBounce - 0.55) > 0.01) {
-    opticsLines.push(`  backBounce: ${c.backBounce.toFixed(2)},`);
-  }
-  if (Math.abs(c.shadowStrength - 0.13) > 0.005) {
-    opticsLines.push(`  shadowStrength: ${c.shadowStrength.toFixed(2)},`);
-  }
-  if (!c.pressCompression) opticsLines.push(`  pressCompression: false,`);
-  const hasOptics = opticsLines.length > 0;
-
-  const typeImports = hasOptics ? "GlassOpticsOverride, GlassTabItem" : "GlassTabItem";
-  const imports = [
-    `"use client";`,
-    ``,
-    `import { useState } from "react";`,
-    ...(ts ? [`import type { ReactNode } from "react";`] : []),
-    `import {`,
-    `  GlassStage,`,
-    `  GlassContainer,`,
-    `  GlassTabBar,`,
-    `  GlassOrb,`,
-    `  GlassSwitch,`,
-    `  GlassSlider,`,
-    `} from "@pavlonekrasov/liquid-glass-web";`,
-    ...(ts ? [`import type { ${typeImports} } from "@pavlonekrasov/liquid-glass-web";`] : []),
-    `import "@pavlonekrasov/liquid-glass-web/styles.css";`,
-  ].join("\n");
-
-  const tabsDecl = `const tabs${ts ? ": readonly GlassTabItem[]" : ""} = [
-  { id: "home", label: "Home" },
-  { id: "browse", label: "Browse" },
-  { id: "library", label: "Library" },
-];`;
-
-  const opticsDecl = hasOptics
-    ? `\n\nconst optics${ts ? ": GlassOpticsOverride" : ""} = {\n${opticsLines.join("\n")}\n};`
-    : "";
-
-  const propsDecl = ts
-    ? `\n\ninterface ExampleProps {
-  /** Scrollable page content that the glass chrome refracts. */
-  children: ReactNode;
-}`
-    : "";
-
-  const state = (type: string) => (ts ? `<${type}>` : "");
-  const opticsProp = hasOptics ? `\n            optics={optics}` : "";
-
-  return `${imports}
-
-${tabsDecl}${opticsDecl}${propsDecl}
-
-export function Example({ children }${ts ? ": ExampleProps" : ""}) {
-  const [activeTab, setActiveTab] = useState${state("string")}("home");
-  const [orbFused, setOrbFused] = useState${state("boolean")}(${c.fuseOrb});
-  const [enabled, setEnabled] = useState${state("boolean")}(true);
-  const [level, setLevel] = useState${state("number")}(0.5);
-
-  return (
-    <GlassStage engine="${c.engine}">
-      {children}
-
-      <GlassStage.Chrome>
-        <GlassContainer id="nav" mergeRadius={${c.mergeRadius}}>
-          <GlassTabBar
-            variant="${c.variant}"
-            shapeProfile="${c.profile}"
-            refraction={${c.refraction.toFixed(2)}}
-            dispersion={${c.loupeDispersion.toFixed(2)}}
-            frost={${c.frost.toFixed(1)}}
-            interactive={${c.interactiveGlow}}
-            adaptiveContrast={${c.adaptiveContrast}}${opticsProp}
-            items={tabs}
-            value={activeTab}
-            onChange={setActiveTab}
-          />
-          <GlassOrb
-            merged={orbFused}
-            onClick={() => setOrbFused((v) => !v)}
-            aria-label="Search"
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
-              <circle cx="11" cy="11" r="7" />
-              <path d="m20 20-3.5-3.5" />
-            </svg>
-          </GlassOrb>
-        </GlassContainer>
-
-        <GlassSwitch checked={enabled} onCheckedChange={setEnabled} aria-label="Enabled" />
-        <GlassSlider value={level} onValueChange={setLevel} aria-label="Level" />
-      </GlassStage.Chrome>
-    </GlassStage>
-  );
-}
-`;
+  document.body.removeChild(textarea);
+  active?.focus?.();
+  return ok;
 }
 
 export function CopyCodeDrawer({
@@ -176,11 +78,17 @@ export function CopyCodeDrawer({
   config: ExportableLabConfig;
   onClose: () => void;
 }) {
-  const [copied, setCopied] = useState(false);
-  const [language, setLanguage] = useState<ExportLanguage>("tsx");
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const [format, setFormat] = useState<ExportFormat>("tsx");
+  const [scope, setScope] = useState<ExportScope>("material");
   const dialogRef = useRef<HTMLDivElement>(null);
+  const codeRef = useRef<HTMLPreElement>(null);
   const copyTimerRef = useRef<number | null>(null);
-  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const formatRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const scopeRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const isPrompt = format === "prompt";
+  const output = isPrompt ? generateLabPrompt(config, scope) : generateLabCode(config, format, scope);
 
   useEffect(
     () => () => {
@@ -189,60 +97,115 @@ export function CopyCodeDrawer({
     [],
   );
 
-  // Move focus into the dialog, close on Escape, and hand focus back on close.
+  // Reset copy feedback whenever the dialog opens/closes or the exported text changes.
+  useEffect(() => {
+    setCopyStatus("idle");
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, [open, output]);
+
+  // Reset code scroll to top whenever the user switches format/scope or reopens the dialog.
+  useEffect(() => {
+    if (!open || !codeRef.current) return;
+    codeRef.current.scrollTop = 0;
+    codeRef.current.scrollLeft = 0;
+  }, [open, format, scope]);
+
+  // The lab passes a new onClose on every render, and it re-renders while the dialog is open. Reading it from a
+  // ref keeps the effect below tied to `open` alone, so focus isn't pulled back to the dialog on each render.
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+
+  // Move focus into the dialog, keep Tab inside it, isolate underlying shortcuts, close on Escape, and restore focus.
   useEffect(() => {
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
     dialogRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      // Prevent global single-key lab/DialKit shortcuts (h, p, m) from firing behind the modal.
+      if (e.key.length === 1 && e.key !== " " && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.stopPropagation();
+        return;
+      }
+      const dialog = dialogRef.current;
+      if (e.key !== "Tab" || !dialog) return;
+      const focusables = Array.from(
+        dialog.querySelectorAll<HTMLElement>('button:not([disabled]):not([tabindex="-1"]), [tabindex="0"]'),
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      const outside = !dialog.contains(active);
+      if (e.shiftKey && (active === first || active === dialog || outside)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || outside)) {
+        e.preventDefault();
+        first.focus();
+      }
     };
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     return () => {
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
       previous?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
-  const activeLanguage = EXPORT_LANGUAGES.find((l) => l.id === language) ?? EXPORT_LANGUAGES[0];
-  const snippet = generateLabCode(config, activeLanguage.id);
-
-  const selectLanguage = (next: ExportLanguage) => {
-    setLanguage(next);
-    setCopied(false);
+  const resetCopied = () => {
+    setCopyStatus("idle");
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
   };
 
-  const handleTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
-    const count = EXPORT_LANGUAGES.length;
-    let next: number | null = null;
-    if (e.key === "ArrowRight") next = (index + 1) % count;
-    else if (e.key === "ArrowLeft") next = (index - 1 + count) % count;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = count - 1;
+  const selectFormat = (next: ExportFormat) => {
+    setFormat(next);
+    resetCopied();
+  };
+
+  const selectScope = (next: ExportScope) => {
+    setScope(next);
+    resetCopied();
+  };
+
+  const handleFormatKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    const next = rovingIndex(e.key, index, EXPORT_FORMATS.length, false);
     if (next === null) return;
     e.preventDefault();
-    selectLanguage(EXPORT_LANGUAGES[next].id);
-    tabRefs.current[next]?.focus();
+    selectFormat(EXPORT_FORMATS[next].id);
+    formatRefs.current[next]?.focus();
+  };
+
+  const handleScopeKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    const next = rovingIndex(e.key, index, EXPORT_SCOPES.length, true);
+    if (next === null) return;
+    e.preventDefault();
+    selectScope(EXPORT_SCOPES[next].id);
+    scopeRefs.current[next]?.focus();
   };
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(snippet);
-      setCopied(true);
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopied(false);
-        copyTimerRef.current = null;
-      }, 1800);
-    } catch {
-      setCopied(false);
-    }
+    const ok = await copyTextToClipboard(output);
+    setCopyStatus(ok ? "copied" : "failed");
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopyStatus("idle");
+      copyTimerRef.current = null;
+    }, 1800);
   };
 
   return (
@@ -257,14 +220,17 @@ export function CopyCodeDrawer({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="lab-drawer__head">
-          <h2 id="lab-export-title">Export code</h2>
+          <div className="lab-drawer__title">
+            <h2 id="lab-export-title">Export</h2>
+            <span className="lab-drawer__filename">{exportFilename(scope, format)}</span>
+          </div>
           <div className="lab-drawer__actions">
             <button
               type="button"
               className="lab-drawer__btn lab-drawer__btn--primary"
               onClick={handleCopy}
             >
-              {copied ? "Copied" : "Copy"}
+              {copyStatus === "copied" ? "Copied" : copyStatus === "failed" ? "Copy failed" : "Copy"}
             </button>
             <button type="button" className="lab-drawer__btn" onClick={onClose}>
               Close
@@ -272,14 +238,14 @@ export function CopyCodeDrawer({
           </div>
         </div>
         <div className="lab-drawer__bar">
-          <div className="lab-drawer__tabs" role="tablist" aria-label="Language">
-            {EXPORT_LANGUAGES.map((option, idx) => {
-              const isSelected = option.id === activeLanguage.id;
+          <div className="lab-drawer__tabs" role="tablist" aria-label="Format">
+            {EXPORT_FORMATS.map((option, idx) => {
+              const isSelected = option.id === format;
               return (
                 <button
                   key={option.id}
                   ref={(el) => {
-                    tabRefs.current[idx] = el;
+                    formatRefs.current[idx] = el;
                   }}
                   id={`lab-export-tab-${option.id}`}
                   type="button"
@@ -288,27 +254,53 @@ export function CopyCodeDrawer({
                   aria-controls="lab-export-code"
                   tabIndex={isSelected ? 0 : -1}
                   className={`lab-drawer__tab${isSelected ? " is-active" : ""}`}
-                  onClick={() => selectLanguage(option.id)}
-                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                  onClick={() => selectFormat(option.id)}
+                  onKeyDown={(e) => handleFormatKeyDown(e, idx)}
                 >
                   {option.label}
                 </button>
               );
             })}
           </div>
-          <span className="lab-drawer__filename">{activeLanguage.filename}</span>
+          <div className="lab-drawer__tabs" role="radiogroup" aria-label="What to export">
+            {EXPORT_SCOPES.map((option, idx) => {
+              const isSelected = option.id === scope;
+              return (
+                <button
+                  key={option.id}
+                  ref={(el) => {
+                    scopeRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  tabIndex={isSelected ? 0 : -1}
+                  className={`lab-drawer__tab lab-drawer__tab--scope${isSelected ? " is-active" : ""}`}
+                  onClick={() => selectScope(option.id)}
+                  onKeyDown={(e) => handleScopeKeyDown(e, idx)}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
         <pre
+          ref={codeRef}
           id="lab-export-code"
-          className="lab-drawer__code"
+          className={`lab-drawer__code${isPrompt ? " lab-drawer__code--prose" : ""}`}
           role="tabpanel"
           tabIndex={0}
-          aria-labelledby={`lab-export-tab-${activeLanguage.id}`}
+          aria-labelledby={`lab-export-tab-${format}`}
         >
-          <code>{snippet}</code>
+          <code>{output}</code>
         </pre>
         <span className="sr-only" role="status" aria-live="polite">
-          {copied ? "Copied to clipboard." : ""}
+          {copyStatus === "copied"
+            ? "Copied to clipboard."
+            : copyStatus === "failed"
+              ? "Could not copy to clipboard."
+              : ""}
         </span>
       </div>
     </div>

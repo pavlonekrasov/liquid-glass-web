@@ -91,3 +91,73 @@ test("the glass budget the skill quotes matches the code", () => {
   assert.match(skill, new RegExp(`\\| Lifted lenses \\| ${loupes} \\(`));
   assert.match(skill, new RegExp(`\\| Fusion groups \\| ${groups} \\|`));
 });
+
+test("the skill's stage-layout advice matches how the stage lays out", () => {
+  const stage = read("../src/primitives/GlassStage.tsx");
+  const css = read("../src/styles/styles.css");
+  const readme = read("../../../README.md");
+  // Chrome is found among the stage's direct children only, so the skill must say to keep it there.
+  assert.match(stage, /for \(const child of Children\.toArray\(children\)\)[\s\S]{0,80}isChromeSlot\(child\)/);
+  assert.match(skill, /direct child of `<GlassStage>`/);
+  // The library positions neither the chrome slot nor (off Tier 0) the stage, so the docs must add a viewport layer.
+  /** The declarations of a top-level `selector { ... }` rule in styles.css. */
+  const rule = (selector) => {
+    const start = css.search(new RegExp(String.raw`(^|\n)${selector.replace(/\./g, String.raw`\.`)} \{`));
+    if (start < 0) return "";
+    return css.slice(css.indexOf("{", start) + 1, css.indexOf("}", start));
+  };
+  assert.match(rule(".lgw-chrome"), /pointer-events: none/, "could not read the .lgw-chrome rule");
+  assert.doesNotMatch(rule(".lgw-chrome"), /position:/, "the library now positions .lgw-chrome: revisit Stage Layout");
+  assert.match(rule(".lgw-stage"), /position: relative/, "the stage is no longer an ordinary block: revisit Stage Layout");
+  assert.match(rule(".lgw-hic-chrome"), /position: absolute/, "Tier 0 chrome is no longer a viewport layer: revisit Stage Layout");
+  for (const [name, doc] of [["SKILL.md", skill], ["README.md", readme]]) {
+    assert.match(doc, /position: tier === "html-in-canvas" \? "absolute" : "fixed"/, `${name} lacks the viewport layer`);
+    assert.match(doc, /onTierChange=\{setTier\}/, `${name} lacks the tier switch`);
+    assert.doesNotMatch(doc, /fixed, full-viewport stage/, `${name} repeats the old layout claim`);
+  }
+});
+
+test("docs chrome overlay sits above GlassScrollEdge and centered docks keep full width", () => {
+  const css = read("../src/styles/styles.css");
+  const readme = read("../../../README.md");
+  const start = css.indexOf(".lgw-scroll-edge {");
+  assert.ok(start >= 0, ".lgw-scroll-edge rule not found in styles.css");
+  const scrollEdgeZ = Number(css.slice(start, css.indexOf("}", start)).match(/z-index:\s*(\d+)/)?.[1]);
+  assert.ok(Number.isFinite(scrollEdgeZ), "could not parse .lgw-scroll-edge z-index");
+
+  for (const [name, doc] of [
+    ["SKILL.md", skill],
+    ["README.md", readme],
+  ]) {
+    const zMatch = doc.match(/position: tier === "html-in-canvas" \? "absolute" : "fixed"[\s\S]{0,120}zIndex:\s*(\d+)/);
+    assert.ok(zMatch, `${name} lacks overlay zIndex`);
+    assert.ok(
+      Number(zMatch[1]) > scrollEdgeZ,
+      `${name} overlay zIndex (${zMatch[1]}) must exceed .lgw-scroll-edge z-index (${scrollEdgeZ})`,
+    );
+    const dockMatch = doc.match(/const dock: CSSProperties = \{([\s\S]*?)\};/);
+    assert.ok(dockMatch, `${name} lacks const dock example`);
+    assert.match(dockMatch[1], /width:\s*"max-content"/, `${name} centered dock needs width: "max-content" so left: 50% doesn't shrink it to 50vw`);
+    assert.match(dockMatch[1], /maxWidth:/, `${name} centered dock needs maxWidth for narrow screens`);
+  }
+  assert.doesNotMatch(readme, /\bTSX ot JSX\b/, "README.md has a 'TSX ot JSX' typo");
+});
+
+test("SKILL.md /core import example only names real exports of src/core", () => {
+  const coreSource = sourceFiles("../src/core/").join("\n");
+  const coreExported = new Set(
+    [...coreSource.matchAll(/^export (?:function|const|class|interface|type) (\w+)/gm)].map((m) => m[1]),
+  );
+  const block = skill.match(/import \{([^}]*)\} from "@pavlonekrasov\/liquid-glass-web\/core";/)?.[1];
+  assert.ok(block, "SKILL.md /core import block not found");
+  const imported = [...block.matchAll(/\b(\w+)\b/g)].map((m) => m[1]);
+  const missing = imported.filter((name) => !coreExported.has(name));
+  assert.deepEqual(missing, [], `SKILL.md imports symbols missing from /core: ${missing.join(", ")}`);
+});
+
+test("SKILL.md documents the SwiftUI motion presets", () => {
+  assert.match(skill, /\| `motion` \|/, "SKILL.md props table should document the motion prop");
+  for (const preset of ["snappy", "smooth", "bouncy"]) {
+    assert.ok(skill.includes(`"${preset}"`), `SKILL.md should document motion preset "${preset}"`);
+  }
+});

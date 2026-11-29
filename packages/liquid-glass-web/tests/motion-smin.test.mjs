@@ -3,9 +3,13 @@ import test from "node:test";
 
 import {
   bakePolySminOptics,
+  blendSpringVelocity,
   buildCapsuleDisplacementMap,
   buildPolySminDisplacementMap,
   buildPolySminPath,
+  decideSwitchRelease,
+  gelatinousPull,
+  GLASS_MOTION_PRESETS,
   GLASS_PHYSICS,
   GLASS_SPRINGS,
   glassDeformationForSize,
@@ -13,8 +17,10 @@ import {
   polySmin,
   projectMomentum,
   resolveGlassConfig,
+  resolveGlassMotion,
   resolveGlassTransitionMode,
   rubberband,
+  smoothDragVelocity,
   springDampingRatio,
   springFromDurationBounce,
   tapFlightBell,
@@ -266,4 +272,162 @@ test("semantic material variants resolve human-first props cleanly", () => {
   assert.equal(custom.pressCompression, false);
   assert.deepEqual(custom.tintColor, { r: 17, g: 34, b: 51 });
   assert.equal(custom.lightAngleDeg, -90);
+});
+
+test("SwiftUI motion presets and parametric resolver keep physics valid and keyboard critically damped", () => {
+  const snappy = resolveGlassMotion();
+  const smooth = resolveGlassMotion({ preset: "smooth" });
+  const bouncy = resolveGlassMotion({ preset: "bouncy" });
+
+  assert.equal(snappy.preset, "snappy");
+  assert.equal(smooth.preset, "smooth");
+  assert.equal(bouncy.preset, "bouncy");
+  assert.deepEqual(Object.keys(GLASS_MOTION_PRESETS).sort(), ["bouncy", "smooth", "snappy"]);
+
+  for (const resolved of [snappy, smooth, bouncy]) {
+    for (const [name, sp] of Object.entries(resolved.springs)) {
+      assert.equal("duration" in sp, false, `${resolved.preset}.${name} must omit duration`);
+      assert.equal("bounce" in sp, false, `${resolved.preset}.${name} must omit bounce`);
+      assert.equal(sp.type, "spring");
+      assert.equal(sp.mass, 1);
+      assert.ok(sp.stiffness > 0 && sp.damping > 0);
+    }
+    // Micro and snappy (keyboard) springs stay critically damped across every preset
+    near(springDampingRatio(resolved.springs.micro), 1.0, 0.02, `${resolved.preset}.micro zeta`);
+    near(springDampingRatio(resolved.springs.snappy), 1.0, 0.02, `${resolved.preset}.snappy zeta`);
+  }
+
+  // Smooth is critically damped everywhere; bouncy has strictly lower damping ratio than snappy
+  near(springDampingRatio(smooth.springs.interactive), 1.0, 0.02, "smooth.interactive zeta");
+  near(springDampingRatio(smooth.springs.loupeLift), 1.0, 0.02, "smooth.loupeLift zeta");
+  near(springDampingRatio(smooth.springs.morph), 1.0, 0.02, "smooth.morph zeta");
+  assert.ok(
+    springDampingRatio(bouncy.springs.interactive) < springDampingRatio(snappy.springs.interactive),
+    "bouncy interactive spring must have lower damping ratio than snappy",
+  );
+  assert.ok(bouncy.elasticity > snappy.elasticity && snappy.elasticity > smooth.elasticity);
+
+  // Shorter response -> higher stiffness; extreme inputs clamp safely
+  const fast = resolveGlassMotion({ response: 0.22 });
+  const slow = resolveGlassMotion({ response: 0.65 });
+  assert.ok(fast.springs.snappy.stiffness > slow.springs.snappy.stiffness);
+
+  const clamped = resolveGlassMotion({ response: 0.001, bounce: 9, elasticity: -5 });
+  assert.ok(clamped.response >= 0.2 && clamped.bounce <= 0.45 && clamped.elasticity === 0);
+
+  // Motion inherits cleanly from stage config and overrides locally on child
+  const stageCfg = resolveGlassConfig({ motion: { preset: "bouncy", response: 0.3, elasticity: 1.25 } });
+  const childInherited = resolveGlassConfig({}, stageCfg);
+  assert.equal(childInherited.motion.preset, "bouncy");
+  assert.equal(childInherited.motion.response, 0.3);
+  assert.equal(childInherited.motion.elasticity, 1.25);
+  const childOverride = resolveGlassConfig({ motion: { bounce: 0 } }, stageCfg);
+  assert.equal(childOverride.motion.response, 0.3);
+  assert.equal(childOverride.motion.bounce, 0);
+});
+
+test("gelatinousPull yields smoothly along drag axis, conserves area, and respects size and elasticity", () => {
+  assert.deepEqual(gelatinousPull(0, 0, 60, 60, 1), { tx: 0, ty: 0, sx: 1, sy: 1 });
+  assert.deepEqual(gelatinousPull(40, -25, 60, 60, 0), { tx: 0, ty: 0, sx: 1, sy: 1 });
+
+  const pullX = gelatinousPull(40, 0, 60, 60, 1);
+  assert.ok(pullX.tx > 0 && pullX.tx < 8, `bounded horizontal yield (got ${pullX.tx})`);
+  assert.equal(pullX.ty, 0);
+  assert.ok(pullX.sx > 1 && pullX.sy < 1, "stretches along X and compresses along Y");
+  assert.ok(Math.abs(pullX.sx * pullX.sy - 1) < 0.04, "approximately conserves visual area");
+
+  const pullY = gelatinousPull(0, 40, 60, 60, 1);
+  assert.ok(pullY.ty > 0 && pullY.ty < 8);
+  assert.ok(pullY.sy > 1 && pullY.sx < 1, "stretches along Y and compresses along X");
+
+  const extreme = gelatinousPull(1000, 0, 60, 60, 1.5);
+  assert.ok(extreme.sx < 1.14 && extreme.sy > 0.86, "extreme drag stays strictly bounded");
+
+  const barPull = gelatinousPull(40, 0, 354, 62, 1);
+  assert.ok(barPull.sx < pullX.sx, "wide surfaces deform more subtly than small orbs");
+});
+
+test("decideSwitchRelease uses Apple momentum projection and blendSpringVelocity clamps safely", () => {
+  // Static release uses midpoint (OFF_CX=21, ON_CX=43, mid=32)
+  assert.equal(decideSwitchRelease(35, 21, 43, 0), true);
+  assert.equal(decideSwitchRelease(29, 21, 43, 0), false);
+
+  // Fast rightward flick before midpoint commits ON; fast leftward flick past midpoint commits OFF
+  assert.equal(decideSwitchRelease(25, 21, 43, 450), true, "fast rightward flick flips switch ON");
+  assert.equal(decideSwitchRelease(39, 21, 43, -450), false, "fast leftward flick flips switch OFF");
+
+  // Mid-flight interruption velocity estimator handles normal frames and zero-dt safely
+  near(blendSpringVelocity(100, 116, 16), 1000, 1, "16px in 16ms = 1000 px/s");
+  assert.equal(blendSpringVelocity(100, 200, 0), GLASS_PHYSICS.maxReleaseVelocity);
+  assert.equal(blendSpringVelocity(200, 100, 0), -GLASS_PHYSICS.maxReleaseVelocity);
+  assert.equal(blendSpringVelocity(100, 100, 0), 0);
+
+  // Direction-aware drag velocity smoothing resists tail jitter and resets on reversal
+  assert.ok(smoothDragVelocity(-500, -50) < -200, "same-direction tail sample preserves flick momentum");
+  assert.equal(smoothDragVelocity(-500, 180), 180, "direction reversal resets immediately to new velocity");
+  assert.equal(smoothDragVelocity(NaN, NaN), 0);
+});
+
+test("resolveGlassMotion returns referentially stable objects for repeated inline literals", () => {
+  const a = resolveGlassMotion({ preset: "bouncy" });
+  const b = resolveGlassMotion({ preset: "bouncy" });
+  assert.equal(a, b, "identical inline motion literals must resolve to the exact same object reference");
+  assert.equal(a.springs, b.springs, "springs reference must stay stable so parent re-renders never stop in-flight springs");
+
+  const defA = resolveGlassMotion();
+  const defB = resolveGlassMotion({ preset: "snappy", response: 0.36, bounce: 0.14, elasticity: 1.0 });
+  assert.equal(defA, defB, "explicit snappy defaults must reuse the canonical default motion object");
+
+  const customA = resolveGlassMotion({ preset: "smooth", response: 0.5, bounce: 0.05, elasticity: 0.8 });
+  const customB = resolveGlassMotion({ preset: "smooth", response: 0.5, bounce: 0.05, elasticity: 0.8 });
+  assert.equal(customA, customB, "custom motion values must resolve referentially stably");
+});
+
+test("core motion and material resolvers sanitize NaN and Infinity without propagating NaN", () => {
+  assert.equal(Number.isFinite(springFromDurationBounce(NaN, NaN).stiffness), true);
+  assert.equal(Number.isFinite(springFromDurationBounce(Infinity, -Infinity).damping), true);
+  assert.equal(rubberband(NaN), 0);
+  assert.equal(rubberband(Infinity, NaN), 0);
+  assert.equal(projectMomentum(NaN), 0);
+  assert.equal(velocityStretch(NaN, 0.08), 0);
+  assert.equal(tapFlightBell(NaN), 0);
+  assert.deepEqual(gelatinousPull(NaN, Infinity, NaN, 60, NaN), { tx: 0, ty: 0, sx: 1, sy: 1 });
+  assert.equal(blendSpringVelocity(NaN, 10, 16), 0);
+  assert.equal(blendSpringVelocity(10, 20, NaN), 0);
+
+  const cfg = resolveGlassConfig({
+    refraction: NaN,
+    dispersion: Infinity,
+    frost: NaN,
+    motion: { response: NaN, bounce: NaN, elasticity: NaN },
+    optics: {
+      ior: NaN,
+      bezel: NaN,
+      thickness: NaN,
+      bodyOpacity: NaN,
+      lightAngle: NaN,
+      specular: NaN,
+      backBounce: NaN,
+      shadowStrength: NaN,
+    },
+  });
+  for (const [k, v] of [
+    ["strength", cfg.strength],
+    ["loupeDispersion", cfg.loupeDispersion],
+    ["blur", cfg.blur],
+    ["ior", cfg.ior],
+    ["bezel", cfg.bezel],
+    ["thickness", cfg.thickness],
+    ["tintAlpha", cfg.tintAlpha],
+    ["lightAngleDeg", cfg.lightAngleDeg],
+    ["highlightAlpha", cfg.highlightColor.a],
+    ["backBounce", cfg.backBounce],
+    ["shadowAlpha", cfg.shadowAlpha],
+    ["motion.response", cfg.motion.response],
+    ["motion.bounce", cfg.motion.bounce],
+    ["motion.elasticity", cfg.motion.elasticity],
+    ["motion.springs.snappy.stiffness", cfg.motion.springs.snappy.stiffness],
+  ]) {
+    assert.ok(Number.isFinite(v), `resolveGlassConfig(NaN) leaked non-finite ${k}: ${v}`);
+  }
 });

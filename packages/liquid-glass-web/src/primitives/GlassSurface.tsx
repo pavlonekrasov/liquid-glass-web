@@ -11,8 +11,9 @@ import {
   type ReactNode,
 } from "react";
 import { animate, type AnimationPlaybackControls } from "motion/react";
-import { GLASS_SPRINGS, glassDeformationForSize } from "../core/motion.ts";
+import { gelatinousPull, glassDeformationForSize } from "../core/motion.ts";
 import { resolveGlassConfig, type GlassMaterialProps } from "../core/presets.ts";
+import { paintTouchGlow } from "../engines/touchGlow.ts";
 import { useLiquidGlass, type LiquidGlassDiagnostics } from "../engines/useLiquidGlass.ts";
 import { useGlassContainer, useGlassStage } from "./context.tsx";
 
@@ -38,6 +39,7 @@ export function GlassSurface({
   interactive,
   adaptiveContrast,
   engine,
+  motion,
   optics,
   applyScrim = true,
   radius,
@@ -55,6 +57,7 @@ export function GlassSurface({
   const container = useGlassContainer();
   const surfaceId = useId();
   const elRef = useRef<HTMLDivElement>(null);
+  const glowRef = useRef<HTMLSpanElement>(null);
   const localSvgRef = useRef<SVGSVGElement>(null);
 
   const { hasStageSvg } = stage;
@@ -72,6 +75,7 @@ export function GlassSurface({
           interactive,
           adaptiveContrast,
           engine,
+          motion,
           optics,
         },
         stage.config,
@@ -85,6 +89,7 @@ export function GlassSurface({
       interactive,
       adaptiveContrast,
       engine,
+      motion,
       optics,
       stage.config,
     ],
@@ -103,13 +108,70 @@ export function GlassSurface({
     onDiagnostics?.(diag);
   }, [diag, onDiagnostics]);
 
-  const touchRef = useRef({ x: 0, y: 0, glow: 0, pressed: false });
+  const touchRef = useRef({
+    x: 0,
+    y: 0,
+    startX: 0,
+    startY: 0,
+    glow: 0,
+    scale: 1,
+    tx: 0,
+    ty: 0,
+    sx: 1,
+    sy: 1,
+    pressed: false,
+  });
   const glowAnimRef = useRef<AnimationPlaybackControls | null>(null);
+  const deformAnimsRef = useRef<AnimationPlaybackControls[]>([]);
+  const releaseCleanupRef = useRef<(() => void) | null>(null);
+  const baseTransformRef = useRef<string>(style?.transform ?? "");
+  baseTransformRef.current = style?.transform ?? "";
+
+  const { registerUnionElement, notifyUnionMove } = container;
 
   const pushHic = useCallback(() => {
-    const bridge = stage.hicBridge;
     const el = elRef.current;
-    if (!bridge || !el) return;
+    const t = touchRef.current;
+
+    if (el) {
+      const atRest =
+        Math.abs(t.tx) < 0.01 &&
+        Math.abs(t.ty) < 0.01 &&
+        Math.abs(t.scale * t.sx - 1) < 0.0005 &&
+        Math.abs(t.scale * t.sy - 1) < 0.0005;
+      if (atRest) {
+        if (el.style.transform !== baseTransformRef.current) {
+          el.style.transform = baseTransformRef.current;
+        }
+      } else {
+        const motionTransform = `translate3d(${t.tx.toFixed(2)}px, ${t.ty.toFixed(2)}px, 0) scale(${(t.scale * t.sx).toFixed(4)}, ${(t.scale * t.sy).toFixed(4)})`;
+        el.style.transform = baseTransformRef.current
+          ? `${baseTransformRef.current} ${motionTransform}`
+          : motionTransform;
+      }
+    }
+
+    const bridge = stage.hicBridge;
+    if (!bridge) {
+      if (el) {
+        const deform = glassDeformationForSize(
+          el.offsetWidth || 160,
+          el.offsetHeight || 56,
+          config.pressCompression,
+        );
+        paintTouchGlow(
+          glowRef.current,
+          el,
+          t.x,
+          t.y,
+          deform.touchGlowRadius,
+          config.interactive ? t.glow : 0,
+        );
+      }
+      notifyUnionMove();
+      return;
+    }
+    if (!el) return;
     const r = el.getBoundingClientRect();
     if (r.width <= 2 || r.height <= 2) return;
     const cs = getComputedStyle(el);
@@ -129,9 +191,9 @@ export function GlassSurface({
       w: r.width,
       h: r.height,
       radius: effR,
-      touchX: touchRef.current.x || cx,
-      touchY: touchRef.current.y || cy,
-      touchGlow: config.interactive ? touchRef.current.glow : 0,
+      touchX: t.x || cx,
+      touchY: t.y || cy,
+      touchGlow: config.interactive ? t.glow : 0,
       touchRadius: deform.touchGlowRadius,
     });
   }, [
@@ -140,11 +202,10 @@ export function GlassSurface({
     config.pressCompression,
     container.mergeRadius,
     container.morphGroup,
+    notifyUnionMove,
     stage.hicBridge,
     surfaceId,
   ]);
-
-  const { registerUnionElement, notifyUnionMove } = container;
 
   useEffect(() => {
     if (useHic || frostOnly || container.mergeRadius <= 0) return;
@@ -178,6 +239,11 @@ export function GlassSurface({
     return () => cancelAnimationFrame(raf);
   }, [stage.hicBridge, stage.layoutVersion, pushHic]);
 
+  const stopDeformAnims = useCallback(() => {
+    for (const c of deformAnimsRef.current) c.stop();
+    deformAnimsRef.current = [];
+  }, []);
+
   const animateGlow = useCallback(
     (target: number) => {
       if (!config.interactive) return;
@@ -188,17 +254,96 @@ export function GlassSurface({
         return;
       }
       glowAnimRef.current = animate(touchRef.current.glow, target, {
-        ...GLASS_SPRINGS.micro,
+        ...config.motion.springs.micro,
         onUpdate: (v) => {
           touchRef.current.glow = v;
           pushHic();
         },
       });
     },
-    [config.interactive, pushHic, stage.reducedMotion],
+    [config.interactive, config.motion.springs.micro, pushHic, stage.reducedMotion],
   );
 
-  useEffect(() => () => glowAnimRef.current?.stop(), []);
+  const springDeformTo = useCallback(
+    (targetScale: number, targetTx: number, targetTy: number, targetSx: number, targetSy: number, release: boolean) => {
+      stopDeformAnims();
+      const t = touchRef.current;
+      if (stage.reducedMotion || !config.interactive) {
+        t.scale = 1;
+        t.tx = 0;
+        t.ty = 0;
+        t.sx = 1;
+        t.sy = 1;
+        pushHic();
+        return;
+      }
+      const sp = release ? config.motion.springs.interactive : config.motion.springs.micro;
+      deformAnimsRef.current = [
+        animate(t.scale, targetScale, {
+          ...sp,
+          onUpdate: (v) => {
+            t.scale = v;
+            pushHic();
+          },
+        }),
+        animate(t.tx, targetTx, {
+          ...sp,
+          onUpdate: (v) => {
+            t.tx = v;
+            pushHic();
+          },
+        }),
+        animate(t.ty, targetTy, {
+          ...sp,
+          onUpdate: (v) => {
+            t.ty = v;
+            pushHic();
+          },
+        }),
+        animate(t.sx, targetSx, {
+          ...sp,
+          onUpdate: (v) => {
+            t.sx = v;
+            pushHic();
+          },
+        }),
+        animate(t.sy, targetSy, {
+          ...sp,
+          onUpdate: (v) => {
+            t.sy = v;
+            pushHic();
+          },
+        }),
+      ];
+    },
+    [
+      config.interactive,
+      config.motion.springs.interactive,
+      config.motion.springs.micro,
+      pushHic,
+      stage.reducedMotion,
+      stopDeformAnims,
+    ],
+  );
+
+  const releasePress = useCallback(() => {
+    if (!touchRef.current.pressed) return;
+    touchRef.current.pressed = false;
+    releaseCleanupRef.current?.();
+    releaseCleanupRef.current = null;
+    animateGlow(0);
+    springDeformTo(1, 0, 0, 1, 1, true);
+  }, [animateGlow, springDeformTo]);
+
+  useEffect(
+    () => () => {
+      releaseCleanupRef.current?.();
+      releaseCleanupRef.current = null;
+      glowAnimRef.current?.stop();
+      stopDeformAnims();
+    },
+    [stopDeformAnims],
+  );
 
   const scrimStyle: CSSProperties =
     applyScrim && config.adaptiveContrast && stage.legibility
@@ -224,30 +369,60 @@ export function GlassSurface({
         touchRef.current.pressed = true;
         touchRef.current.x = e.clientX;
         touchRef.current.y = e.clientY;
+        touchRef.current.startX = e.clientX;
+        touchRef.current.startY = e.clientY;
         animateGlow(1);
+        if (config.interactive && config.pressCompression && !stage.reducedMotion) {
+          const el = elRef.current;
+          const deform = glassDeformationForSize(
+            el?.offsetWidth || 160,
+            el?.offsetHeight || 56,
+            config.pressCompression,
+          );
+          springDeformTo(deform.pressScale, 0, 0, 1, 1, false);
+        }
+        releaseCleanupRef.current?.();
+        const onUp = () => releasePress();
+        window.addEventListener("pointerup", onUp, { once: true });
+        window.addEventListener("pointercancel", onUp, { once: true });
+        releaseCleanupRef.current = () => {
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+        };
         onPointerDown?.(e);
       }}
       onPointerMove={(e) => {
         if (touchRef.current.pressed) {
           touchRef.current.x = e.clientX;
           touchRef.current.y = e.clientY;
+          if (config.interactive && !stage.reducedMotion && config.motion.elasticity > 0) {
+            const el = elRef.current;
+            const pull = gelatinousPull(
+              e.clientX - touchRef.current.startX,
+              e.clientY - touchRef.current.startY,
+              el?.offsetWidth || 160,
+              el?.offsetHeight || 56,
+              config.motion.elasticity,
+            );
+            touchRef.current.tx = pull.tx;
+            touchRef.current.ty = pull.ty;
+            touchRef.current.sx = pull.sx;
+            touchRef.current.sy = pull.sy;
+          }
           pushHic();
         }
         onPointerMove?.(e);
       }}
       onPointerUp={(e) => {
-        touchRef.current.pressed = false;
-        animateGlow(0);
+        releasePress();
         onPointerUp?.(e);
       }}
       onPointerLeave={(e) => {
-        touchRef.current.pressed = false;
-        animateGlow(0);
+        releasePress();
         onPointerLeave?.(e);
       }}
       onPointerCancel={(e) => {
-        touchRef.current.pressed = false;
-        animateGlow(0);
+        releasePress();
         onPointerCancel?.(e);
       }}
       {...rest}
@@ -256,6 +431,7 @@ export function GlassSurface({
         <svg ref={localSvgRef} className="lgw-svg-host" aria-hidden="true" focusable="false" />
       )}
       {applyScrim && <span className="lgw-scrim" style={scrimStyle} aria-hidden="true" />}
+      <span ref={glowRef} className="lgw-touch-glow" aria-hidden="true" />
       {children}
     </div>
   );

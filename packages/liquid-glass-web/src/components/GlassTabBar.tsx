@@ -23,13 +23,14 @@ import {
   type PolarityStabilityState,
 } from "../core/legibility.ts";
 import {
+  blendSpringVelocity,
   clamp01,
   GLASS_PHYSICS,
-  GLASS_SPRINGS,
   glassDeformationForSize,
   projectMomentum,
   resolveGlassTransitionMode,
   rubberband,
+  smoothDragVelocity,
   smoothstep,
   tapFlightBell,
   velocityStretch,
@@ -47,6 +48,7 @@ import {
   type GlassMaterialProps,
 } from "../core/presets.ts";
 import { sampleBackdropBehind } from "../engines/backdropSampler.ts";
+import { paintTouchGlow } from "../engines/touchGlow.ts";
 import { useLiquidGlass, type LiquidGlassDiagnostics } from "../engines/useLiquidGlass.ts";
 import { useGlassContainer, useGlassStage } from "../primitives/context.tsx";
 
@@ -112,6 +114,7 @@ export function GlassTabBar({
   interactive,
   adaptiveContrast,
   engine,
+  motion,
   optics,
   activePill,
   parkedLoupe = false,
@@ -126,7 +129,9 @@ export function GlassTabBar({
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const pillRef = useRef<HTMLDivElement>(null);
+  const barGlowRef = useRef<HTMLSpanElement>(null);
   const loupeRef = useRef<HTMLDivElement>(null);
+  const loupeGlowRef = useRef<HTMLSpanElement>(null);
   const ghostBarRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const restThumbRef = useRef<HTMLDivElement>(null);
@@ -153,6 +158,7 @@ export function GlassTabBar({
         interactive,
         adaptiveContrast,
         engine,
+        motion,
         optics: mergedOptics,
       },
       stage.config,
@@ -166,6 +172,7 @@ export function GlassTabBar({
     interactive,
     adaptiveContrast,
     engine,
+    motion,
     optics,
     activePill,
     stage.config,
@@ -391,6 +398,9 @@ export function GlassTabBar({
 
   const live = useRef({
     cx: 0,
+    vx: 0,
+    lastCxTime: 0,
+    barLeanX: 0,
     w: 84,
     h: 50,
     trackLeft: 6,
@@ -424,6 +434,7 @@ export function GlassTabBar({
   });
 
   const cutoutMaskCacheRef = useRef<{ key: string; url: string }>({ key: "", url: "" });
+  const { registerUnionElement, notifyUnionMove } = container;
 
   const measureTab = useCallback((idx: number) => {
     const btn = tabRefs.current[idx];
@@ -433,17 +444,30 @@ export function GlassTabBar({
     const wrapRect = wrap.getBoundingClientRect();
     const btnRect = btn.getBoundingClientRect();
     const trackRect = track.getBoundingClientRect();
+    const lean = live.current.barLeanX;
     return {
-      cx: btnRect.left - wrapRect.left + btnRect.width / 2,
+      cx: btnRect.left - lean - wrapRect.left + btnRect.width / 2,
       w: btn.offsetWidth,
       h: btn.offsetHeight,
-      trackLeft: trackRect.left - wrapRect.left,
+      trackLeft: trackRect.left - lean - wrapRect.left,
     };
   }, []);
 
   const paintIndicators = useCallback(() => {
-    const { cx, w, h, trackLeft, lift, stretchX, stretchY, pressGain, touchX, touchY, touchGlow } =
-      live.current;
+    const {
+      cx,
+      barLeanX,
+      w,
+      h,
+      trackLeft,
+      lift,
+      stretchX,
+      stretchY,
+      pressGain,
+      touchX,
+      touchY,
+      touchGlow,
+    } = live.current;
 
     const loupe = loupeRef.current;
     const pill = pillRef.current;
@@ -451,6 +475,15 @@ export function GlassTabBar({
     const loupeH = loupe?.offsetHeight || 66;
     const barW = pill?.offsetWidth || 354;
     const barH = pill?.offsetHeight || 62;
+
+    if (pill) {
+      const leanActive = Math.abs(barLeanX) >= 0.02;
+      const nextTransform = leanActive ? `translate3d(${barLeanX.toFixed(2)}px, 0, 0)` : "";
+      if (pill.style.transform !== nextTransform) {
+        pill.style.transform = nextTransform;
+        if (!stage.hicBridge) notifyUnionMove();
+      }
+    }
 
     const restSx = w / loupeW;
     const restSy = h / loupeH;
@@ -470,7 +503,7 @@ export function GlassTabBar({
       : 1 - smoothstep(0, HANDOFF_HI, lift);
 
     if (loupe) {
-      loupe.style.transform = `translate3d(${cx.toFixed(2)}px, 0, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+      loupe.style.transform = `translate3d(${(cx + barLeanX).toFixed(2)}px, 0, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
       loupe.style.opacity = loupeOpacity.toFixed(3);
     }
 
@@ -530,15 +563,36 @@ export function GlassTabBar({
       restThumb.style.opacity = thumbOpacity.toFixed(3);
     }
 
-    if (stage.hicBridge && pill && wrapRef.current) {
+    const activeGlow = config.interactive ? touchGlow : 0;
+
+    if (!stage.hicBridge) {
+      paintTouchGlow(
+        barGlowRef.current,
+        pill,
+        touchX,
+        touchY,
+        pillDeform.touchGlowRadius,
+        activeGlow * (1 - (isRefractingLoupe ? loupeOpacity * 0.85 : 0)),
+      );
+      paintTouchGlow(
+        loupeGlowRef.current,
+        loupe,
+        touchX,
+        touchY,
+        pillDeform.touchGlowRadius * 0.9,
+        isRefractingLoupe ? activeGlow * loupeOpacity : 0,
+      );
+      return;
+    }
+
+    if (pill && wrapRef.current) {
       const barRect = pill.getBoundingClientRect();
       const wrapRect = wrapRef.current.getBoundingClientRect();
       const barCy = barRect.top + barRect.height / 2;
-      const loupeViewportX = wrapRect.left + cx;
+      const loupeViewportX = wrapRect.left + cx + barLeanX;
       const loupeViewportY = wrapRect.top + wrapRect.height / 2;
       const glowX = touchX || loupeViewportX;
       const glowY = touchY || barCy;
-      const activeGlow = config.interactive ? touchGlow : 0;
 
       stage.hicBridge.upsertSurface(`tabbar-${instanceId}`, {
         kind: "glass",
@@ -583,6 +637,7 @@ export function GlassTabBar({
     container.morphGroup,
     instanceId,
     isRefractingLoupe,
+    notifyUnionMove,
     pillDeform.touchGlowRadius,
     stage.hicBridge,
     stage.reducedMotion,
@@ -605,14 +660,14 @@ export function GlassTabBar({
         return;
       }
       barGlowAnim.current = animate(live.current.touchGlow, target, {
-        ...GLASS_SPRINGS.micro,
+        ...config.motion.springs.micro,
         onUpdate: (v) => {
           live.current.touchGlow = v;
           paintIndicators();
         },
       });
     },
-    [config.interactive, paintIndicators, stage.reducedMotion],
+    [config.interactive, config.motion.springs.micro, paintIndicators, stage.reducedMotion],
   );
 
   useEffect(() => {
@@ -663,10 +718,13 @@ export function GlassTabBar({
           : 1.0;
       const startCx = live.current.cx;
       const startLift = live.current.lift;
+      const prevFlightVx = live.current.vx;
       const travelDist = Math.abs(targetCx - startCx);
       const fromDragOrPark = liftedByDragOrParkRef.current;
       const settlingFromLift = !lifted && (wasLiftedRef.current || startLift > 0.08);
       const transitionMode = resolveGlassTransitionMode(lastSourceRef.current, stage.reducedMotion);
+      const springs = config.motion.springs;
+      const effMaxStretch = pillDeform.maxVelocityStretch * config.motion.elasticity;
 
       const tapFlightPulse =
         transitionMode === "full-liquid" &&
@@ -689,6 +747,8 @@ export function GlassTabBar({
 
       if (instant || transitionMode === "instant") {
         live.current.cx = targetCx;
+        live.current.vx = 0;
+        live.current.barLeanX = 0;
         live.current.w = targetW;
         live.current.lift = targetLift;
         live.current.stretchX = 1;
@@ -698,13 +758,23 @@ export function GlassTabBar({
         return;
       }
 
-      const hasMomentum = Math.abs(releaseVelocity) > 40;
-      const posSpring = hasMomentum
-        ? { ...GLASS_SPRINGS.interactive, velocity: releaseVelocity }
-        : settlingFromLift && !tapFlightPulse
-          ? GLASS_SPRINGS.loupeSettle
-          : GLASS_SPRINGS.snappy;
-      const liftSpring = lifted ? GLASS_SPRINGS.loupeLift : GLASS_SPRINGS.loupeSettle;
+      const incomingVelocity =
+        Math.abs(releaseVelocity) > 40
+          ? releaseVelocity
+          : transitionMode === "full-liquid" && Math.abs(prevFlightVx) > 40
+            ? prevFlightVx
+            : 0;
+      const hasMomentum = Math.abs(incomingVelocity) > 40;
+      const posSpring =
+        transitionMode === "snappy-no-loupe"
+          ? springs.snappy
+          : hasMomentum
+            ? { ...springs.interactive, velocity: incomingVelocity }
+            : settlingFromLift && !tapFlightPulse
+              ? springs.loupeSettle
+              : springs.snappy;
+      const liftSpring = lifted ? springs.loupeLift : springs.loupeSettle;
+      live.current.lastCxTime = performance.now();
 
       if (tapFlightPulse) {
         flyingRef.current = true;
@@ -713,25 +783,32 @@ export function GlassTabBar({
           startLift,
           travelDist > 130 ? TAP_LOUPE_PEAK_FAR : TAP_LOUPE_PEAK_NEAR,
         );
+        const flightSpring = hasMomentum
+          ? { ...springs.snappy, velocity: incomingVelocity }
+          : springs.snappy;
         anims.current = [
           animate(startCx, targetCx, {
-            ...GLASS_SPRINGS.snappy,
+            ...flightSpring,
             onUpdate: (v) => {
+              const now = performance.now();
+              const dt = Math.max(8, now - live.current.lastCxTime);
+              live.current.vx = blendSpringVelocity(live.current.cx, v, dt);
+              live.current.lastCxTime = now;
               live.current.cx = v;
               const p = clamp01(1 - Math.abs(targetCx - v) / Math.max(1, travelDist));
               const bell = tapFlightBell(p, 0.85);
               const carry = startLift * (1 - p);
               live.current.w = startW + (targetW - startW) * p;
               live.current.lift = Math.max(carry, peakLift * bell);
-              live.current.stretchX = 1 + pillDeform.maxVelocityStretch * bell;
-              live.current.stretchY =
-                1 - pillDeform.maxVelocityStretch * pillDeform.crossAxisRatio * bell;
+              live.current.stretchX = 1 + effMaxStretch * bell;
+              live.current.stretchY = 1 - effMaxStretch * pillDeform.crossAxisRatio * bell;
               live.current.pressGain = 1;
               paintIndicators();
             },
             onComplete: () => {
               flyingRef.current = false;
               live.current.cx = targetCx;
+              live.current.vx = 0;
               live.current.w = targetW;
               live.current.lift = 0;
               live.current.stretchX = 1;
@@ -739,6 +816,17 @@ export function GlassTabBar({
               paintIndicators();
             },
           }),
+          ...(Math.abs(live.current.barLeanX) >= 0.02
+            ? [
+                animate(live.current.barLeanX, 0, {
+                  ...springs.interactive,
+                  onUpdate: (v) => {
+                    live.current.barLeanX = v;
+                    paintIndicators();
+                  },
+                }),
+              ]
+            : []),
         ];
         return;
       }
@@ -747,12 +835,19 @@ export function GlassTabBar({
         animate(live.current.cx, targetCx, {
           ...posSpring,
           onUpdate: (v) => {
+            const now = performance.now();
+            const dt = Math.max(8, now - live.current.lastCxTime);
+            live.current.vx = blendSpringVelocity(live.current.cx, v, dt);
+            live.current.lastCxTime = now;
             live.current.cx = v;
             paintIndicators();
           },
+          onComplete: () => {
+            live.current.vx = 0;
+          },
         }),
         animate(live.current.w, targetW, {
-          ...GLASS_SPRINGS.snappy,
+          ...springs.snappy,
           onUpdate: (v) => {
             live.current.w = v;
             paintIndicators();
@@ -773,22 +868,39 @@ export function GlassTabBar({
           },
         }),
         animate(live.current.stretchX, 1, {
-          ...GLASS_SPRINGS.snappy,
+          ...springs.snappy,
           onUpdate: (v) => {
             live.current.stretchX = v;
             paintIndicators();
           },
         }),
         animate(live.current.stretchY, 1, {
-          ...GLASS_SPRINGS.snappy,
+          ...springs.snappy,
           onUpdate: (v) => {
             live.current.stretchY = v;
             paintIndicators();
           },
         }),
+        ...(Math.abs(live.current.barLeanX) >= 0.02
+          ? [
+              animate(live.current.barLeanX, 0, {
+                ...springs.interactive,
+                onUpdate: (v) => {
+                  live.current.barLeanX = v;
+                  paintIndicators();
+                },
+                onComplete: () => {
+                  live.current.barLeanX = 0;
+                  paintIndicators();
+                },
+              }),
+            ]
+          : []),
       ];
     },
     [
+      config.motion.elasticity,
+      config.motion.springs,
       config.pressCompression,
       isRefractingLoupe,
       paintIndicators,
@@ -829,14 +941,12 @@ export function GlassTabBar({
     if (!scrubRef.current.active) {
       syncIndicators(false);
     }
-  }, [activeIdx, loupeLifted, parkedLoupe, syncIndicators]);
+  }, [activeIdx, loupeLifted, parkedLoupe, scrubbing, syncIndicators]);
 
   const syncIndicatorsRef = useRef(syncIndicators);
   useEffect(() => {
     syncIndicatorsRef.current = syncIndicators;
   }, [syncIndicators]);
-
-  const { registerUnionElement, notifyUnionMove } = container;
 
   useEffect(() => {
     if (useHic || frostOnly || container.mergeRadius <= 0) return;
@@ -930,16 +1040,17 @@ export function GlassTabBar({
       live.current.lift < 0.99
     ) {
       stopAnims();
+      const liftSpring = config.motion.springs.loupeLift;
       anims.current = [
         animate(live.current.lift, 1.0, {
-          ...GLASS_SPRINGS.loupeLift,
+          ...liftSpring,
           onUpdate: (v) => {
             live.current.lift = v;
             paintIndicators();
           },
         }),
         animate(live.current.pressGain, pillDeform.pressOpticalGain, {
-          ...GLASS_SPRINGS.loupeLift,
+          ...liftSpring,
           onUpdate: (v) => {
             live.current.pressGain = v;
             paintIndicators();
@@ -982,19 +1093,24 @@ export function GlassTabBar({
     if (!s.moved && Math.abs(dx) > 4) {
       s.moved = true;
       setScrubbing(true);
-      track.setPointerCapture(e.pointerId);
+      try {
+        track.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic PointerEvents in test harnesses have no active browser pointerId
+      }
       stopAnims();
       if (!stage.reducedMotion && live.current.lift < 0.99) {
+        const liftSpring = config.motion.springs.loupeLift;
         anims.current = [
           animate(live.current.lift, 1.0, {
-            ...GLASS_SPRINGS.loupeLift,
+            ...liftSpring,
             onUpdate: (v) => {
               live.current.lift = v;
               paintIndicators();
             },
           }),
           animate(live.current.pressGain, pillDeform.pressOpticalGain, {
-            ...GLASS_SPRINGS.loupeLift,
+            ...liftSpring,
             onUpdate: (v) => {
               live.current.pressGain = v;
               paintIndicators();
@@ -1015,6 +1131,8 @@ export function GlassTabBar({
     const lastM = measureTab(items.length - 1);
     if (!firstM || !lastM) return;
 
+    const overshoot =
+      rawCx < firstM.cx ? rawCx - firstM.cx : rawCx > lastM.cx ? rawCx - lastM.cx : 0;
     const clampedCx =
       rawCx < firstM.cx
         ? firstM.cx + rubberband(rawCx - firstM.cx, GLASS_PHYSICS.tabRubberbandDim)
@@ -1031,18 +1149,20 @@ export function GlassTabBar({
     const now = performance.now();
     const dt = Math.max(8, now - s.lastTime);
     const vxPxPerMs = (e.clientX - s.lastX) / dt;
-    s.vxPxPerSec = Math.max(
-      -GLASS_PHYSICS.maxReleaseVelocity,
-      Math.min(GLASS_PHYSICS.maxReleaseVelocity, vxPxPerMs * 1000),
-    );
+    s.vxPxPerSec = smoothDragVelocity(s.vxPxPerSec, vxPxPerMs * 1000);
+    const effMaxStretch = pillDeform.maxVelocityStretch * config.motion.elasticity;
     const stretch =
       stage.reducedMotion || !config.interactive
         ? 0
-        : velocityStretch(vxPxPerMs, pillDeform.maxVelocityStretch);
+        : velocityStretch(vxPxPerMs, effMaxStretch);
     s.lastX = e.clientX;
     s.lastTime = now;
 
     live.current.cx = clampedCx;
+    live.current.barLeanX =
+      overshoot !== 0 && !stage.reducedMotion && config.interactive && config.motion.elasticity > 0
+        ? rubberband(overshoot, 3.5 * Math.min(1.15, config.motion.elasticity), 0.18)
+        : 0;
     live.current.w = nearestM.w;
     live.current.h = nearestM.h;
     live.current.trackLeft = nearestM.trackLeft;
@@ -1107,6 +1227,7 @@ export function GlassTabBar({
         aria-label={ariaLabel}
       >
         <div className="lgw-scrim" style={scrimStyle} aria-hidden="true" />
+        <span ref={barGlowRef} className="lgw-touch-glow" aria-hidden="true" />
 
         <div
           ref={trackRef}
@@ -1161,6 +1282,7 @@ export function GlassTabBar({
           className={`lgw-glass-surface lgw-loupe lgw-loupe--${size}${loupeLifted ? " is-lifted" : ""}${useContentPath ? " is-aave-content" : ""}`}
           aria-hidden="true"
         >
+          <span ref={loupeGlowRef} className="lgw-touch-glow" aria-hidden="true" />
           {useContentPath && (
             <div className="lgw-loupe__content-clip" aria-hidden="true">
               <div

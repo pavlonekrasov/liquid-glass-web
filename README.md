@@ -11,7 +11,7 @@ Most "glass" on the web is a blurred box. `liquid-glass-web` bends the content b
 ## What's included
 
 1. **npm package (`packages/liquid-glass-web`):** React components (`@pavlonekrasov/liquid-glass-web`), their styles (`@pavlonekrasov/liquid-glass-web/styles.css`), and the underlying math on its own, with no React or DOM (`@pavlonekrasov/liquid-glass-web/core`).
-2. **Demo site & Material Lab ([live](https://liquidglass.pavlonekrasov.com)):** See the components in a real scrolling page ([`/`](https://liquidglass.pavlonekrasov.com)), then tune every setting with sliders in the [Material Lab](https://liquidglass.pavlonekrasov.com/lab) and copy the TSX ot JSX.
+2. **Demo site & Material Lab ([live](https://liquidglass.pavlonekrasov.com)):** See the components in a real scrolling page ([`/`](https://liquidglass.pavlonekrasov.com)), then tune every setting with sliders in the [Material Lab](https://liquidglass.pavlonekrasov.com/lab) and copy the TSX, JSX, or agent prompt.
 3. **Agent Skill (`skills/liquid-glass-web/SKILL.md`):** Teaches coding agents (Claude Code, Cursor, Codex, Antigravity) how to use the library correctly.
 
 ---
@@ -41,6 +41,10 @@ npx skills check
 ```
 
 ```tsx
+"use client";
+
+import { useState } from "react";
+import type { CSSProperties } from "react";
 import {
   GlassStage,
   GlassContainer,
@@ -49,46 +53,76 @@ import {
   GlassSwitch,
   GlassSlider,
 } from "@pavlonekrasov/liquid-glass-web";
+import type { ResolvedGlassTier } from "@pavlonekrasov/liquid-glass-web";
 import "@pavlonekrasov/liquid-glass-web/styles.css";
 
+// Keeps the controls on screen while the page scrolls (see below).
+const overlay = (tier: ResolvedGlassTier | null): CSSProperties => ({
+  position: tier === "html-in-canvas" ? "absolute" : "fixed",
+  inset: 0,
+  zIndex: 60,
+  pointerEvents: "none",
+});
+
+const dock: CSSProperties = {
+  position: "absolute",
+  left: "50%",
+  bottom: 24,
+  translate: "-50% 0",
+  width: "max-content",
+  maxWidth: "calc(100vw - 32px)",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  gap: 12,
+};
+
 export function NavigationShell() {
+  const [tier, setTier] = useState<ResolvedGlassTier | null>(null);
+
   return (
-    <GlassStage engine="auto">
+    <GlassStage engine="auto" onTierChange={setTier}>
       <YourScrollablePageContent />
 
       <GlassStage.Chrome>
-        <GlassContainer id="nav" mergeRadius={22}>
-          <GlassTabBar
-            variant="regular"       // "regular" | "clear" | "tinted"
-            interactive             // glows and squishes when pressed
-            adaptiveContrast        // keeps labels readable over any background
-            items={tabs}
-            value={activeTab}
-            onChange={setActiveTab}
-          />
-          <GlassOrb
-            merged={orbFused}
-            onClick={() => setOrbFused((v) => !v)}
-            aria-label="Search"
-          >
-            <SearchIcon />
-          </GlassOrb>
-        </GlassContainer>
+        <div style={overlay(tier)}>
+          <div style={dock}>
+            <GlassContainer id="nav" mergeRadius={22}>
+              <GlassTabBar
+                variant="regular"       // "regular" | "clear" | "tinted"
+                interactive             // glows and squishes when pressed
+                adaptiveContrast        // keeps labels readable over any background
+                items={tabs}
+                value={activeTab}
+                onChange={setActiveTab}
+              />
+              <GlassOrb
+                merged={orbFused}
+                onClick={() => setOrbFused((v) => !v)}
+                aria-label="Search"
+              >
+                <SearchIcon />
+              </GlassOrb>
+            </GlassContainer>
 
-        <GlassSwitch checked={enabled} onCheckedChange={setEnabled} />
-        <GlassSlider value={level} onValueChange={setLevel} />
+            <GlassSwitch checked={enabled} onCheckedChange={setEnabled} aria-label="Enabled" />
+            <GlassSlider value={level} onValueChange={setLevel} aria-label="Level" />
+          </div>
+        </div>
       </GlassStage.Chrome>
     </GlassStage>
   );
 }
 ```
 
+`GlassStage.Chrome` doesn't position anything by itself: without the `overlay` layer, the controls would sit at the bottom of the page instead of floating over it. The layer is `fixed` to the screen, except in Chrome's newest engine (`"html-in-canvas"`), which already draws the controls in a screen-sized layer. Keep `GlassStage.Chrome` a direct child of `GlassStage`, not wrapped in a fragment or another component, or it's treated as page content.
+
 Shapes inside a `GlassContainer` merge into one piece of glass when they come within `mergeRadius` of each other.
 
 With server rendering (Next.js App Router, Remix), add this script to `<head>` so Chromium gets the full effect from the first frame:
 
 ```tsx
-import { CHROMIUM_REFRACT_INIT_SCRIPT } from "@pavlonekrasov/liquid-glass-web";
+import { CHROMIUM_REFRACT_INIT_SCRIPT } from "@pavlonekrasov/liquid-glass-web/core";
 
 <script dangerouslySetInnerHTML={{ __html: CHROMIUM_REFRACT_INIT_SCRIPT }} />
 ```
@@ -103,7 +137,7 @@ import { CHROMIUM_REFRACT_INIT_SCRIPT } from "@pavlonekrasov/liquid-glass-web";
 | `clear` | Barely frosted, the most see-through | Photos, video, dark scenes |
 | `tinted` | Heavily frosted, closer to solid | Text-heavy or very bright pages |
 
-Fine-tune with props like `refraction`, `dispersion` and `frost`, or pass `optics={{ ... }}` for full control.
+Fine-tune the look with `refraction`, `dispersion`, `frost` or `optics={{ ... }}`, and tune the spring feel with `motion={{ preset: "snappy" | "smooth" | "bouncy", response, bounce, elasticity }}`.
 
 ---
 

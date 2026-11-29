@@ -761,7 +761,7 @@ a {
 }
 
 .lab-drawer__head {
-  padding: 16px 20px;
+  padding: 16px 20px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -771,12 +771,14 @@ a {
 .lab-drawer__head h2 {
   font-size: 15px;
   font-weight: 600;
+  line-height: 1.2;
 }
 
 .lab-drawer__actions {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .lab-drawer__btn {
@@ -784,12 +786,28 @@ a {
   padding: 0 12px;
   border: 0;
   border-radius: 8px;
-  background-color: rgb(255 255 255 / 0.05);
+  background-color: rgb(255 255 255 / 0.06);
   color: rgb(255 255 255 / 0.9);
   font-family: var(--font-sans);
   font-size: 13px;
   font-weight: 500;
+  line-height: 1;
   cursor: pointer;
+  transition:
+    background-color var(--dur-hover) var(--ease-out),
+    color var(--dur-hover) var(--ease-out),
+    transform 120ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .lab-drawer__btn:hover {
+    background-color: rgb(255 255 255 / 0.11);
+    color: rgb(255 255 255);
+  }
+}
+
+.lab-drawer__btn:active {
+  transform: scale(0.96);
 }
 
 .lab-drawer__btn--primary {
@@ -798,13 +816,24 @@ a {
   color: rgb(33 33 33);
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .lab-drawer__btn--primary:hover {
+    background-color: rgb(255 255 255 / 0.88);
+    color: rgb(24 24 26);
+  }
+}
+
 .lab-drawer__code {
-  padding: 18px 20px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 16px 20px 20px;
+  background-color: rgb(0 0 0 / 0.22);
   overflow: auto;
+  overscroll-behavior: contain;
   font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.6;
-  color: rgb(255 255 255 / 0.85);
+  color: rgb(255 255 255 / 0.86);
   white-space: pre;
 }
 
@@ -879,4 +908,22 @@ a {
 .dialkit-select-dropdown .dialkit-select-option {
   min-height: 32px;
   padding: 6px 10px;
+}
+
+/* Hide DialKit's built-in "Copy parameters" developer JSON button; Export code replaces it as the primary action. */
+.dialkit-panel-toolbar {
+  display: none;
+}
+
+.dialkit-panel .dialkit-button {
+  background: var(--dial-text-root, #ffffff);
+  color: var(--dial-glass-bg, rgb(24 24 26));
+  font-weight: 600;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dialkit-panel .dialkit-button:hover {
+    background: color-mix(in srgb, var(--dial-text-root, #ffffff) 88%, var(--dial-glass-bg, rgb(24 24 26)));
+    color: var(--dial-glass-bg, rgb(24 24 26));
+  }
 }

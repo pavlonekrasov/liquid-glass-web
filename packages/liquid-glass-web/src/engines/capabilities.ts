@@ -1,7 +1,10 @@
 /* Tier 0 html-in-canvas (Chrome 157+), 1 svg-backdrop (Chromium), 2 svg-content
    (Safari, Firefox), 3 frost (reduced transparency, high contrast, forced colors). */
 
+import { CHROMIUM_REFRACT_INIT_SCRIPT } from "../core/initScript.ts";
 import type { GlassEnginePreference } from "../core/presets.ts";
+
+export { CHROMIUM_REFRACT_INIT_SCRIPT };
 
 export type ResolvedGlassTier = "html-in-canvas" | "svg-backdrop" | "svg-content" | "frost";
 
@@ -13,10 +16,6 @@ export interface GlassCapabilities {
   readonly moreContrast: boolean;
   readonly forcedColors: boolean;
 }
-
-/** Inline <head> script for SSR. Stamps [data-lg-refract] before first paint so Tier 1 masks don't flash. */
-export const CHROMIUM_REFRACT_INIT_SCRIPT =
-  "if(typeof navigator!=='undefined'&&navigator.userAgentData)document.documentElement.setAttribute('data-lg-refract','')";
 
 /** Detects HTML-in-Canvas with WebGL2 element uploads (Chrome 157+). */
 export function supportsHtmlInCanvasWebGL(): boolean {

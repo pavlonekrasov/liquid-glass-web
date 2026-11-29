@@ -12,8 +12,14 @@ import {
   type ReactNode,
 } from "react";
 import { animate, type AnimationPlaybackControls } from "motion/react";
-import { GLASS_SPRINGS, glassDeformationForSize } from "../core/motion.ts";
+import {
+  blendSpringVelocity,
+  gelatinousPull,
+  glassDeformationForSize,
+  velocityStretch,
+} from "../core/motion.ts";
 import { resolveGlassConfig, type GlassMaterialProps } from "../core/presets.ts";
+import { paintTouchGlow } from "../engines/touchGlow.ts";
 import { useLiquidGlass } from "../engines/useLiquidGlass.ts";
 import { useGlassContainer, useGlassStage } from "../primitives/context.tsx";
 
@@ -47,6 +53,7 @@ export function GlassOrb({
   interactive,
   adaptiveContrast,
   engine,
+  motion,
   optics,
   className,
   style,
@@ -61,6 +68,7 @@ export function GlassOrb({
   const container = useGlassContainer();
   const orbId = useId();
   const btnRef = useRef<HTMLButtonElement>(null);
+  const glowRef = useRef<HTMLSpanElement>(null);
   const localSvgRef = useRef<SVGSVGElement>(null);
   const [pressed, setPressed] = useState(false);
 
@@ -79,6 +87,7 @@ export function GlassOrb({
           interactive,
           adaptiveContrast,
           engine,
+          motion,
           optics,
         },
         stage.config,
@@ -92,6 +101,7 @@ export function GlassOrb({
       interactive,
       adaptiveContrast,
       engine,
+      motion,
       optics,
       stage.config,
     ],
@@ -113,25 +123,62 @@ export function GlassOrb({
 
   const live = useRef({
     offsetX: merged ? mergeOffsetPx : 0,
+    vx: 0,
+    lastOffsetTime: 0,
     scale: 1,
+    pullX: 0,
+    pullY: 0,
+    pullSx: 1,
+    pullSy: 1,
+    flightSx: 1,
+    flightSy: 1,
+    startX: 0,
+    startY: 0,
+    pressed: false,
     touchX: 0,
     touchY: 0,
     touchGlow: 0,
   });
-  const animsRef = useRef<AnimationPlaybackControls[]>([]);
+  const offsetAnimRef = useRef<AnimationPlaybackControls | null>(null);
+  const scaleAnimRef = useRef<AnimationPlaybackControls | null>(null);
+  const pullAnimsRef = useRef<AnimationPlaybackControls[]>([]);
   const glowAnimRef = useRef<AnimationPlaybackControls | null>(null);
+  const releaseCleanupRef = useRef<(() => void) | null>(null);
 
   const { registerUnionElement, notifyUnionMove } = container;
 
   const paintOrb = useCallback(
     (syncChrome = false) => {
       const btn = btnRef.current;
-      const { offsetX, scale, touchX, touchY, touchGlow } = live.current;
+      const {
+        offsetX,
+        scale,
+        pullX,
+        pullY,
+        pullSx,
+        pullSy,
+        flightSx,
+        flightSy,
+        touchX,
+        touchY,
+        touchGlow,
+      } = live.current;
       if (btn) {
-        btn.style.transform = `translate3d(${offsetX.toFixed(2)}px, 0, 0) scale(${scale.toFixed(4)})`;
+        const tx = offsetX + pullX;
+        const sx = scale * pullSx * flightSx;
+        const sy = scale * pullSy * flightSy;
+        btn.style.transform = `translate3d(${tx.toFixed(2)}px, ${pullY.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
       }
       if (!stage.hicBridge) {
-        notifyUnionMove();
+        paintTouchGlow(
+          glowRef.current,
+          btn,
+          touchX,
+          touchY,
+          deform.touchGlowRadius,
+          config.interactive ? touchGlow : 0,
+        );
+        if (syncChrome) notifyUnionMove();
         return;
       }
       if (!btn) return;
@@ -170,6 +217,11 @@ export function GlassOrb({
     ],
   );
 
+  const stopPullAnims = useCallback(() => {
+    for (const c of pullAnimsRef.current) c.stop();
+    pullAnimsRef.current = [];
+  }, []);
+
   const animateGlow = useCallback(
     (target: number) => {
       if (!config.interactive) return;
@@ -180,56 +232,178 @@ export function GlassOrb({
         return;
       }
       glowAnimRef.current = animate(live.current.touchGlow, target, {
-        ...GLASS_SPRINGS.micro,
+        ...config.motion.springs.micro,
         onUpdate: (v) => {
           live.current.touchGlow = v;
           paintOrb(false);
         },
       });
     },
-    [config.interactive, paintOrb, stage.reducedMotion],
+    [config.interactive, config.motion.springs.micro, paintOrb, stage.reducedMotion],
   );
 
+  const springPullToRest = useCallback(() => {
+    stopPullAnims();
+    const l = live.current;
+    if (
+      Math.abs(l.pullX) < 0.01 &&
+      Math.abs(l.pullY) < 0.01 &&
+      Math.abs(l.pullSx - 1) < 0.0005 &&
+      Math.abs(l.pullSy - 1) < 0.0005
+    ) {
+      return;
+    }
+    if (stage.reducedMotion) {
+      l.pullX = 0;
+      l.pullY = 0;
+      l.pullSx = 1;
+      l.pullSy = 1;
+      paintOrb(true);
+      return;
+    }
+    const sp = config.motion.springs.interactive;
+    pullAnimsRef.current = [
+      animate(l.pullX, 0, {
+        ...sp,
+        onUpdate: (v) => {
+          l.pullX = v;
+          paintOrb(true);
+        },
+      }),
+      animate(l.pullY, 0, {
+        ...sp,
+        onUpdate: (v) => {
+          l.pullY = v;
+          paintOrb(true);
+        },
+      }),
+      animate(l.pullSx, 1, {
+        ...sp,
+        onUpdate: (v) => {
+          l.pullSx = v;
+          paintOrb(true);
+        },
+      }),
+      animate(l.pullSy, 1, {
+        ...sp,
+        onUpdate: (v) => {
+          l.pullSy = v;
+          paintOrb(true);
+        },
+      }),
+    ];
+  }, [config.motion.springs.interactive, paintOrb, stage.reducedMotion, stopPullAnims]);
+
+  // Merge / detach spring with mid-flight velocity handoff and velocity-driven squash/stretch
   useEffect(() => {
-    for (const c of animsRef.current) c.stop();
-    animsRef.current = [];
+    offsetAnimRef.current?.stop();
+    offsetAnimRef.current = null;
 
     const targetOffset = merged ? mergeOffsetPx : 0;
-    const targetScale = pressed && config.interactive ? deform.pressScale : 1;
+    const l = live.current;
 
     if (stage.reducedMotion) {
-      live.current.offsetX = targetOffset;
+      l.offsetX = targetOffset;
+      l.vx = 0;
+      l.flightSx = 1;
+      l.flightSy = 1;
+      paintOrb(true);
+      return;
+    }
+
+    if (Math.abs(l.offsetX - targetOffset) < 0.05 && Math.abs(l.vx) < 5) {
+      l.offsetX = targetOffset;
+      l.vx = 0;
+      l.flightSx = 1;
+      l.flightSy = 1;
+      paintOrb(true);
+      return;
+    }
+
+    const initialVelocity = Math.abs(l.vx) > 20 ? l.vx : undefined;
+    l.lastOffsetTime = performance.now();
+    const maxFlightStretch = deform.maxVelocityStretch * config.motion.elasticity * 0.75;
+
+    offsetAnimRef.current = animate(l.offsetX, targetOffset, {
+      ...config.motion.springs.morph,
+      ...(initialVelocity !== undefined ? { velocity: initialVelocity } : {}),
+      onUpdate: (v) => {
+        const now = performance.now();
+        const dt = Math.max(8, now - l.lastOffsetTime);
+        const vx = blendSpringVelocity(l.offsetX, v, dt);
+        l.offsetX = v;
+        l.vx = vx;
+        l.lastOffsetTime = now;
+        if (config.interactive && maxFlightStretch > 0) {
+          const stretch = velocityStretch(vx / 1000, maxFlightStretch);
+          l.flightSx = 1 + stretch;
+          l.flightSy = 1 - stretch * deform.crossAxisRatio;
+        } else {
+          l.flightSx = 1;
+          l.flightSy = 1;
+        }
+        paintOrb(true);
+      },
+      onComplete: () => {
+        l.offsetX = targetOffset;
+        l.vx = 0;
+        l.flightSx = 1;
+        l.flightSy = 1;
+        paintOrb(true);
+      },
+    });
+  }, [
+    merged,
+    mergeOffsetPx,
+    config.interactive,
+    config.motion.elasticity,
+    config.motion.springs.morph,
+    deform.crossAxisRatio,
+    deform.maxVelocityStretch,
+    stage.reducedMotion,
+    useHic,
+    paintOrb,
+  ]);
+
+  // Tactile press compression spring
+  useEffect(() => {
+    scaleAnimRef.current?.stop();
+    scaleAnimRef.current = null;
+    const targetScale =
+      pressed && config.interactive && config.pressCompression ? deform.pressScale : 1;
+
+    if (stage.reducedMotion) {
       live.current.scale = targetScale;
       paintOrb(true);
       return;
     }
 
-    animsRef.current = [
-      animate(live.current.offsetX, targetOffset, {
-        ...GLASS_SPRINGS.morph,
-        onUpdate: (v) => {
-          live.current.offsetX = v;
-          paintOrb(true);
-        },
-      }),
-      animate(live.current.scale, targetScale, {
-        ...GLASS_SPRINGS.micro,
-        onUpdate: (v) => {
-          live.current.scale = v;
-          paintOrb(true);
-        },
-      }),
-    ];
+    scaleAnimRef.current = animate(live.current.scale, targetScale, {
+      ...config.motion.springs.micro,
+      onUpdate: (v) => {
+        live.current.scale = v;
+        paintOrb(true);
+      },
+    });
   }, [
-    merged,
-    mergeOffsetPx,
     pressed,
     config.interactive,
+    config.pressCompression,
+    config.motion.springs.micro,
     deform.pressScale,
     stage.reducedMotion,
-    useHic,
     paintOrb,
   ]);
+
+  const releasePress = useCallback(() => {
+    if (!live.current.pressed) return;
+    live.current.pressed = false;
+    releaseCleanupRef.current?.();
+    releaseCleanupRef.current = null;
+    setPressed(false);
+    animateGlow(0);
+    springPullToRest();
+  }, [animateGlow, springPullToRest]);
 
   useEffect(() => {
     if (useHic || frostOnly || container.mergeRadius <= 0) return;
@@ -262,10 +436,14 @@ export function GlassOrb({
 
   useEffect(
     () => () => {
-      for (const c of animsRef.current) c.stop();
+      releaseCleanupRef.current?.();
+      releaseCleanupRef.current = null;
+      offsetAnimRef.current?.stop();
+      scaleAnimRef.current?.stop();
+      stopPullAnims();
       glowAnimRef.current?.stop();
     },
-    [],
+    [stopPullAnims],
   );
 
   const scrimStyle: CSSProperties =
@@ -284,33 +462,55 @@ export function GlassOrb({
       style={style}
       aria-pressed={rest["aria-pressed"] ?? merged}
       onPointerDown={(e) => {
+        live.current.pressed = true;
+        live.current.startX = e.clientX;
+        live.current.startY = e.clientY;
         live.current.touchX = e.clientX;
         live.current.touchY = e.clientY;
+        stopPullAnims();
         setPressed(true);
         animateGlow(1);
+        releaseCleanupRef.current?.();
+        const onUp = () => releasePress();
+        window.addEventListener("pointerup", onUp, { once: true });
+        window.addEventListener("pointercancel", onUp, { once: true });
+        releaseCleanupRef.current = () => {
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+        };
         onPointerDown?.(e);
       }}
       onPointerMove={(e) => {
-        if (pressed) {
+        if (live.current.pressed) {
           live.current.touchX = e.clientX;
           live.current.touchY = e.clientY;
-          paintOrb(false);
+          if (config.interactive && !stage.reducedMotion && config.motion.elasticity > 0) {
+            const pull = gelatinousPull(
+              e.clientX - live.current.startX,
+              e.clientY - live.current.startY,
+              diameter,
+              diameter,
+              config.motion.elasticity,
+            );
+            live.current.pullX = pull.tx;
+            live.current.pullY = pull.ty;
+            live.current.pullSx = pull.sx;
+            live.current.pullSy = pull.sy;
+          }
+          paintOrb(true);
         }
         onPointerMove?.(e);
       }}
       onPointerUp={(e) => {
-        setPressed(false);
-        animateGlow(0);
+        releasePress();
         onPointerUp?.(e);
       }}
       onPointerLeave={(e) => {
-        setPressed(false);
-        animateGlow(0);
+        releasePress();
         onPointerLeave?.(e);
       }}
       onPointerCancel={(e) => {
-        setPressed(false);
-        animateGlow(0);
+        releasePress();
         onPointerCancel?.(e);
       }}
       {...rest}
@@ -319,6 +519,7 @@ export function GlassOrb({
         <svg ref={localSvgRef} className="lgw-svg-host" aria-hidden="true" focusable="false" />
       )}
       <span className="lgw-scrim" style={scrimStyle} aria-hidden="true" />
+      <span ref={glowRef} className="lgw-touch-glow" aria-hidden="true" />
       {children}
     </button>
   );

@@ -8,3 +8,4 @@ export * from "./motion.ts";
 export * from "./hicShaders.ts";
 export * from "./union.ts";
 export * from "./presets.ts";
+export * from "./initScript.ts";

@@ -80,6 +80,7 @@ function GlassStageRoot({
   interactive,
   adaptiveContrast,
   engine = "auto",
+  motion,
   optics,
   continuousScene = false,
   sceneKey,
@@ -128,6 +129,16 @@ function GlassStageRoot({
     };
   }, []);
 
+  const motionPreset = motion?.preset;
+  const motionResponse = motion?.response;
+  const motionBounce = motion?.bounce;
+  const motionElasticity = motion?.elasticity;
+  const hasMotion =
+    motionPreset !== undefined ||
+    motionResponse !== undefined ||
+    motionBounce !== undefined ||
+    motionElasticity !== undefined;
+
   const stageConfig = useMemo(
     () =>
       resolveGlassConfig({
@@ -139,6 +150,16 @@ function GlassStageRoot({
         interactive,
         adaptiveContrast,
         engine,
+        ...(hasMotion
+          ? {
+              motion: {
+                preset: motionPreset,
+                response: motionResponse,
+                bounce: motionBounce,
+                elasticity: motionElasticity,
+              },
+            }
+          : {}),
         optics,
       }),
     [
@@ -150,6 +171,11 @@ function GlassStageRoot({
       interactive,
       adaptiveContrast,
       engine,
+      hasMotion,
+      motionPreset,
+      motionResponse,
+      motionBounce,
+      motionElasticity,
       optics,
     ],
   );
@@ -161,6 +187,9 @@ function GlassStageRoot({
     refraction !== undefined ||
     dispersion !== undefined ||
     frost !== undefined ||
+    interactive !== undefined ||
+    adaptiveContrast !== undefined ||
+    hasMotion ||
     optics !== undefined;
 
   const effectiveConfig = hasExplicitStageStyle ? stageConfig : (childConfigOverride ?? stageConfig);

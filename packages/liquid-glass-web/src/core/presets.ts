@@ -1,6 +1,12 @@
 import type { RgbColor } from "./color.ts";
 import { resolveCssColor } from "./cssColor.ts";
 import type { LegibilityPolarity } from "./legibility.ts";
+import {
+  DEFAULT_GLASS_MOTION,
+  resolveGlassMotion,
+  type GlassMotionConfig,
+  type ResolvedGlassMotion,
+} from "./motion.ts";
 import { BK7, type GlassShapeProfile, type Srgba } from "./optics.ts";
 
 export type GlassVariant = "regular" | "clear" | "tinted";
@@ -61,6 +67,8 @@ export interface GlassMaterialProps {
   readonly adaptiveContrast?: boolean;
   /** Forces a rendering engine (picked automatically by default). */
   readonly engine?: GlassEnginePreference;
+  /** SwiftUI spring character and gelatinous stretch/pull tuning. */
+  readonly motion?: GlassMotionConfig;
   /** Optional advanced optical overrides for custom art direction. */
   readonly optics?: GlassOpticsOverride;
 }
@@ -107,9 +115,11 @@ export interface ResolvedGlassConfig {
   readonly pressCompression: boolean;
   readonly adaptiveContrast: boolean;
   readonly engine: GlassEnginePreference;
+  readonly motion: ResolvedGlassMotion;
 }
 
-const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const clamp = (v: number, lo: number, hi: number, fallback: number) =>
+  Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback;
 
 /** Base config for each variant. */
 export const GLASS_VARIANTS: Readonly<Record<GlassVariant, ResolvedGlassConfig>> = {
@@ -148,6 +158,7 @@ export const GLASS_VARIANTS: Readonly<Record<GlassVariant, ResolvedGlassConfig>>
     pressCompression: true,
     adaptiveContrast: true,
     engine: "auto",
+    motion: DEFAULT_GLASS_MOTION,
   },
   clear: {
     variant: "clear",
@@ -184,6 +195,7 @@ export const GLASS_VARIANTS: Readonly<Record<GlassVariant, ResolvedGlassConfig>>
     pressCompression: true,
     adaptiveContrast: true,
     engine: "auto",
+    motion: DEFAULT_GLASS_MOTION,
   },
   tinted: {
     variant: "tinted",
@@ -220,6 +232,7 @@ export const GLASS_VARIANTS: Readonly<Record<GlassVariant, ResolvedGlassConfig>>
     pressCompression: true,
     adaptiveContrast: true,
     engine: "auto",
+    motion: DEFAULT_GLASS_MOTION,
   },
 };
 
@@ -244,60 +257,88 @@ export function resolveGlassConfig(
   const tintColorAlpha = parsedTint?.alpha ?? 1;
 
   const refraction =
-    props?.refraction !== undefined ? clamp(props.refraction, 0, 1.3) : seed.strength;
+    props?.refraction !== undefined ? clamp(props.refraction, 0, 1.3, seed.strength) : seed.strength;
   const interactive = props?.interactive ?? seed.interactive;
-  const bezel = opt?.bezel !== undefined ? clamp(opt.bezel, 6, 28) : seed.bezel;
-  const thickness = opt?.thickness !== undefined ? clamp(opt.thickness, 8, 40) : seed.thickness;
+  const bezel = opt?.bezel !== undefined ? clamp(opt.bezel, 6, 28, seed.bezel) : seed.bezel;
+  const thickness =
+    opt?.thickness !== undefined ? clamp(opt.thickness, 8, 40, seed.thickness) : seed.thickness;
 
   return {
     variant,
     profile: props?.shapeProfile ?? seed.profile,
     bezel,
     thickness,
-    ior: opt?.ior !== undefined ? clamp(opt.ior, 1.15, 1.85) : seed.ior,
-    minJacobian: opt?.minJacobian !== undefined ? clamp(opt.minJacobian, 0.2, 0.55) : seed.minJacobian,
+    ior: opt?.ior !== undefined ? clamp(opt.ior, 1.15, 1.85, seed.ior) : seed.ior,
+    minJacobian:
+      opt?.minJacobian !== undefined
+        ? clamp(opt.minJacobian, 0.2, 0.55, seed.minJacobian)
+        : seed.minJacobian,
     strength: refraction,
     dispersion:
-      opt?.barDispersion !== undefined ? clamp(opt.barDispersion, 0, 1) : seed.dispersion,
+      opt?.barDispersion !== undefined
+        ? clamp(opt.barDispersion, 0, 1, seed.dispersion)
+        : seed.dispersion,
 
-    loupeBezel: opt?.loupeBezel !== undefined ? clamp(opt.loupeBezel, 6, 28) : bezel,
+    loupeBezel: opt?.loupeBezel !== undefined ? clamp(opt.loupeBezel, 6, 28, bezel) : bezel,
     loupeThickness:
-      opt?.loupeThickness !== undefined ? clamp(opt.loupeThickness, 8, 40) : thickness,
+      opt?.loupeThickness !== undefined ? clamp(opt.loupeThickness, 8, 40, thickness) : thickness,
     loupeStrength:
-      opt?.loupeStrength !== undefined ? clamp(opt.loupeStrength, 0, 1.3) : refraction,
+      opt?.loupeStrength !== undefined ? clamp(opt.loupeStrength, 0, 1.3, refraction) : refraction,
     loupeDispersion:
-      props?.dispersion !== undefined ? clamp(props.dispersion, 0, 1) : seed.loupeDispersion,
+      props?.dispersion !== undefined
+        ? clamp(props.dispersion, 0, 1, seed.loupeDispersion)
+        : seed.loupeDispersion,
 
-    blur: props?.frost !== undefined ? clamp(props.frost, 0, 16) : seed.blur,
-    saturate: opt?.saturate !== undefined ? clamp(opt.saturate, 0.5, 2.0) : seed.saturate,
-    brightness: opt?.brightness !== undefined ? clamp(opt.brightness, 0.6, 1.4) : seed.brightness,
-    contrast: opt?.contrast !== undefined ? clamp(opt.contrast, 0.6, 1.4) : seed.contrast,
+    blur: props?.frost !== undefined ? clamp(props.frost, 0, 16, seed.blur) : seed.blur,
+    saturate:
+      opt?.saturate !== undefined ? clamp(opt.saturate, 0.5, 2.0, seed.saturate) : seed.saturate,
+    brightness:
+      opt?.brightness !== undefined
+        ? clamp(opt.brightness, 0.6, 1.4, seed.brightness)
+        : seed.brightness,
+    contrast:
+      opt?.contrast !== undefined ? clamp(opt.contrast, 0.6, 1.4, seed.contrast) : seed.contrast,
 
     tintColor,
     tintAlpha:
-      (opt?.bodyOpacity !== undefined ? clamp(opt.bodyOpacity, 0, 0.85) : seed.tintAlpha) * tintColorAlpha,
+      (opt?.bodyOpacity !== undefined
+        ? clamp(opt.bodyOpacity, 0, 0.85, seed.tintAlpha)
+        : seed.tintAlpha) * tintColorAlpha,
     rimAlphaMin:
-      opt?.rimAlphaMin !== undefined ? clamp(opt.rimAlphaMin, 0, 0.5) : seed.rimAlphaMin,
+      opt?.rimAlphaMin !== undefined
+        ? clamp(opt.rimAlphaMin, 0, 0.5, seed.rimAlphaMin)
+        : seed.rimAlphaMin,
 
-    lightAngleDeg: opt?.lightAngle ?? seed.lightAngleDeg,
-    lightLift: opt?.lightLift !== undefined ? clamp(opt.lightLift, 0.15, 1.5) : seed.lightLift,
+    lightAngleDeg:
+      opt?.lightAngle !== undefined && Number.isFinite(opt.lightAngle)
+        ? opt.lightAngle
+        : seed.lightAngleDeg,
+    lightLift:
+      opt?.lightLift !== undefined ? clamp(opt.lightLift, 0.15, 1.5, seed.lightLift) : seed.lightLift,
     lightExponent:
-      opt?.lightExponent !== undefined ? clamp(opt.lightExponent, 1, 6) : seed.lightExponent,
-    backBounce: opt?.backBounce !== undefined ? clamp(opt.backBounce, 0, 1) : seed.backBounce,
+      opt?.lightExponent !== undefined
+        ? clamp(opt.lightExponent, 1, 6, seed.lightExponent)
+        : seed.lightExponent,
+    backBounce:
+      opt?.backBounce !== undefined ? clamp(opt.backBounce, 0, 1, seed.backBounce) : seed.backBounce,
     highlightColor:
       opt?.specular !== undefined
-        ? { ...seed.highlightColor, a: clamp(opt.specular, 0, 1) }
+        ? { ...seed.highlightColor, a: clamp(opt.specular, 0, 1, seed.highlightColor.a) }
         : seed.highlightColor,
     shadeColor:
       opt?.shadeAlpha !== undefined
-        ? { ...seed.shadeColor, a: clamp(opt.shadeAlpha, 0, 0.5) }
+        ? { ...seed.shadeColor, a: clamp(opt.shadeAlpha, 0, 0.5, seed.shadeColor.a) }
         : seed.shadeColor,
 
     edgeRingAlpha:
-      opt?.edgeRingAlpha !== undefined ? clamp(opt.edgeRingAlpha, 0, 0.4) : seed.edgeRingAlpha,
+      opt?.edgeRingAlpha !== undefined
+        ? clamp(opt.edgeRingAlpha, 0, 0.4, seed.edgeRingAlpha)
+        : seed.edgeRingAlpha,
     edgeRingLight: opt?.edgeRingLight ?? seed.edgeRingLight,
     shadowAlpha:
-      opt?.shadowStrength !== undefined ? clamp(opt.shadowStrength, 0, 0.25) : seed.shadowAlpha,
+      opt?.shadowStrength !== undefined
+        ? clamp(opt.shadowStrength, 0, 0.25, seed.shadowAlpha)
+        : seed.shadowAlpha,
 
     foreground: opt?.foreground ?? seed.foreground,
     activePill: opt?.activePill ?? seed.activePill,
@@ -305,5 +346,6 @@ export function resolveGlassConfig(
     pressCompression: opt?.pressCompression ?? (interactive ? seed.pressCompression : false),
     adaptiveContrast: props?.adaptiveContrast ?? seed.adaptiveContrast,
     engine: props?.engine ?? seed.engine,
+    motion: resolveGlassMotion(props?.motion, base?.motion ?? seed.motion),
   };
 }

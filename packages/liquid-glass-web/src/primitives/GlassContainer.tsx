@@ -670,20 +670,17 @@ export function GlassContainer({
     };
   }, [enableCssUnion, syncUnion, stage.layoutVersion]);
 
-  // Rebake when the material config changes by value. The config object is re-resolved
-  // whenever a parent passes a new `optics` object, so its identity alone says nothing.
-  const configKey = useMemo(() => JSON.stringify(stage.config), [stage.config]);
+  // Rebake only when optical or accessibility properties change (motion preset/spring changes need zero re-bakes)
+  const opticalKey = `${stage.config.variant}|${stage.config.profile}|${stage.config.bezel}|${stage.config.thickness}|${stage.config.ior}|${stage.config.minJacobian}|${stage.config.strength}|${stage.config.blur}|${stage.config.saturate}|${stage.config.brightness}|${stage.config.contrast}|${stage.config.tintColor.r},${stage.config.tintColor.g},${stage.config.tintColor.b}|${stage.config.tintAlpha}|${stage.config.rimAlphaMin}|${stage.config.lightAngleDeg}|${stage.config.lightLift}|${stage.config.lightExponent}|${stage.config.backBounce}|${stage.config.highlightColor.r},${stage.config.highlightColor.g},${stage.config.highlightColor.b},${stage.config.highlightColor.a}|${stage.config.shadeColor.r},${stage.config.shadeColor.g},${stage.config.shadeColor.b},${stage.config.shadeColor.a}|${stage.config.edgeRingAlpha}|${stage.config.edgeRingLight}|${stage.config.shadowAlpha}|${stage.reducedMotion}|${stage.capabilities.moreContrast}`;
+  const lastOpticalKeyRef = useRef(opticalKey);
+
   useEffect(() => {
+    if (lastOpticalKeyRef.current === opticalKey) return;
+    lastOpticalKeyRef.current = opticalKey;
     if (!enableCssUnion || !lastRenderedRef.current) return;
     motionDispCacheRef.current = null;
     bakeSettledDisplacement();
-  }, [
-    enableCssUnion,
-    configKey,
-    stage.reducedMotion,
-    stage.capabilities.moreContrast,
-    bakeSettledDisplacement,
-  ]);
+  }, [enableCssUnion, opticalKey, bakeSettledDisplacement]);
 
   // Repaint only the WebGL2 surface when text polarity or scrim values change (keeps Snell filter intact)
   const scrimKey = stage.legibility

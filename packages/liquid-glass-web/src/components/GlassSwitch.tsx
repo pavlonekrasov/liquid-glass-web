@@ -14,12 +14,14 @@ import {
 } from "react";
 import { animate, type AnimationPlaybackControls } from "motion/react";
 import {
+  blendSpringVelocity,
   clamp01,
+  decideSwitchRelease,
   GLASS_PHYSICS,
-  GLASS_SPRINGS,
   glassDeformationForSize,
   resolveGlassTransitionMode,
   rubberband,
+  smoothDragVelocity,
   smoothstep,
   tapFlightBell,
   velocityStretch,
@@ -30,6 +32,7 @@ import {
   type GlassMaterialProps,
   type ResolvedGlassConfig,
 } from "../core/presets.ts";
+import { paintTouchGlow } from "../engines/touchGlow.ts";
 import { useLiquidGlass } from "../engines/useLiquidGlass.ts";
 import { useGlassStage } from "../primitives/context.tsx";
 
@@ -72,6 +75,7 @@ export function GlassSwitch({
   interactive,
   adaptiveContrast,
   engine,
+  motion,
   optics,
   className,
   style,
@@ -80,6 +84,7 @@ export function GlassSwitch({
   const instanceId = useId();
   const wrapRef = useRef<HTMLButtonElement>(null);
   const loupeRef = useRef<HTMLDivElement>(null);
+  const loupeGlowRef = useRef<HTMLSpanElement>(null);
   const thumbRef = useRef<HTMLDivElement>(null);
   const trackFillRef = useRef<HTMLDivElement>(null);
   const ghostTrackRef = useRef<HTMLDivElement>(null);
@@ -103,6 +108,7 @@ export function GlassSwitch({
           interactive,
           adaptiveContrast,
           engine,
+          motion,
           optics,
         },
         stage.config,
@@ -116,6 +122,7 @@ export function GlassSwitch({
       interactive,
       adaptiveContrast,
       engine,
+      motion,
       optics,
       stage.config,
     ],
@@ -155,6 +162,8 @@ export function GlassSwitch({
 
   const live = useRef({
     cx: checked ? ON_CX : OFF_CX,
+    vx: 0,
+    lastCxTime: 0,
     lift: 0,
     stretchX: 1,
     stretchY: 1,
@@ -171,9 +180,11 @@ export function GlassSwitch({
     startX: 0,
     lastX: 0,
     lastTime: 0,
+    vxPxPerSec: 0,
     originCx: OFF_CX,
     moved: false,
   });
+  const releaseVelocityRef = useRef(0);
   const draggedReleaseRef = useRef(false);
   const suppressNextClickRef = useRef(false);
   const suppressTimerRef = useRef<number | null>(null);
@@ -215,13 +226,25 @@ export function GlassSwitch({
       ghostFillRef.current.style.opacity = clamp01(fill).toFixed(3);
     }
 
-    if (stage.hicBridge && wrapRef.current) {
+    const activeGlow = baseConfig.interactive ? touchGlow : 0;
+    if (!stage.hicBridge) {
+      paintTouchGlow(
+        loupeGlowRef.current,
+        loupeRef.current,
+        touchX,
+        touchY,
+        deform.touchGlowRadius,
+        activeGlow * loupeOp,
+      );
+      return;
+    }
+
+    if (wrapRef.current) {
       const r = wrapRef.current.getBoundingClientRect();
       const trackCy = r.top + r.height / 2;
       const knobViewportX = r.left + cx;
       const glowX = touchX || knobViewportX;
       const glowY = touchY || trackCy;
-      const activeGlow = baseConfig.interactive ? touchGlow : 0;
 
       stage.hicBridge.upsertSurface(`switch-${instanceId}`, {
         kind: "switch-track",
@@ -291,14 +314,14 @@ export function GlassSwitch({
         return;
       }
       glowAnim.current = animate(live.current.touchGlow, target, {
-        ...GLASS_SPRINGS.micro,
+        ...baseConfig.motion.springs.micro,
         onUpdate: (v) => {
           live.current.touchGlow = v;
           paint();
         },
       });
     },
-    [baseConfig.interactive, paint, stage.reducedMotion],
+    [baseConfig.interactive, baseConfig.motion.springs.micro, paint, stage.reducedMotion],
   );
 
   useLayoutEffect(() => {
@@ -337,15 +360,21 @@ export function GlassSwitch({
     const targetFill = checked ? 1 : 0;
     const startCx = live.current.cx;
     const startLift = live.current.lift;
+    const prevFlightVx = live.current.vx;
+    const releaseVel = releaseVelocityRef.current;
+    releaseVelocityRef.current = 0;
     const dist = Math.abs(targetCx - startCx);
     const wasDragged = draggedReleaseRef.current;
     draggedReleaseRef.current = false;
 
+    const springs = baseConfig.motion.springs;
+    const effMaxStretch = deform.maxVelocityStretch * baseConfig.motion.elasticity;
     const transitionMode = resolveGlassTransitionMode(lastSourceRef.current, stage.reducedMotion);
     stopAnims();
 
     if (transitionMode === "instant") {
       live.current.cx = targetCx;
+      live.current.vx = 0;
       live.current.fill = targetFill;
       live.current.lift = 0;
       live.current.stretchX = 1;
@@ -357,7 +386,7 @@ export function GlassSwitch({
     if (pressed) {
       anims.current = [
         animate(startLift, 1, {
-          ...GLASS_SPRINGS.loupeLift,
+          ...springs.loupeLift,
           onUpdate: (v) => {
             live.current.lift = v;
             paint();
@@ -367,22 +396,37 @@ export function GlassSwitch({
       return;
     }
 
+    const incomingVelocity =
+      Math.abs(releaseVel) > 40
+        ? releaseVel
+        : transitionMode === "full-liquid" && Math.abs(prevFlightVx) > 40
+          ? prevFlightVx
+          : 0;
+    const hasMomentum = Math.abs(incomingVelocity) > 40;
+    live.current.lastCxTime = performance.now();
+
     if (dist > 4 && !wasDragged && transitionMode === "full-liquid") {
       anims.current = [
         animate(startCx, targetCx, {
-          ...GLASS_SPRINGS.snappy,
+          ...springs.snappy,
+          ...(hasMomentum ? { velocity: incomingVelocity } : {}),
           onUpdate: (v) => {
+            const now = performance.now();
+            const dt = Math.max(8, now - live.current.lastCxTime);
+            live.current.vx = blendSpringVelocity(live.current.cx, v, dt);
+            live.current.lastCxTime = now;
             live.current.cx = v;
             const p = clamp01(1 - Math.abs(targetCx - v) / Math.max(1, dist));
             const bell = tapFlightBell(p, 0.8);
             live.current.lift = Math.max(startLift * (1 - p), 0.92 * bell);
-            live.current.stretchX = 1 + deform.maxVelocityStretch * bell;
-            live.current.stretchY = 1 - deform.maxVelocityStretch * deform.crossAxisRatio * bell;
+            live.current.stretchX = 1 + effMaxStretch * bell;
+            live.current.stretchY = 1 - effMaxStretch * deform.crossAxisRatio * bell;
             live.current.fill = clamp01((v - OFF_CX) / TRAVEL_X);
             paint();
           },
           onComplete: () => {
             live.current.cx = targetCx;
+            live.current.vx = 0;
             live.current.lift = 0;
             live.current.stretchX = 1;
             live.current.stretchY = 1;
@@ -394,31 +438,45 @@ export function GlassSwitch({
       return;
     }
 
+    const settleSpring =
+      transitionMode === "snappy-no-loupe"
+        ? springs.snappy
+        : hasMomentum
+          ? { ...springs.interactive, velocity: incomingVelocity }
+          : springs.snappy;
+
     anims.current = [
       animate(startCx, targetCx, {
-        ...GLASS_SPRINGS.snappy,
+        ...settleSpring,
         onUpdate: (v) => {
+          const now = performance.now();
+          const dt = Math.max(8, now - live.current.lastCxTime);
+          live.current.vx = blendSpringVelocity(live.current.cx, v, dt);
+          live.current.lastCxTime = now;
           live.current.cx = v;
           live.current.fill = clamp01((v - OFF_CX) / TRAVEL_X);
           paint();
         },
+        onComplete: () => {
+          live.current.vx = 0;
+        },
       }),
       animate(startLift, 0, {
-        ...GLASS_SPRINGS.loupeSettle,
+        ...springs.loupeSettle,
         onUpdate: (v) => {
           live.current.lift = v;
           paint();
         },
       }),
       animate(live.current.stretchX, 1, {
-        ...GLASS_SPRINGS.snappy,
+        ...springs.snappy,
         onUpdate: (v) => {
           live.current.stretchX = v;
           paint();
         },
       }),
       animate(live.current.stretchY, 1, {
-        ...GLASS_SPRINGS.snappy,
+        ...springs.snappy,
         onUpdate: (v) => {
           live.current.stretchY = v;
           paint();
@@ -429,6 +487,8 @@ export function GlassSwitch({
     checked,
     pressed,
     stage.reducedMotion,
+    baseConfig.motion.elasticity,
+    baseConfig.motion.springs,
     deform.crossAxisRatio,
     deform.maxVelocityStretch,
     paint,
@@ -448,7 +508,15 @@ export function GlassSwitch({
     if (disabled || e.button !== 0) return;
     lastSourceRef.current = "pointer";
     suppressNextClickRef.current = false;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    if (suppressTimerRef.current !== null) {
+      window.clearTimeout(suppressTimerRef.current);
+      suppressTimerRef.current = null;
+    }
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic PointerEvents in test harnesses have no active browser pointerId
+    }
     setPressed(true);
     live.current.touchX = e.clientX;
     live.current.touchY = e.clientY;
@@ -459,6 +527,7 @@ export function GlassSwitch({
       startX: e.clientX,
       lastX: e.clientX,
       lastTime: performance.now(),
+      vxPxPerSec: 0,
       originCx: live.current.cx,
       moved: false,
     };
@@ -466,7 +535,7 @@ export function GlassSwitch({
     if (!stage.reducedMotion) {
       anims.current = [
         animate(live.current.lift, 1, {
-          ...GLASS_SPRINGS.loupeLift,
+          ...baseConfig.motion.springs.loupeLift,
           onUpdate: (v) => {
             live.current.lift = v;
             paint();
@@ -483,7 +552,8 @@ export function GlassSwitch({
     live.current.touchY = e.clientY;
     const dx = e.clientX - d.startX;
     if (!d.moved && Math.abs(dx) < 3) return;
-    if (!d.moved) {
+    const justStartedMoving = !d.moved;
+    if (justStartedMoving) {
       d.moved = true;
       if (stage.reducedMotion) {
         stopAnims();
@@ -491,7 +561,7 @@ export function GlassSwitch({
       } else if (anims.current.length === 0 && live.current.lift < 0.99) {
         anims.current = [
           animate(live.current.lift, 1, {
-            ...GLASS_SPRINGS.loupeLift,
+            ...baseConfig.motion.springs.loupeLift,
             onUpdate: (v) => {
               live.current.lift = v;
               paint();
@@ -508,13 +578,20 @@ export function GlassSwitch({
           ? ON_CX + rubberband(rawCx - ON_CX, GLASS_PHYSICS.controlRubberbandDim)
           : rawCx;
 
+    const now = performance.now();
+    // On the first move crossing the drag threshold, exclude prior press-and-hold time from dt
+    const rawDt = Math.max(8, now - d.lastTime);
+    const dt = justStartedMoving ? Math.min(24, rawDt) : rawDt;
+    const vxPxPerMs = (e.clientX - d.lastX) / dt;
+    d.vxPxPerSec = smoothDragVelocity(d.vxPxPerSec, vxPxPerMs * 1000);
+    d.lastX = e.clientX;
+    d.lastTime = now;
+
     if (!stage.reducedMotion && baseConfig.interactive) {
-      const now = performance.now();
-      const dt = Math.max(8, now - d.lastTime);
-      const vxPxPerMs = (e.clientX - d.lastX) / dt;
-      const stretch = velocityStretch(vxPxPerMs, deform.maxVelocityStretch);
-      d.lastX = e.clientX;
-      d.lastTime = now;
+      const stretch = velocityStretch(
+        vxPxPerMs,
+        deform.maxVelocityStretch * baseConfig.motion.elasticity,
+      );
       live.current.stretchX = 1 + stretch;
       live.current.stretchY = 1 - stretch * deform.crossAxisRatio;
     }
@@ -528,8 +605,12 @@ export function GlassSwitch({
     const d = dragRef.current;
     if (!d.active || d.pointerId !== e.pointerId) return;
     const wasMoved = d.moved;
+    const stale = performance.now() - d.lastTime > 120;
+    const vx = wasMoved && !stale ? d.vxPxPerSec : 0;
     d.active = false;
     d.moved = false;
+    d.vxPxPerSec = 0;
+    releaseVelocityRef.current = vx;
     setPressed(false);
     animateTouchGlow(0);
 
@@ -537,11 +618,12 @@ export function GlassSwitch({
       draggedReleaseRef.current = true;
       suppressNextClickRef.current = true;
       if (suppressTimerRef.current !== null) window.clearTimeout(suppressTimerRef.current);
+      // Wait past any delayed trailing click after pointerup/React commit; cleared early on click/pointerdown/keydown
       suppressTimerRef.current = window.setTimeout(() => {
         suppressNextClickRef.current = false;
         suppressTimerRef.current = null;
-      }, 0);
-      const nextChecked = live.current.cx >= (OFF_CX + ON_CX) / 2;
+      }, 200);
+      const nextChecked = decideSwitchRelease(live.current.cx, OFF_CX, ON_CX, vx);
       if (nextChecked !== checked) {
         onCheckedChange(nextChecked);
       }
@@ -551,6 +633,11 @@ export function GlassSwitch({
   const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (e.key === " " || e.key === "Enter") {
       lastSourceRef.current = "keyboard";
+      suppressNextClickRef.current = false;
+      if (suppressTimerRef.current !== null) {
+        window.clearTimeout(suppressTimerRef.current);
+        suppressTimerRef.current = null;
+      }
     }
   };
 
@@ -558,6 +645,10 @@ export function GlassSwitch({
     if (disabled) return;
     if (suppressNextClickRef.current) {
       suppressNextClickRef.current = false;
+      if (suppressTimerRef.current !== null) {
+        window.clearTimeout(suppressTimerRef.current);
+        suppressTimerRef.current = null;
+      }
       return;
     }
     onCheckedChange(!checked);
@@ -594,6 +685,7 @@ export function GlassSwitch({
       <span ref={thumbRef} className="lgw-switch__thumb" aria-hidden="true" />
 
       <div ref={loupeRef} className="lgw-glass-surface lgw-switch__loupe" aria-hidden="true">
+        <span ref={loupeGlowRef} className="lgw-touch-glow" aria-hidden="true" />
         {useContentPath && (
           <div className="lgw-switch__content-clip" aria-hidden="true">
             <div ref={ghostTrackRef} className="lgw-switch__ghost-track" aria-hidden="true">

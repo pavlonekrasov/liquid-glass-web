@@ -14,12 +14,13 @@ import {
 } from "react";
 import { animate, type AnimationPlaybackControls } from "motion/react";
 import {
+  blendSpringVelocity,
   clamp01,
   GLASS_PHYSICS,
-  GLASS_SPRINGS,
   glassDeformationForSize,
   resolveGlassTransitionMode,
   rubberband,
+  smoothDragVelocity,
   smoothstep,
   velocityStretch,
   type InteractionSource,
@@ -29,6 +30,7 @@ import {
   type GlassMaterialProps,
   type ResolvedGlassConfig,
 } from "../core/presets.ts";
+import { paintTouchGlow } from "../engines/touchGlow.ts";
 import { useLiquidGlass } from "../engines/useLiquidGlass.ts";
 import { useGlassStage } from "../primitives/context.tsx";
 
@@ -78,6 +80,7 @@ export function GlassSlider({
   interactive,
   adaptiveContrast,
   engine,
+  motion,
   optics,
   className,
   style,
@@ -89,6 +92,7 @@ export function GlassSlider({
   const fillRef = useRef<HTMLDivElement>(null);
   const thumbRef = useRef<HTMLDivElement>(null);
   const loupeRef = useRef<HTMLDivElement>(null);
+  const loupeGlowRef = useRef<HTMLSpanElement>(null);
   const ghostTrackRef = useRef<HTMLDivElement>(null);
   const ghostFillRef = useRef<HTMLDivElement>(null);
   const localSvgRef = useRef<SVGSVGElement>(null);
@@ -96,17 +100,22 @@ export function GlassSlider({
   const { hasStageSvg } = stage;
   const svgRef = hasStageSvg ? stage.svgHostRef : localSvgRef;
 
-  const span = Math.max(1e-6, max - min);
-  const normalized = clamp01((value - min) / span);
+  const safeMin = Number.isFinite(min) ? min : 0;
+  const safeMax = Number.isFinite(max) && max >= safeMin ? max : safeMin;
+  const safeValue = Number.isFinite(value)
+    ? Math.min(safeMax, Math.max(safeMin, value))
+    : safeMin;
+  const span = Math.max(1e-6, safeMax - safeMin);
+  const normalized = safeMax > safeMin ? clamp01((safeValue - safeMin) / span) : 0;
   const emitNormalized = useCallback(
     (norm: number) => {
-      let next = min + clamp01(norm) * span;
-      if (step && step > 0) {
-        next = Math.round((next - min) / step) * step + min;
+      let next = safeMin + clamp01(norm) * (safeMax - safeMin);
+      if (step && Number.isFinite(step) && step > 0) {
+        next = Math.round((next - safeMin) / step) * step + safeMin;
       }
-      onValueChange(Math.min(max, Math.max(min, Number(next.toFixed(6)))));
+      onValueChange(Math.min(safeMax, Math.max(safeMin, Number(next.toFixed(6)))));
     },
-    [max, min, onValueChange, span, step],
+    [safeMax, safeMin, onValueChange, step],
   );
 
   const [pressed, setPressed] = useState(false);
@@ -123,6 +132,7 @@ export function GlassSlider({
           interactive,
           adaptiveContrast,
           engine,
+          motion,
           optics,
         },
         stage.config,
@@ -136,6 +146,7 @@ export function GlassSlider({
       interactive,
       adaptiveContrast,
       engine,
+      motion,
       optics,
       stage.config,
     ],
@@ -175,6 +186,8 @@ export function GlassSlider({
 
   const live = useRef({
     cx: MIN_CX + normalized * TRAVEL_X,
+    vx: 0,
+    lastCxTime: 0,
     fill: normalized,
     lift: 0,
     stretchX: 1,
@@ -185,13 +198,16 @@ export function GlassSlider({
   });
   const anims = useRef<AnimationPlaybackControls[]>([]);
   const glowAnim = useRef<AnimationPlaybackControls | null>(null);
+  const releaseVelocityRef = useRef(0);
   const lastSourceRef = useRef<InteractionSource>("pointer");
 
   const dragRef = useRef({
     active: false,
     pointerId: -1,
+    grabOffsetX: 0,
     lastX: 0,
     lastTime: 0,
+    vxPxPerSec: 0,
   });
 
   const paint = useCallback(() => {
@@ -229,13 +245,25 @@ export function GlassSlider({
       ghostFillRef.current.style.width = fillPct;
     }
 
-    if (stage.hicBridge && trackRef.current) {
+    const activeGlow = baseConfig.interactive ? touchGlow : 0;
+    if (!stage.hicBridge) {
+      paintTouchGlow(
+        loupeGlowRef.current,
+        loupeRef.current,
+        touchX,
+        touchY,
+        deform.touchGlowRadius,
+        activeGlow * loupeOp,
+      );
+      return;
+    }
+
+    if (trackRef.current) {
       const r = trackRef.current.getBoundingClientRect();
       const knobViewportX = r.left + cx;
       const trackCy = r.top + r.height / 2;
       const glowX = touchX || knobViewportX;
       const glowY = touchY || trackCy;
-      const activeGlow = baseConfig.interactive ? touchGlow : 0;
 
       stage.hicBridge.upsertSurface(`slider-${instanceId}`, {
         kind: "slider-track",
@@ -305,14 +333,14 @@ export function GlassSlider({
         return;
       }
       glowAnim.current = animate(live.current.touchGlow, target, {
-        ...GLASS_SPRINGS.micro,
+        ...baseConfig.motion.springs.micro,
         onUpdate: (v) => {
           live.current.touchGlow = v;
           paint();
         },
       });
     },
-    [baseConfig.interactive, paint, stage.reducedMotion],
+    [baseConfig.interactive, baseConfig.motion.springs.micro, paint, stage.reducedMotion],
   );
 
   useLayoutEffect(() => {
@@ -348,11 +376,16 @@ export function GlassSlider({
     if (dragRef.current.active) return;
 
     const targetCx = MIN_CX + normalized * TRAVEL_X;
+    const springs = baseConfig.motion.springs;
+    const prevFlightVx = live.current.vx;
+    const releaseVel = releaseVelocityRef.current;
+    releaseVelocityRef.current = 0;
     const mode = resolveGlassTransitionMode(lastSourceRef.current, stage.reducedMotion);
     stopAnims();
 
     if (mode === "instant") {
       live.current.cx = targetCx;
+      live.current.vx = 0;
       live.current.fill = normalized;
       live.current.lift = 0;
       live.current.stretchX = 1;
@@ -364,7 +397,7 @@ export function GlassSlider({
     if (pressed) {
       anims.current = [
         animate(live.current.lift, 1, {
-          ...GLASS_SPRINGS.loupeLift,
+          ...springs.loupeLift,
           onUpdate: (v) => {
             live.current.lift = v;
             paint();
@@ -374,40 +407,60 @@ export function GlassSlider({
       return;
     }
 
+    const incomingVelocity =
+      Math.abs(releaseVel) > 40
+        ? releaseVel
+        : mode === "full-liquid" && Math.abs(prevFlightVx) > 40
+          ? prevFlightVx
+          : 0;
+    const hasMomentum = Math.abs(incomingVelocity) > 40;
     const settleSpring =
-      mode === "snappy-no-loupe" ? GLASS_SPRINGS.snappy : GLASS_SPRINGS.interactive;
+      mode === "snappy-no-loupe"
+        ? springs.snappy
+        : hasMomentum
+          ? { ...springs.interactive, velocity: incomingVelocity }
+          : springs.interactive;
+    live.current.lastCxTime = performance.now();
+
     anims.current = [
       animate(live.current.cx, targetCx, {
         ...settleSpring,
         onUpdate: (v) => {
+          const now = performance.now();
+          const dt = Math.max(8, now - live.current.lastCxTime);
+          live.current.vx = blendSpringVelocity(live.current.cx, v, dt);
+          live.current.lastCxTime = now;
           live.current.cx = v;
           live.current.fill = clamp01((v - MIN_CX) / TRAVEL_X);
           paint();
         },
+        onComplete: () => {
+          live.current.vx = 0;
+        },
       }),
       animate(live.current.lift, 0, {
-        ...GLASS_SPRINGS.loupeSettle,
+        ...springs.loupeSettle,
         onUpdate: (v) => {
           live.current.lift = v;
           paint();
         },
       }),
       animate(live.current.stretchX, 1, {
-        ...GLASS_SPRINGS.snappy,
+        ...springs.snappy,
         onUpdate: (v) => {
           live.current.stretchX = v;
           paint();
         },
       }),
       animate(live.current.stretchY, 1, {
-        ...GLASS_SPRINGS.snappy,
+        ...springs.snappy,
         onUpdate: (v) => {
           live.current.stretchY = v;
           paint();
         },
       }),
     ];
-  }, [normalized, pressed, stage.reducedMotion, paint, stopAnims]);
+  }, [normalized, pressed, stage.reducedMotion, baseConfig.motion.springs, paint, stopAnims]);
 
   useEffect(
     () => () => {
@@ -421,7 +474,7 @@ export function GlassSlider({
     const track = trackRef.current;
     if (!track) return;
     const r = track.getBoundingClientRect();
-    const rawLocalX = clientX - r.left;
+    const rawLocalX = clientX - r.left + dragRef.current.grabOffsetX;
 
     const clampedCx =
       rawLocalX < MIN_CX
@@ -432,15 +485,22 @@ export function GlassSlider({
 
     const nextNorm = clamp01((rawLocalX - MIN_CX) / TRAVEL_X);
 
-    if (isMove && !stage.reducedMotion && baseConfig.interactive) {
+    if (isMove) {
       const now = performance.now();
       const dt = Math.max(8, now - dragRef.current.lastTime);
       const vxPxPerMs = (clientX - dragRef.current.lastX) / dt;
-      const stretch = velocityStretch(vxPxPerMs, deform.maxVelocityStretch);
+      dragRef.current.vxPxPerSec = smoothDragVelocity(dragRef.current.vxPxPerSec, vxPxPerMs * 1000);
       dragRef.current.lastX = clientX;
       dragRef.current.lastTime = now;
-      live.current.stretchX = 1 + stretch;
-      live.current.stretchY = 1 - stretch * deform.crossAxisRatio;
+
+      if (!stage.reducedMotion && baseConfig.interactive) {
+        const stretch = velocityStretch(
+          vxPxPerMs,
+          deform.maxVelocityStretch * baseConfig.motion.elasticity,
+        );
+        live.current.stretchX = 1 + stretch;
+        live.current.stretchY = 1 - stretch * deform.crossAxisRatio;
+      }
     }
 
     live.current.cx = clampedCx;
@@ -454,13 +514,23 @@ export function GlassSlider({
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (disabled || e.button !== 0) return;
     lastSourceRef.current = "pointer";
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic PointerEvents in test harnesses have no active browser pointerId
+    }
     setPressed(true);
+    const track = trackRef.current;
+    const rawDownX = track ? e.clientX - track.getBoundingClientRect().left : live.current.cx;
+    const deltaFromThumb = live.current.cx - rawDownX;
+    const grabOffsetX = Math.abs(deltaFromThumb) <= THUMB_W / 2 + 4 ? deltaFromThumb : 0;
     dragRef.current = {
       active: true,
       pointerId: e.pointerId,
+      grabOffsetX,
       lastX: e.clientX,
       lastTime: performance.now(),
+      vxPxPerSec: 0,
     };
     stopAnims();
     live.current.touchX = e.clientX;
@@ -471,7 +541,7 @@ export function GlassSlider({
     if (!stage.reducedMotion) {
       anims.current = [
         animate(live.current.lift, 1, {
-          ...GLASS_SPRINGS.loupeLift,
+          ...baseConfig.motion.springs.loupeLift,
           onUpdate: (v) => {
             live.current.lift = v;
             paint();
@@ -490,7 +560,11 @@ export function GlassSlider({
   const finishPointer = (e: PointerEvent<HTMLDivElement>) => {
     const d = dragRef.current;
     if (!d.active || d.pointerId !== e.pointerId) return;
+    const stale = performance.now() - d.lastTime > 120;
+    releaseVelocityRef.current = stale ? 0 : d.vxPxPerSec;
     d.active = false;
+    d.grabOffsetX = 0;
+    d.vxPxPerSec = 0;
     setPressed(false);
     animateTouchGlow(0);
   };
@@ -521,9 +595,9 @@ export function GlassSlider({
       tabIndex={disabled ? -1 : 0}
       aria-label={ariaLabel}
       aria-disabled={disabled || undefined}
-      aria-valuemin={min}
-      aria-valuemax={max}
-      aria-valuenow={Number(value.toFixed(3))}
+      aria-valuemin={safeMin}
+      aria-valuemax={safeMax}
+      aria-valuenow={Number(safeValue.toFixed(3))}
       aria-valuetext={`${pct}%`}
       className={className ? `lgw-slider ${className}` : "lgw-slider"}
       style={style}
@@ -543,6 +617,7 @@ export function GlassSlider({
       <div ref={thumbRef} className="lgw-slider__thumb" aria-hidden="true" />
 
       <div ref={loupeRef} className="lgw-glass-surface lgw-slider__loupe" aria-hidden="true">
+        <span ref={loupeGlowRef} className="lgw-touch-glow" aria-hidden="true" />
         {useContentPath && (
           <div className="lgw-slider__content-clip" aria-hidden="true">
             <div ref={ghostTrackRef} className="lgw-slider__ghost-track" aria-hidden="true">

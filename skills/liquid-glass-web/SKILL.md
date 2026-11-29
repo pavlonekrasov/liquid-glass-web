@@ -1,7 +1,7 @@
 ---
 name: liquid-glass-web
 description: This skill should be used when the user asks to "add liquid glass", "build Apple iOS 26/27 glass UI", "use liquid-glass-web", "create a GlassTabBar", "fuse glass surfaces with GlassContainer", "add a refracting glass switch, slider, or scroll edge", or mentions GlassStage, GlassSurface, GlassOrb, GlassButton, GlassScrollEdge, Snell refraction, Cauchy dispersion, or progressive Liquid Glass fallbacks on the web.
-version: 0.1.3
+version: 0.1.4
 ---
 
 # liquid-glass-web
@@ -24,19 +24,23 @@ Import the stylesheet once in the root layout or entry module (all engine, union
 import "@pavlonekrasov/liquid-glass-web/styles.css";
 ```
 
-In SSR frameworks (Next.js App Router, Remix, Astro), inject `CHROMIUM_REFRACT_INIT_SCRIPT` in `<head>` so Chromium stamps `[data-lg-refract]` before first paint and avoids a tier flip on hydration:
+In SSR frameworks (Next.js App Router, Remix, Astro), inject `CHROMIUM_REFRACT_INIT_SCRIPT` in `<head>` (import it from `/core` so Server Components pull zero client JavaScript) so Chromium stamps `[data-lg-refract]` before first paint and avoids a tier flip on hydration:
 
 ```tsx
-import { CHROMIUM_REFRACT_INIT_SCRIPT } from "@pavlonekrasov/liquid-glass-web";
+import { CHROMIUM_REFRACT_INIT_SCRIPT } from "@pavlonekrasov/liquid-glass-web/core";
 
 <script dangerouslySetInnerHTML={{ __html: CHROMIUM_REFRACT_INIT_SCRIPT }} />
 ```
 
 ## Core Composition Pattern
 
-Wrap scrollable page content inside `<GlassStage engine="auto">` and place floating interactive controls inside `<GlassStage.Chrome>`. Group sibling surfaces that should merge optically via `smin` inside `<GlassContainer>`:
+Wrap scrollable page content inside `<GlassStage engine="auto">` and place floating interactive controls inside `<GlassStage.Chrome>`. `<GlassStage.Chrome>` has no layout of its own, so give it a viewport layer and position the controls inside it (see "Stage Layout" below). Group sibling surfaces that should merge optically via `smin` inside `<GlassContainer>`:
 
 ```tsx
+"use client";
+
+import { useState } from "react";
+import type { CSSProperties } from "react";
 import {
   GlassStage,
   GlassContainer,
@@ -44,37 +48,65 @@ import {
   GlassOrb,
   GlassSwitch,
   GlassSlider,
-  GlassButton,
-  GlassScrollEdge,
 } from "@pavlonekrasov/liquid-glass-web";
+import type { ResolvedGlassTier } from "@pavlonekrasov/liquid-glass-web";
 import "@pavlonekrasov/liquid-glass-web/styles.css";
 
+// Pins the chrome to the viewport. Tier 0 already draws chrome in a viewport-sized
+// layer, so there the layer is absolute instead of fixed.
+const overlay = (tier: ResolvedGlassTier | null): CSSProperties => ({
+  position: tier === "html-in-canvas" ? "absolute" : "fixed",
+  inset: 0,
+  zIndex: 60,
+  pointerEvents: "none",
+});
+
+// Centers the controls at the bottom, clear of the home indicator.
+const dock: CSSProperties = {
+  position: "absolute",
+  left: "50%",
+  bottom: "max(24px, env(safe-area-inset-bottom))",
+  translate: "-50% 0",
+  width: "max-content",
+  maxWidth: "calc(100vw - 32px)",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  gap: 12,
+};
+
 export function AppShell() {
+  const [tier, setTier] = useState<ResolvedGlassTier | null>(null);
+
   return (
-    <GlassStage engine="auto">
+    <GlassStage engine="auto" onTierChange={setTier}>
       <YourScrollablePageContent />
 
       <GlassStage.Chrome>
-        <GlassContainer id="nav" mergeRadius={22}>
-          <GlassTabBar
-            variant="regular"
-            interactive
-            adaptiveContrast
-            items={tabs}
-            value={activeTab}
-            onChange={setActiveTab}
-          />
-          <GlassOrb
-            merged={orbFused}
-            onClick={() => setOrbFused((v) => !v)}
-            aria-label="Search"
-          >
-            <SearchIcon />
-          </GlassOrb>
-        </GlassContainer>
+        <div style={overlay(tier)}>
+          <div style={dock}>
+            <GlassContainer id="nav" mergeRadius={22}>
+              <GlassTabBar
+                variant="regular"
+                interactive
+                adaptiveContrast
+                items={tabs}
+                value={activeTab}
+                onChange={setActiveTab}
+              />
+              <GlassOrb
+                merged={orbFused}
+                onClick={() => setOrbFused((v) => !v)}
+                aria-label="Search"
+              >
+                <SearchIcon />
+              </GlassOrb>
+            </GlassContainer>
 
-        <GlassSwitch checked={enabled} onCheckedChange={setEnabled} />
-        <GlassSlider value={level} onValueChange={setLevel} />
+            <GlassSwitch checked={enabled} onCheckedChange={setEnabled} aria-label="Enabled" />
+            <GlassSlider value={level} onValueChange={setLevel} aria-label="Level" />
+          </div>
+        </div>
       </GlassStage.Chrome>
     </GlassStage>
   );
@@ -106,9 +138,18 @@ Prefer the semantic top-level props over raw optical constants. Reach for `optic
 | `refraction` | `0..1.3` (default `1.0`) | `1.0` matches physical Schott N-BK7 (`n_d = 1.5168`). Reduce toward `0.5` for calmer secondary surfaces. |
 | `dispersion` | `0..1` (default `0.62`) | Controls lifted-loupe spectral prism spread (`~1.12 px` at `0.62`); resting bars stay dispersion-free (`0`) for legibility. |
 | `frost` | `0..16` CSS px | `1.4` for `"regular"`, `0.8` for `"clear"`, `6.0` for `"tinted"`. Avoid heavy blur (> 12 px) that erases bezel refraction. |
-| `interactive` | `boolean` (default `true`) | Enables `.interactive()` touch-point rim sheen, tactile press compression, and bounded (< 10%) velocity stretch. |
+| `interactive` | `boolean` (default `true`) | Enables touch-point illumination, press compression, and gelatinous pull/stretch on pointer input. |
+| `motion` | `{ preset?: "snappy" \| "smooth" \| "bouncy", response?, bounce?, elasticity? }` | Tunes the SwiftUI spring feel across `<GlassStage>` or per component: `"snappy"` (default), `"smooth"` (no overshoot), or `"bouncy"` (playful liquid). Set `elasticity: 0` for rigid glass with no pull or stretch. |
 | `adaptiveContrast` | `boolean` (default `true`) | Keeps foreground ink and seamless capsule scrim at `≥ 4.5:1` WCAG AA as dark and light content scrolls behind glass. |
 | `engine` | `"auto"` (default), `"html-in-canvas"`, `"svg-backdrop"`, `"svg-content"`, `"frost"` | Leave `"auto"` in production so every browser gets its fastest verified optical tier. |
+
+### Motion Reference on Built-In Components
+
+The shipped components (`GlassTabBar`, `GlassOrb`, `GlassButton`, `GlassSwitch`, `GlassSlider`, `GlassSurface`) already implement Apple-style Liquid Glass motion and serve as the reference behavior when building custom controls:
+
+- **Touch illumination & press yield:** Pressing illuminates glass at the pointer on every optical tier, gently compresses the surface, and yields elastically toward small drags (`GlassSurface`, `GlassOrb`, `GlassButton`), scaled by size so wide bars stay steady.
+- **Velocity stretch, momentum & interruption:** Dragging or flicking `GlassTabBar`, `GlassSwitch`, and `GlassSlider` stretches along the travel axis, projects flick velocity on release, rubber-bands softly past track edges, and carries live velocity when interrupted mid-flight.
+- **Restraint & accessibility:** Keyboard navigation stays crisp with no bounce or lifted lens, and `prefers-reduced-motion` switches to instant/calm transitions automatically. Tune motion through the `motion` prop instead of wrapping glass in competing CSS `transform` transitions.
 
 ## Grouping for `smin` Liquid Meniscus Fusion
 
@@ -134,7 +175,17 @@ A tab bar, a search orb, two switches and a slider is 5 surfaces and 4 lenses: t
 
 ## Stage Layout
 
-`<GlassStage>` is a fixed, full-viewport stage by default (`fullscreen` defaults to `true`): its scene is the page's scroll container, and `<GlassStage.Chrome>` floats above it. Use `fullscreen={false}` only for an in-flow demo or preview box inside a normal page.
+`<GlassStage>` (`fullscreen` defaults to `true`) lays out differently on Tier 0 than on the other tiers, and `<GlassStage.Chrome>` positions nothing on any of them:
+
+- **Tiers 1–3:** the stage is an ordinary block. The window scrolls, and `<GlassStage.Chrome>` sits after the page content, so unpositioned controls end up at the bottom of the page instead of floating over it.
+- **Tier 0:** the stage draws into a fixed, viewport-sized canvas. Its scene is its own scroll container, and the chrome sits in a viewport-sized layer above it.
+
+So, as in the example above:
+
+- Inside `<GlassStage.Chrome>`, add one viewport layer: `position: fixed; inset: 0; pointer-events: none`, switched to `position: absolute` when `onTierChange` reports `"html-in-canvas"`. Glass components turn pointer events back on for themselves.
+- Place each control in that layer with `position: absolute`. To center one, use `left: 50%` with `translate: -50% 0`, not `transform`: `GlassOrb` and `GlassButton` write `transform` themselves while they animate.
+- Keep `<GlassStage.Chrome>` a direct child of `<GlassStage>`. The stage looks for it among its direct children only, so inside a fragment, a wrapper element or another component it is treated as page content.
+- Use `fullscreen={false}` only for an in-flow demo or preview box inside a normal page.
 
 ## Progressive Enhancement Tiers (`engine="auto"`)
 
