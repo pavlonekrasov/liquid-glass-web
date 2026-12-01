@@ -15,6 +15,7 @@ import {
 } from "react";
 import { animate, type AnimationPlaybackControls } from "motion/react";
 import type { SRGB } from "../core/color.ts";
+import { loupeCutoutMaskSvg } from "../core/overlay.ts";
 import {
   DEFAULT_POLARITY_DWELL_MS,
   solveAdaptiveLegibility,
@@ -47,6 +48,7 @@ import {
   type GlassActivePillStyle,
   type GlassMaterialProps,
 } from "../core/presets.ts";
+import { notifyBackdropMirrorsDirty } from "../engines/backdropMirror.ts";
 import { sampleBackdropBehind } from "../engines/backdropSampler.ts";
 import { paintTouchGlow } from "../engines/touchGlow.ts";
 import { useLiquidGlass, type LiquidGlassDiagnostics } from "../engines/useLiquidGlass.ts";
@@ -89,10 +91,7 @@ const CUTOUT_W = 960;
 const CUTOUT_H = 200;
 
 function buildLoupeCutoutMask(loupeW: number, loupeH: number): string {
-  const x = (CUTOUT_W - loupeW) / 2;
-  const y = (CUTOUT_H - loupeH) / 2;
-  const rx = loupeH / 2;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${CUTOUT_W}" height="${CUTOUT_H}"><rect width="100%" height="100%" fill="#fff"/><rect x="${x}" y="${y}" width="${loupeW}" height="${loupeH}" rx="${rx}" fill="#000"/></svg>`;
+  const svg = loupeCutoutMaskSvg(CUTOUT_W, CUTOUT_H, loupeW, loupeH);
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
@@ -219,10 +218,13 @@ export function GlassTabBar({
     role: "loupe",
     enabled: !useHic && isRefractingLoupe,
     contentPath: useContentPath,
+    mirrorBackdrop: useContentPath,
     frostOnly,
     scaleMultiplier: 1.0,
     blurOverride: 0,
-    tintAlphaOverride: Math.min(0.04, config.tintAlpha * 0.25),
+    tintAlphaOverride: useContentPath
+      ? Math.min(0.22, config.tintAlpha * 0.65)
+      : Math.min(0.04, config.tintAlpha * 0.25),
   });
 
   useEffect(() => {
@@ -434,6 +436,7 @@ export function GlassTabBar({
   });
 
   const cutoutMaskCacheRef = useRef<{ key: string; url: string }>({ key: "", url: "" });
+  const lastLoupeMirrorSigRef = useRef("");
   const { registerUnionElement, notifyUnionMove } = container;
 
   const measureTab = useCallback((idx: number) => {
@@ -505,15 +508,29 @@ export function GlassTabBar({
     if (loupe) {
       loupe.style.transform = `translate3d(${(cx + barLeanX).toFixed(2)}px, 0, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
       loupe.style.opacity = loupeOpacity.toFixed(3);
+      if (useContentPath) {
+        const sig =
+          loupeOpacity > 0.01
+            ? `${(cx + barLeanX).toFixed(1)},${sx.toFixed(3)},${sy.toFixed(3)},1`
+            : "0";
+        if (sig !== lastLoupeMirrorSigRef.current) {
+          lastLoupeMirrorSigRef.current = sig;
+          notifyBackdropMirrorsDirty();
+        }
+      }
     }
 
     const ghostBar = ghostBarRef.current;
     if (ghostBar && useContentPath) {
       ghostBar.style.width = `${barW}px`;
       ghostBar.style.height = `${barH}px`;
-      const offsetX = -(cx - loupeW / 2);
-      const offsetY = (loupeH - barH) / 2;
-      ghostBar.style.transform = `translate3d(${offsetX.toFixed(2)}px, ${offsetY.toFixed(2)}px, 0)`;
+      const lx = loupe?.clientLeft ?? 0;
+      const ly = loupe?.clientTop ?? 0;
+      const offsetX = -(cx - loupeW / 2) - lx;
+      const offsetY = (loupeH - barH) / 2 - ly;
+      // Use left/top rather than transform so WebKit's objectBoundingBox filter doesn't inflate.
+      ghostBar.style.left = `${offsetX.toFixed(2)}px`;
+      ghostBar.style.top = `${offsetY.toFixed(2)}px`;
     }
 
     const track = trackRef.current;
@@ -535,7 +552,6 @@ export function GlassTabBar({
           track.dataset.lgwCutout = cutoutUrl;
           track.style.maskImage = cutoutUrl;
           track.style.webkitMaskImage = cutoutUrl;
-          track.style.maskMode = "luminance";
           track.style.maskRepeat = "no-repeat";
           track.style.webkitMaskRepeat = "no-repeat";
         }
@@ -681,6 +697,11 @@ export function GlassTabBar({
       bridge.removeLoupe(`tabbar-loupe-${instanceId}`);
     };
   }, [stage.hicBridge, instanceId, paintIndicators]);
+
+  useEffect(() => {
+    if (!useContentPath) return;
+    paintIndicators();
+  }, [useContentPath, barDiag?.width, barDiag?.height, loupeDiag?.width, loupeDiag?.height, paintIndicators]);
 
   useEffect(() => {
     if (!stage.hicBridge) return;
@@ -1282,6 +1303,7 @@ export function GlassTabBar({
           className={`lgw-glass-surface lgw-loupe lgw-loupe--${size}${loupeLifted ? " is-lifted" : ""}${useContentPath ? " is-aave-content" : ""}`}
           aria-hidden="true"
         >
+          {useContentPath && <div className="lgw-scrim" style={scrimStyle} aria-hidden="true" />}
           <span ref={loupeGlowRef} className="lgw-touch-glow" aria-hidden="true" />
           {useContentPath && (
             <div className="lgw-loupe__content-clip" aria-hidden="true">

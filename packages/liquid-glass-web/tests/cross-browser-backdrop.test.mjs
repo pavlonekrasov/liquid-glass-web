@@ -1,0 +1,254 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  BACKDROP_ATTRIBUTE,
+  MAX_BACKDROP_MIRROR_AREA,
+  backdropCrop,
+  canMirrorBackdrop,
+  clippingAncestors,
+  containsBox,
+  objectFitRect,
+  paddedMirrorBox,
+  parseCssBackgroundLayers,
+  parseObjectPosition,
+} from "../src/core/backdrop.ts";
+import {
+  LENS_ORDER,
+  boundingBoxFilterUnits,
+  boxDisplacementScale,
+  lensLayout,
+  lensPartRect,
+  lensRectInBoxUnits,
+} from "../src/core/optics.ts";
+import { isChromiumBackdropCandidate } from "../src/engines/capabilities.ts";
+
+const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (rel) => readFileSync(path.join(pkgRoot, rel), "utf8");
+
+test("backdrop attribute and area budget contracts hold", () => {
+  assert.equal(BACKDROP_ATTRIBUTE, "data-lgw-backdrop");
+  assert.equal(MAX_BACKDROP_MIRROR_AREA, 120_000);
+  assert.equal(canMirrorBackdrop(360, 62), true);
+  assert.equal(canMirrorBackdrop(760, 200), false);
+  assert.equal(canMirrorBackdrop(0, 60), false);
+});
+
+test("parseObjectPosition and objectFitRect match CSS object-fit geometry", () => {
+  assert.deepEqual(parseObjectPosition("50% 50%", -160, 0), [-80, 0]);
+  assert.deepEqual(parseObjectPosition("left top", 100, 50), [0, 0]);
+  assert.deepEqual(parseObjectPosition("bottom right 10px", 100, 50), [90, 50]);
+  assert.deepEqual(parseObjectPosition("top", 100, 50), [50, 0]);
+
+  const cover = objectFitRect("cover", "50% 50%", 1280, 640, 640, 400);
+  assert.deepEqual(cover, { x: -80, y: 0, width: 800, height: 400 });
+
+  const contain = objectFitRect("contain", "50% 50%", 1280, 640, 640, 400);
+  assert.deepEqual(contain, { x: 0, y: 40, width: 640, height: 320 });
+});
+
+test("containsBox, backdropCrop, and paddedMirrorBox compute exact mirror crops", () => {
+  assert.equal(
+    containsBox({ x: 40, y: 40, width: 640, height: 400 }, { x: 120, y: 160, width: 260, height: 72 }),
+    true,
+  );
+  assert.equal(
+    containsBox({ x: 40, y: 40, width: 640, height: 400 }, { x: 560, y: 160, width: 260, height: 72 }),
+    false,
+  );
+
+  const crop = backdropCrop(
+    { x: 120, y: 160, width: 260, height: 72 },
+    { x: -40, y: 40, width: 800, height: 400 },
+    1280,
+    640,
+    520,
+    144,
+  );
+  assert.ok(crop);
+  assert.equal(Math.round(crop.sx), 256);
+  assert.equal(Math.round(crop.sy), 192);
+  assert.equal(Math.round(crop.dw), 520);
+  assert.equal(Math.round(crop.dh), 144);
+
+  const padded = paddedMirrorBox({ x: 100, y: 200, width: 200, height: 60 }, 24);
+  assert.deepEqual(padded, { x: 76, y: 176, width: 248, height: 108, pad: 24 });
+});
+
+test("clippingAncestors respects CSS containing-block rules", () => {
+  const clipsFixed = clippingAncestors("fixed", [
+    { position: "relative", overflowX: "hidden", overflowY: "hidden" },
+    { position: "static", overflowX: "hidden", overflowY: "hidden", transform: "translateZ(0)" },
+  ]);
+  assert.deepEqual(clipsFixed, [1]);
+
+  const clipsAbs = clippingAncestors("absolute", [
+    { position: "static", overflowX: "hidden", overflowY: "hidden" },
+    { position: "relative", overflowX: "hidden", overflowY: "hidden" },
+  ]);
+  assert.deepEqual(clipsAbs, [1]);
+});
+
+test("parseCssBackgroundLayers parses multi-layer CSS grids, linear gradients, repeating stripes, and radial gradients", () => {
+  const grid = parseCssBackgroundLayers(
+    "linear-gradient(to right, rgba(20, 24, 34, 0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(20, 24, 34, 0.08) 1px, transparent 1px)",
+    "32px 32px, 32px 32px",
+    "0px 0px, 0px 0px",
+    "repeat, repeat",
+  );
+  assert.equal(grid.length, 2);
+  assert.equal(grid[0].kind, "linear-gradient");
+  assert.equal(grid[0].angleDeg, 90);
+  assert.equal(grid[0].stops.length, 2);
+  assert.equal(grid[0].stops[0].posUnit, "px");
+  assert.equal(grid[0].stops[0].posValue, 1);
+  assert.equal(grid[0].sizeX, 32);
+  assert.equal(grid[0].sizeY, 32);
+  assert.equal(grid[1].angleDeg, 180);
+
+  const radial = parseCssBackgroundLayers(
+    "radial-gradient(circle at 50% 35%, rgba(255, 255, 255, 0.4) 0%, transparent 70%)",
+    "auto",
+    "0% 0%",
+    "no-repeat",
+  );
+  assert.equal(radial.length, 1);
+  assert.equal(radial[0].kind, "radial-gradient");
+  assert.equal(radial[0].stops.length, 2);
+
+  const stripes = parseCssBackgroundLayers(
+    "repeating-linear-gradient(90deg, rgb(255, 59, 48) 0px, rgb(255, 59, 48) 16px, rgb(255, 255, 255) 16px, rgb(255, 255, 255) 32px)",
+    "auto",
+    "0% 0%",
+    "repeat",
+  );
+  assert.equal(stripes.length, 1);
+  assert.equal(stripes[0].kind, "linear-gradient");
+  assert.equal(stripes[0].repeating, true);
+  assert.equal(stripes[0].stops.length, 4);
+
+  // WebKit serializes oklch() CSS variables as lab(...). Comma-separated rgba() emitted for
+  // Canvas 2D must use integer 0..255 channels so iOS 16 Safari addColorStop never throws SyntaxError.
+  const labGrid = parseCssBackgroundLayers(
+    "linear-gradient(to right, lab(6.67758 -0.330344 -2.43506 / 0.085) 1px, rgba(0, 0, 0, 0) 1px), linear-gradient(lab(6.67758 -0.330344 -2.43506 / 0.085) 1px, rgba(0, 0, 0, 0) 1px)",
+    "32px 32px",
+    "0% 0%",
+    "repeat",
+  );
+  assert.equal(labGrid.length, 2);
+  assert.match(labGrid[0].stops[0].color, /^rgba\(\d+, \d+, \d+, [\d.]+\)$/);
+  assert.match(labGrid[1].stops[0].color, /^rgba\(\d+, \d+, \d+, [\d.]+\)$/);
+});
+
+test("WebKit bounding-box filter helpers avoid empty slices and compute per-axis scales (Rules W3 & W6)", () => {
+  assert.equal(
+    boundingBoxFilterUnits(
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+    ),
+    true,
+  );
+  assert.equal(
+    boundingBoxFilterUnits(
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/124.0.6367.88 Mobile/15E148 Safari/604.1",
+    ),
+    true,
+  );
+  assert.equal(
+    boundingBoxFilterUnits(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
+    ),
+    false,
+  );
+  assert.equal(
+    boundingBoxFilterUnits(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:138.0) Gecko/20100101 Firefox/138.0",
+    ),
+    false,
+  );
+
+  assert.deepEqual(lensRectInBoxUnits({ x: 30, y: 10, width: 60, height: 20 }, 120, 40), {
+    x: 0.25,
+    y: 0.25,
+    width: 0.5,
+    height: 0.5,
+  });
+  assert.equal(boxDisplacementScale(20, "x", 200, 50), 0.1);
+  assert.equal(boxDisplacementScale(20, "y", 200, 50), 0.4);
+  assert.equal(boxDisplacementScale(20, "xy", 200, 50), 20);
+
+  // Circle has zero straight edges: avoidEmpty must never return null or 0-size.
+  const circle = lensLayout(60, 60, 30, 16);
+  for (const part of LENS_ORDER) {
+    const r = lensPartRect(circle, part, true);
+    assert.ok(r && r.width > 0 && r.height > 0, `part ${part} must be non-empty in WebKit`);
+  }
+});
+
+test("WebKit SVG filter fallback obeys Rule W5 pass budget (never 10 CPU passes)", () => {
+  const hook = read("src/engines/useLiquidGlass.ts");
+  // When boxUnits is true (WebKit), dispersionMode must not run 5x2=10 CPU passes.
+  assert.match(hook, /!boxUnits\s*&&\s*useContentFilter/);
+});
+
+test("styles.css hides child backdrop mirrors when GlassContainer is fused and keeps mirror below tint", () => {
+  const css = read("src/styles/styles.css");
+  assert.match(css, /\.lgw-backdrop-mirror\s*\{[^}]*z-index:\s*-2;/);
+  assert.match(css, /\.lgw-backdrop-mirror\s*\{[^}]*pointer-events:\s*none;/);
+  assert.match(css, /\.lgw-container\[data-lgw-union="true"\][\s\S]*?\.lgw-backdrop-mirror/);
+  assert.match(css, /\.lgw-orb\s*>\s*[^\n]*:not\(\.lgw-backdrop-mirror\)/);
+  assert.match(css, /\.lgw-button\s*>\s*[^\n]*:not\(\.lgw-backdrop-mirror\)/);
+});
+
+test("scenePainter skips hidden .lgw-scene stages and guards against self/chrome feedback loops", () => {
+  const src = read("src/engines/scenePainter.ts");
+  assert.match(src, /sceneCs\.display === "none"/);
+  assert.match(src, /if \(!reachedScene \|\| overlays\.length === 0\) return \[\];/);
+  assert.match(src, /el\.contains\(glass\)/);
+  assert.match(src, /lgw-backdrop-mirror/);
+});
+
+test("Chromium detection recovers HTTP non-secure Chromium while preserving Safari simulation", () => {
+  // Secure context with userAgentData -> Chromium Tier 1.
+  assert.equal(
+    isChromiumBackdropCandidate({
+      hasAttr: false,
+      hasUserAgentData: true,
+      isSecureContext: true,
+      userAgent: "Chrome/136.0.0.0",
+    }),
+    true,
+  );
+  // Secure context without userAgentData -> false (iOS Safari, Firefox, and verify-safari-path.mjs).
+  assert.equal(
+    isChromiumBackdropCandidate({
+      hasAttr: false,
+      hasUserAgentData: false,
+      isSecureContext: true,
+      userAgent: "Chrome/136.0.0.0",
+    }),
+    false,
+  );
+  // Non-secure HTTP LAN with desktop/Android Chrome UA -> recovers Tier 1.
+  assert.equal(
+    isChromiumBackdropCandidate({
+      hasAttr: false,
+      hasUserAgentData: false,
+      isSecureContext: false,
+      userAgent: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/136.0.0.0 Mobile Safari/537.36",
+    }),
+    true,
+  );
+  // Non-secure HTTP LAN with iOS Chrome (CriOS = WebKit!) -> MUST stay false.
+  assert.equal(
+    isChromiumBackdropCandidate({
+      hasAttr: false,
+      hasUserAgentData: false,
+      isSecureContext: false,
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4) AppleWebKit/605.1.15 CriOS/124.0 Mobile Safari/604.1",
+    }),
+    false,
+  );
+});

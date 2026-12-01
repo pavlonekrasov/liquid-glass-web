@@ -204,8 +204,9 @@ function placement(piece: Piece, { radius, band, inset, pad }: Placed): string {
 
 /**
  * Generates seam-free SVG markup placing opaque PNG tiles in PIECE_ORDER.
- * When `asAlpha` is true (Chromium -webkit-mask-box-image), wraps the grey
- * luminance field inside an SVG <mask> over black so the image carries alpha.
+ * When `asAlpha` is true, wraps the grey luminance field inside an SVG <mask>
+ * so the image carries real alpha (never relies on CSS `mask-mode: luminance`,
+ * which older WebKit ignores).
  */
 export function fieldSvg(
   pieces: Placed & Pick<OverlayPieces, "face">,
@@ -228,4 +229,97 @@ export function fieldSvg(
 /** Encodes SVG markup as a CSS url("...") data URI. */
 export function fieldDataUrl(svg: string): string {
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+/**
+ * Rasterizes a nine-slice AlphaSheet directly into a full-DPR RGBA alpha tile
+ * (`rgb(255,255,255)` with real alpha). Used on WebKit, which downscales inline
+ * SVG `<mask>` elements to coarse 1x buffers even on 2x/3x Retina displays.
+ */
+export function rasterizeAlphaSheetTile(
+  sheet: AlphaSheet,
+  widthCss: number,
+  heightCss: number,
+  insetCss = 0,
+): Tile {
+  const { size, slice: rp, radius, dpr, alpha } = sheet;
+  const pw = Math.max(2, Math.round(widthCss * dpr));
+  const ph = Math.max(2, Math.round(heightCss * dpr));
+  const data = new Uint8ClampedArray(pw * ph * 4);
+  const cssPerPx = radius / rp;
+  const innerW = widthCss - insetCss * 2;
+  const innerH = heightCss - insetCss * 2;
+  if (!(innerW > 0 && innerH > 0)) return { width: pw, height: ph, data };
+
+  const sampleCoord = (coordCss: number, extentCss: number): number => {
+    const local = coordCss - insetCss;
+    if (local < 0 || local > extentCss) return -1;
+    if (local < radius) return Math.min(rp, local / cssPerPx);
+    const fromEnd = extentCss - local;
+    if (fromEnd < radius) return Math.max(rp, size - 1 - fromEnd / cssPerPx);
+    return rp;
+  };
+
+  const bilerp = (fx: number, fy: number): number => {
+    const x0 = Math.max(0, Math.min(size - 1, Math.floor(fx)));
+    const y0 = Math.max(0, Math.min(size - 1, Math.floor(fy)));
+    const x1 = Math.min(size - 1, x0 + 1);
+    const y1 = Math.min(size - 1, y0 + 1);
+    const tx = fx - x0;
+    const ty = fy - y0;
+    const a00 = alpha[y0 * size + x0];
+    const a10 = alpha[y0 * size + x1];
+    const a01 = alpha[y1 * size + x0];
+    const a11 = alpha[y1 * size + x1];
+    const top = a00 + (a10 - a00) * tx;
+    const bot = a01 + (a11 - a01) * tx;
+    return Math.round(top + (bot - top) * ty);
+  };
+
+  const sxTable = new Float32Array(pw);
+  for (let px = 0; px < pw; px++) {
+    sxTable[px] = sampleCoord(((px + 0.5) / pw) * widthCss, innerW);
+  }
+
+  for (let py = 0; py < ph; py++) {
+    const fy = sampleCoord(((py + 0.5) / ph) * heightCss, innerH);
+    if (fy < 0) continue;
+    const rowOff = py * pw * 4;
+    for (let px = 0; px < pw; px++) {
+      const fx = sxTable[px];
+      if (fx < 0) continue;
+      const a = bilerp(fx, fy);
+      if (a <= 0) continue;
+      const k = rowOff + px * 4;
+      data[k] = 255;
+      data[k + 1] = 255;
+      data[k + 2] = 255;
+      data[k + 3] = a;
+    }
+  }
+
+  return { width: pw, height: ph, data };
+}
+
+/**
+ * Track mask that hides the content under the lifted loupe so the loupe's
+ * refracted copy is the only one visible. Uses a real transparent hole inside
+ * an SVG `<mask>` instead of CSS `mask-mode: luminance`.
+ */
+export function loupeCutoutMaskSvg(
+  width: number,
+  height: number,
+  holeWidth: number,
+  holeHeight: number,
+): string {
+  const x = num((width - holeWidth) / 2);
+  const y = num((height - holeHeight) / 2);
+  const rx = num(Math.min(holeWidth, holeHeight) / 2);
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">` +
+    `<mask id="c" maskUnits="userSpaceOnUse" x="0" y="0" width="${width}" height="${height}">` +
+    `<rect width="100%" height="100%" fill="#fff"/>` +
+    `<rect x="${x}" y="${y}" width="${num(holeWidth)}" height="${num(holeHeight)}" rx="${rx}" fill="#000"/>` +
+    `</mask><rect width="100%" height="100%" fill="#fff" mask="url(#c)"/></svg>`
+  );
 }

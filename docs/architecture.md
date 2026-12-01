@@ -41,7 +41,7 @@ Everything that decides how the glass looks and moves lives here, as plain funct
 
 1. **`html-in-canvas`** (Chrome 157+): the full effect, drawn with WebGL. Spring animations update the shader directly on every frame, without re-rendering React.
 2. **`svg-backdrop`** (other Chromium browsers): bends the page behind the glass with an SVG filter. It's fast, and it stays smooth during drags.
-3. **`svg-content`** (Safari and Firefox): these browsers can't filter what's behind an element, so the glass bends its own content with an SVG filter instead.
+3. **`svg-content`** (Safari, every iOS browser, and Firefox): these browsers can't run custom refraction filters directly on `backdrop-filter`. Inside `<GlassStage>`, the library captures the scene behind each glass control (CSS backgrounds, grids, gradients, SVGs, images, video, canvases, and text) and bends it on the GPU through one shared WebGL2 context (`engines/lensWebgl.ts`, `engines/scenePainter.ts`, `engines/backdropMirror.ts`) — including across fused `<GlassContainer>` bridges. Standalone glass outside `<GlassStage>` can also bend any `<img>`, `<video>`, or `<canvas>` tagged with `data-lgw-backdrop`. Lifted loupes bend their own track copy cleanly using real-alpha masks and WebKit-safe bounding-box coordinates.
 4. **`frost`**: a solid, high-contrast surface. It's used when someone has turned on reduced transparency, increased contrast or forced colors, or when you pass `engine="frost"`.
 
 ## Shapes that merge (`GlassContainer`)

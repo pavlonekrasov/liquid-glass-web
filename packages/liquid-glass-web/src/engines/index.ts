@@ -3,4 +3,5 @@ export * from "./webgl.ts";
 export * from "./hicBridge.ts";
 export * from "./HicStage.tsx";
 export * from "./backdropSampler.ts";
+export * from "./backdropMirror.ts";
 export * from "./useLiquidGlass.ts";

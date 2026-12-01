@@ -3,6 +3,7 @@ import {
   fieldSvg,
   overlayPieces,
   PIECE_ORDER,
+  rasterizeAlphaSheetTile,
   SEAM_MARGIN,
   type AlphaSheet,
   type ColorSheet,
@@ -280,6 +281,208 @@ export function mirrorTile(tile: Tile, flipX: boolean, flipY: boolean): Tile {
     }
   }
   return out;
+}
+
+function writeGrey(tile: Tile, i: number, u: number): void {
+  const v = encodeDisplacement(u);
+  tile.data[i] = v;
+  tile.data[i + 1] = v;
+  tile.data[i + 2] = v;
+  tile.data[i + 3] = 255;
+}
+
+function mirrorGreyTile(tile: Tile, flipX: boolean, flipY: boolean, negate: boolean): Tile {
+  const out = makeTile(tile.width, tile.height);
+  for (let y = 0; y < tile.height; y++) {
+    for (let x = 0; x < tile.width; x++) {
+      const sx = flipX ? tile.width - 1 - x : x;
+      const sy = flipY ? tile.height - 1 - y : y;
+      const v0 = tile.data[(sy * tile.width + sx) * 4];
+      const v = negate ? 256 - v0 : v0;
+      const di = (y * tile.width + x) * 4;
+      out.data[di] = v;
+      out.data[di + 1] = v;
+      out.data[di + 2] = v;
+      out.data[di + 3] = 255;
+    }
+  }
+  return out;
+}
+
+export interface GreyDisplacementTileSet {
+  readonly dMax: number;
+  readonly rawMinJacobian: number;
+  readonly clampedMinJacobian: number;
+  readonly folded: boolean;
+  readonly neutral: Tile;
+  readonly xEdges: Pick<Record<Side, Tile>, "left" | "right">;
+  readonly yEdges: Pick<Record<Side, Tile>, "top" | "bottom">;
+  readonly xCorners: Record<Corner, Tile>;
+  readonly yCorners: Record<Corner, Tile>;
+}
+
+/**
+ * Pure-greyscale X/Y displacement tiles (`R === G === B`, opaque `A = 255`) for wide-gamut
+ * invariance in Chromium (Rule W7). Neutral greys sit on the D65 achromatic axis and pass
+ * through Display-P3 / Rec.2020 color conversion unchanged (`0.00 px` pull loss / skew).
+ * Corner X tiles are inverse-prewarped against `y + strength * dy(x, y)` so sequential
+ * X-then-Y `feDisplacementMap` passes match simultaneous 2D Snell sampling in the corners.
+ */
+export function buildGreyDisplacementTiles(
+  radius: number,
+  optics: GlassOptics,
+  dpr: number,
+  strength = 1,
+): GreyDisplacementTileSet {
+  const clampedOptics: GlassOptics =
+    optics.bezel <= radius ? optics : { ...optics, bezel: radius };
+  const stats = buildClampTable(clampedOptics);
+  const { dMax, clamped } = stats;
+  const unit = dMax > 0 ? 1 / dMax : 0;
+  const effStrength = Math.max(0, strength);
+
+  const dispAt = (x: number, y: number) => {
+    const { distance, nx, ny } = roundedRectSdf(x - radius, y - radius, radius, radius, radius);
+    const s = -distance;
+    const d = s > 0 && s < clampedOptics.bezel ? sampleTable(clamped, clampedOptics.bezel, s) : 0;
+    return { dx: -nx * d, dy: -ny * d };
+  };
+
+  const rp = Math.max(1, Math.round(radius * dpr));
+  const cssPerPx = radius / rp;
+  const tlX = makeTile(rp, rp);
+  const tlY = makeTile(rp, rp);
+  for (let j = 0; j < rp; j++) {
+    const ys = (j + 0.5) * cssPerPx;
+    for (let i = 0; i < rp; i++) {
+      const x = (i + 0.5) * cssPerPx;
+      const { dy } = dispAt(x, ys);
+      let yOrig = ys;
+      if (effStrength > 1e-4 && dMax > 0) {
+        // Monotone inverse of g(y) = y + effStrength * dy(x, y) = ys on [0, ys] (dy >= 0 in TL).
+        let lo = 0;
+        let hi = ys;
+        for (let iter = 0; iter < 14; iter++) {
+          const mid = 0.5 * (lo + hi);
+          if (mid + effStrength * dispAt(x, mid).dy < ys) lo = mid;
+          else hi = mid;
+        }
+        yOrig = 0.5 * (lo + hi);
+      }
+      const k = (j * rp + i) * 4;
+      writeGrey(tlX, k, dispAt(x, yOrig).dx * unit);
+      writeGrey(tlY, k, dy * unit);
+    }
+  }
+
+  const bp = Math.max(1, Math.round(clampedOptics.bezel * dpr));
+  const bezelPerPx = clampedOptics.bezel / bp;
+  const top = makeTile(STRIP, bp);
+  const left = makeTile(bp, STRIP);
+  for (let k = 0; k < bp; k++) {
+    const d = sampleTable(clamped, clampedOptics.bezel, (k + 0.5) * bezelPerPx) * unit;
+    for (let t = 0; t < STRIP; t++) {
+      writeGrey(top, (k * STRIP + t) * 4, d);
+      writeGrey(left, (t * bp + k) * 4, d);
+    }
+  }
+
+  const neutral = makeTile(1, 1);
+  writeGrey(neutral, 0, 0);
+
+  return {
+    dMax,
+    rawMinJacobian: stats.rawMinJacobian,
+    clampedMinJacobian: stats.clampedMinJacobian,
+    folded: stats.folded,
+    neutral,
+    xEdges: {
+      left,
+      right: mirrorGreyTile(left, true, false, true),
+    },
+    yEdges: {
+      top,
+      bottom: mirrorGreyTile(top, false, true, true),
+    },
+    xCorners: {
+      tl: tlX,
+      tr: mirrorGreyTile(tlX, true, false, true),
+      bl: mirrorGreyTile(tlX, false, true, false),
+      br: mirrorGreyTile(tlX, true, true, true),
+    },
+    yCorners: {
+      tl: tlY,
+      tr: mirrorGreyTile(tlY, true, false, false),
+      bl: mirrorGreyTile(tlY, false, true, true),
+      br: mirrorGreyTile(tlY, true, true, true),
+    },
+  };
+}
+
+/**
+ * Splits a full-frame R/G displacement tile into two pure-greyscale (`R === G === B`, `A = 255`)
+ * tiles for Display-P3-invariant 2-pass Chromium `feDisplacementMap` (Rule W7). When
+ * `prewarpScaleDevPx > 0`, resamples each column of X along `y + dy(x, y)` so sequential
+ * X-then-Y passes match simultaneous 2D refraction.
+ */
+export function splitDisplacementTileGrey(
+  tile: Tile,
+  prewarpScaleDevPx = 0,
+): { readonly x: Tile; readonly y: Tile } {
+  const { width, height, data } = tile;
+  const xTile = makeTile(width, height);
+  const yTile = makeTile(width, height);
+
+  if (!(prewarpScaleDevPx > 0.01) || height < 2) {
+    for (let i = 0; i < data.length; i += 4) {
+      const vx = data[i];
+      const vy = data[i + 1];
+      xTile.data[i] = vx;
+      xTile.data[i + 1] = vx;
+      xTile.data[i + 2] = vx;
+      xTile.data[i + 3] = 255;
+      yTile.data[i] = vy;
+      yTile.data[i + 1] = vy;
+      yTile.data[i + 2] = vy;
+      yTile.data[i + 3] = 255;
+    }
+    return { x: xTile, y: yTile };
+  }
+
+  const mappedY = new Float32Array(height);
+  const colVx = new Uint8Array(height);
+  for (let col = 0; col < width; col++) {
+    for (let row = 0; row < height; row++) {
+      const k = (row * width + col) * 4;
+      const vx = data[k];
+      const vy = data[k + 1];
+      colVx[row] = vx;
+      mappedY[row] = row + prewarpScaleDevPx * (vy / 255 - 0.5);
+      yTile.data[k] = vy;
+      yTile.data[k + 1] = vy;
+      yTile.data[k + 2] = vy;
+      yTile.data[k + 3] = 255;
+    }
+    let ptr = 0;
+    for (let row = 0; row < height; row++) {
+      while (ptr < height - 2 && mappedY[ptr + 1] < row) ptr++;
+      const y0 = mappedY[ptr];
+      const y1 = mappedY[ptr + 1];
+      let vx: number;
+      if (row <= y0) vx = colVx[ptr];
+      else if (row >= y1 || y1 - y0 < 1e-4) vx = colVx[ptr + 1];
+      else {
+        const t = (row - y0) / (y1 - y0);
+        vx = Math.round(colVx[ptr] * (1 - t) + colVx[ptr + 1] * t);
+      }
+      const k = (row * width + col) * 4;
+      xTile.data[k] = vx;
+      xTile.data[k + 1] = vx;
+      xTile.data[k + 2] = vx;
+      xTile.data[k + 3] = 255;
+    }
+  }
+  return { x: xTile, y: yTile };
 }
 
 const STRIP = 2;
@@ -675,9 +878,13 @@ export function bakeLightOverlay(
   dpr: number,
   asAlpha: boolean,
   encode: (tile: Tile) => string | null,
+  directAlphaBox?: { readonly width: number; readonly height: number },
 ): { mask: string; color: string } | null {
   const { alpha, color } = lightingOverlay(radius, optics, spec, dpr);
-  const mask = encodeOverlaySheet(alpha, border, asAlpha, encode);
+  const mask =
+    asAlpha && directAlphaBox && directAlphaBox.width > 0 && directAlphaBox.height > 0
+      ? encode(rasterizeAlphaSheetTile(alpha, directAlphaBox.width, directAlphaBox.height, border))
+      : encodeOverlaySheet(alpha, border, asAlpha, encode);
   const colorUrl = encodeOverlaySheet(color, border, false, encode);
   if (!mask || !colorUrl) return null;
   return { mask, color: colorUrl };
@@ -692,7 +899,69 @@ export function bakeBodyOverlay(
   dpr: number,
   asAlpha: boolean,
   encode: (tile: Tile) => string | null,
+  directAlphaBox?: { readonly width: number; readonly height: number },
 ): string | null {
   const sheet = tintField(radius, optics, plateauAlpha, rimMin, dpr, border);
+  if (asAlpha && directAlphaBox && directAlphaBox.width > 0 && directAlphaBox.height > 0) {
+    return encode(rasterizeAlphaSheetTile(sheet, directAlphaBox.width, directAlphaBox.height, border));
+  }
   return encodeOverlaySheet(sheet, border, asAlpha, encode);
+}
+
+/**
+ * WebKit (Safari and every browser on iOS) interprets SVG filter regions on HTML
+ * elements only in bounding-box units; `userSpaceOnUse` lands off the glass.
+ */
+export function boundingBoxFilterUnits(userAgent: string): boolean {
+  return /AppleWebKit\//.test(userAgent) && !/(?:Chrome|Chromium)\//.test(userAgent);
+}
+
+/** Converts a CSS-px lens rect into bounding-box fractions of `width` x `height`. */
+export function lensRectInBoxUnits(
+  rect: LensRect | null,
+  width: number,
+  height: number,
+): LensRect {
+  if (!rect || !(width > 0 && height > 0)) return { x: 0, y: 0, width: 0, height: 0 };
+  return {
+    x: rect.x / width,
+    y: rect.y / height,
+    width: rect.width / width,
+    height: rect.height / height,
+  };
+}
+
+/**
+ * Displacement scale for one pass. In bounding-box units WebKit scales horizontal
+ * displacement by width and vertical displacement by height; `"xy"` keeps CSS px.
+ */
+export function boxDisplacementScale(
+  scalePx: number,
+  axis: "x" | "y" | "xy",
+  width: number,
+  height: number,
+): number {
+  if (axis === "xy") return scalePx;
+  const extent = axis === "x" ? width : height;
+  return extent > 0 ? scalePx / extent : 0;
+}
+
+/**
+ * Resolves a lens map part rect. With `avoidEmpty` (WebKit), tucks zero-size capsule/circle
+ * edge slices beneath the top-left corner (which paints after them) so WebKit never drops
+ * the whole filter over an empty primitive subregion.
+ */
+export function lensPartRect(
+  layout: LensLayout,
+  part: LensPart,
+  avoidEmpty: boolean,
+): LensRect | null {
+  const rect =
+    part === "neutral"
+      ? layout.neutral
+      : part in layout.edges
+        ? layout.edges[part as Side]
+        : layout.corners[part as Corner];
+  if (!avoidEmpty) return rect;
+  return rect && rect.width > 0 && rect.height > 0 ? rect : layout.corners.tl;
 }

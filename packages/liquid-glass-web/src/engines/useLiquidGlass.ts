@@ -6,10 +6,15 @@ import type { RgbColor } from "../core/color.ts";
 import {
   bakeBodyOverlay,
   bakeLightOverlay,
+  boundingBoxFilterUnits,
+  boxDisplacementScale,
   buildDisplacementTiles,
+  buildGreyDisplacementTiles,
   contentSpectralBandAlpha,
   LENS_ORDER,
   lensLayout,
+  lensPartRect,
+  lensRectInBoxUnits,
   maxSpectralFactor,
   sheetScale,
   SPECTRAL_BANDS,
@@ -23,6 +28,7 @@ import {
 } from "../core/optics.ts";
 import type { Tile } from "../core/overlay.ts";
 import type { ResolvedGlassConfig } from "../core/presets.ts";
+import { useBackdropMirror, type BackdropMirrorOptics } from "./backdropMirror.ts";
 import { detectChromiumSvgBackdrop } from "./capabilities.ts";
 
 export interface LiquidGlassDiagnostics {
@@ -46,6 +52,8 @@ export interface UseLiquidGlassOptions {
   readonly scaleMultiplier?: number;
   /** Tier 2: refract content through `filter: url(#...)` (Safari, Firefox). */
   readonly contentPath?: boolean;
+  /** Tier 2: refract the live scene/backdrop behind this surface via GPU WebGL2 (defaults to true for surfaces). */
+  readonly mirrorBackdrop?: boolean;
   /** Turns off refraction but keeps the lighting and tint overlays. */
   readonly frostOnly?: boolean;
   readonly blurOverride?: number;
@@ -64,7 +72,24 @@ const LOUPE_BRIGHTNESS = 1.03;
 const LOUPE_RING_BUMP = 0.04;
 const LOUPE_RING_MAX = 0.2;
 const REDUCED_MOTION_STRENGTH = 0.5;
-const FILTER_PIPELINE_VERSION = 2;
+const FILTER_PIPELINE_VERSION = 4;
+
+const GREY_X_PARTS: readonly Exclude<LensPart, "neutral" | "top" | "bottom">[] = [
+  "left",
+  "right",
+  "tl",
+  "tr",
+  "bl",
+  "br",
+];
+const GREY_Y_PARTS: readonly Exclude<LensPart, "neutral" | "left" | "right">[] = [
+  "top",
+  "bottom",
+  "tl",
+  "tr",
+  "bl",
+  "br",
+];
 
 let sharedCanvas: HTMLCanvasElement | null = null;
 let sharedCtx: CanvasRenderingContext2D | null = null;
@@ -87,44 +112,195 @@ function setAttrs(el: Element, attrs: Record<string, string | number>) {
   for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
 }
 
-function placeRect(el: Element, rect: LensRect | null) {
-  const r = rect ?? { x: 0, y: 0, width: 0, height: 0 };
+function placeRect(el: Element, rect: LensRect | null, box?: { width: number; height: number }) {
+  const r = box
+    ? lensRectInBoxUnits(rect, box.width, box.height)
+    : (rect ?? { x: 0, y: 0, width: 0, height: 0 });
   setAttrs(el, { x: r.x, y: r.y, width: r.width, height: r.height });
 }
 
 type DispersionMode = "single" | "spectral5";
 
+interface DisplacementPass {
+  readonly el: SVGFEDisplacementMapElement;
+  readonly band: number;
+  readonly axis: "x" | "y" | "xy";
+}
+
 interface FilterRefs {
   filter: SVGFilterElement;
-  parts: Record<LensPart, SVGFEImageElement>;
-  singleMap: SVGFEDisplacementMapElement | null;
-  bandMaps: SVGFEDisplacementMapElement[];
+  parts: Partial<Record<LensPart, SVGFEImageElement>>;
+  greyNeutral?: SVGFEImageElement;
+  greyXParts?: Partial<Record<LensPart, SVGFEImageElement>>;
+  greyYParts?: Partial<Record<LensPart, SVGFEImageElement>>;
+  displacements: DisplacementPass[];
   dispersionMode: DispersionMode;
   transparentSafe: boolean;
+  boxUnits: boolean;
+  greySplit: boolean;
+  box: { width: number; height: number };
   version: number;
 }
 
 /**
- * Tier 1 uses a single linear feDisplacementMap: several taps inside
- * backdrop-filter: url() stall Skia at ~450 ms per frame. Tier 2 runs five spectral
- * bands on content and recombines coverage so edges get no dark halo.
+ * Tier 1 (Chromium `backdrop-filter: url()`) uses pure-greyscale X and Y displacement
+ * maps (`greySplit = true`) fused with `feColorMatrix` into two sequential axis passes.
+ * Neutral greys sit on the D65 achromatic axis so Display-P3 / Rec.2020 screens do not
+ * skew or shrink the rim pull (Rule W7), while holding 60 fps (`p50 ~16.7 ms`).
+ * Tier 2 uses five spectral bands on Gecko (`userSpaceOnUse`), while on WebKit
+ * (`objectBoundingBox`, split per axis) it budgets to a single 2-pass axis split
+ * so CPU filter cost stays within frame budget (Rule W5) instead of 10 passes.
  */
 function buildFilterNode(
   id: string,
   dispersionMode: DispersionMode,
   transparentSafe: boolean,
+  boxUnits: boolean,
+  greySplit: boolean,
 ): FilterRefs {
   const filter = document.createElementNS(SVG_NS, "filter");
+  const units = boxUnits ? "objectBoundingBox" : "userSpaceOnUse";
   setAttrs(filter, {
     id,
-    filterUnits: "userSpaceOnUse",
-    primitiveUnits: "userSpaceOnUse",
+    filterUnits: units,
+    primitiveUnits: units,
     "color-interpolation-filters": "sRGB",
     x: 0,
     y: 0,
     width: 0,
     height: 0,
   });
+
+  const displacements: DisplacementPass[] = [];
+  if (greySplit && dispersionMode === "single" && !boxUnits) {
+    const greyNeutral = document.createElementNS(SVG_NS, "feImage");
+    setAttrs(greyNeutral, { preserveAspectRatio: "none", result: "n" });
+    filter.append(greyNeutral);
+
+    const greyXParts: Partial<Record<LensPart, SVGFEImageElement>> = {};
+    const greyYParts: Partial<Record<LensPart, SVGFEImageElement>> = {};
+    const mergeX = document.createElementNS(SVG_NS, "feMerge");
+    mergeX.setAttribute("result", "gx");
+    const mergeY = document.createElementNS(SVG_NS, "feMerge");
+    mergeY.setAttribute("result", "gy");
+
+    const addNeutralNode = (merge: SVGElement) => {
+      const node = document.createElementNS(SVG_NS, "feMergeNode");
+      node.setAttribute("in", "n");
+      merge.append(node);
+    };
+    addNeutralNode(mergeX);
+    addNeutralNode(mergeY);
+
+    for (const part of GREY_X_PARTS) {
+      const image = document.createElementNS(SVG_NS, "feImage");
+      const resId = `x_${part}`;
+      setAttrs(image, { preserveAspectRatio: "none", result: resId });
+      filter.append(image);
+      greyXParts[part] = image;
+      const node = document.createElementNS(SVG_NS, "feMergeNode");
+      node.setAttribute("in", resId);
+      mergeX.append(node);
+    }
+    for (const part of GREY_Y_PARTS) {
+      const image = document.createElementNS(SVG_NS, "feImage");
+      const resId = `y_${part}`;
+      setAttrs(image, { preserveAspectRatio: "none", result: resId });
+      filter.append(image);
+      greyYParts[part] = image;
+      const node = document.createElementNS(SVG_NS, "feMergeNode");
+      node.setAttribute("in", resId);
+      mergeY.append(node);
+    }
+
+    const mx = document.createElementNS(SVG_NS, "feColorMatrix");
+    setAttrs(mx, {
+      in: "gx",
+      type: "matrix",
+      values: "1 0 0 0 0  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 1 0",
+      result: "mx",
+    });
+    const my = document.createElementNS(SVG_NS, "feColorMatrix");
+    setAttrs(my, {
+      in: "gy",
+      type: "matrix",
+      values: "0 0 0 0 0.5  0 1 0 0 0  0 0 0 0 0.5  0 0 0 1 0",
+      result: "my",
+    });
+
+    const dispX = document.createElementNS(SVG_NS, "feDisplacementMap");
+    setAttrs(dispX, {
+      in: "SourceGraphic",
+      in2: "mx",
+      scale: 0,
+      xChannelSelector: "R",
+      yChannelSelector: "G",
+      result: "dx",
+    });
+    const dispY = document.createElementNS(SVG_NS, "feDisplacementMap");
+    setAttrs(dispY, {
+      in: "dx",
+      in2: "my",
+      scale: 0,
+      xChannelSelector: "R",
+      yChannelSelector: "G",
+    });
+    filter.append(mergeX, mergeY, mx, my, dispX, dispY);
+    displacements.push({ el: dispX, band: -1, axis: "xy" }, { el: dispY, band: -1, axis: "xy" });
+
+    return {
+      filter,
+      parts: {},
+      greyNeutral,
+      greyXParts,
+      greyYParts,
+      displacements,
+      dispersionMode,
+      transparentSafe,
+      boxUnits,
+      greySplit: true,
+      box: { width: 0, height: 0 },
+      version: FILTER_PIPELINE_VERSION,
+    };
+  }
+
+  const displace = (input: string, band: number, result?: string) => {
+    if (!boxUnits) {
+      const disp = document.createElementNS(SVG_NS, "feDisplacementMap");
+      setAttrs(disp, {
+        in: input,
+        in2: "map",
+        scale: 0,
+        xChannelSelector: "R",
+        yChannelSelector: "G",
+        ...(result ? { result } : {}),
+      });
+      filter.append(disp);
+      displacements.push({ el: disp, band, axis: "xy" });
+      return;
+    }
+    const across = document.createElementNS(SVG_NS, "feDisplacementMap");
+    const acrossResult = `${result ?? "lens"}_x`;
+    setAttrs(across, {
+      in: input,
+      in2: "map",
+      scale: 0,
+      xChannelSelector: "R",
+      yChannelSelector: "B",
+      result: acrossResult,
+    });
+    const down = document.createElementNS(SVG_NS, "feDisplacementMap");
+    setAttrs(down, {
+      in: acrossResult,
+      in2: "map",
+      scale: 0,
+      xChannelSelector: "B",
+      yChannelSelector: "G",
+      ...(result ? { result } : {}),
+    });
+    filter.append(across, down);
+    displacements.push({ el: across, band, axis: "x" }, { el: down, band, axis: "y" });
+  };
 
   const parts = {} as Record<LensPart, SVGFEImageElement>;
   const merge = document.createElementNS(SVG_NS, "feMerge");
@@ -140,28 +316,23 @@ function buildFilterNode(
   }
   filter.append(merge);
 
+  const refs = (): FilterRefs => ({
+    filter,
+    parts,
+    displacements,
+    dispersionMode,
+    transparentSafe,
+    boxUnits,
+    greySplit: false,
+    box: { width: 0, height: 0 },
+    version: FILTER_PIPELINE_VERSION,
+  });
+
   if (dispersionMode === "single") {
-    const singleMap = document.createElementNS(SVG_NS, "feDisplacementMap");
-    setAttrs(singleMap, {
-      in: "SourceGraphic",
-      in2: "map",
-      scale: 0,
-      xChannelSelector: "R",
-      yChannelSelector: "G",
-    });
-    filter.append(singleMap);
-    return {
-      filter,
-      parts,
-      singleMap,
-      bandMaps: [],
-      dispersionMode,
-      transparentSafe,
-      version: FILTER_PIPELINE_VERSION,
-    };
+    displace("SourceGraphic", -1);
+    return refs();
   }
 
-  const bandMaps: SVGFEDisplacementMapElement[] = [];
   let accumResult = "";
   let alphaAccumResult = "";
 
@@ -170,17 +341,7 @@ function buildFilterNode(
     const dispId = `d_${band.id}`;
     const colId = `c_${band.id}`;
 
-    const disp = document.createElementNS(SVG_NS, "feDisplacementMap");
-    setAttrs(disp, {
-      in: "SourceGraphic",
-      in2: "map",
-      scale: 0,
-      xChannelSelector: "R",
-      yChannelSelector: "G",
-      result: dispId,
-    });
-    filter.append(disp);
-    bandMaps.push(disp);
+    displace("SourceGraphic", i, dispId);
 
     const mat = document.createElementNS(SVG_NS, "feColorMatrix");
     setAttrs(mat, {
@@ -291,15 +452,7 @@ function buildFilterNode(
     filter.append(finalComp);
   }
 
-  return {
-    filter,
-    parts,
-    singleMap: null,
-    bandMaps,
-    dispersionMode,
-    transparentSafe,
-    version: FILTER_PIPELINE_VERSION,
-  };
+  return refs();
 }
 
 /**
@@ -339,6 +492,7 @@ export function useLiquidGlass(
   const role = options?.role ?? "surface";
   const scaleMultiplier = options?.scaleMultiplier ?? 1;
   const contentPath = options?.contentPath ?? false;
+  const mirrorBackdrop = options?.mirrorBackdrop ?? (!contentPath && role === "surface");
   const frostOnly = options?.frostOnly ?? false;
   const blurOverride = options?.blurOverride;
   const tintAlphaOverride = options?.tintAlphaOverride;
@@ -418,6 +572,52 @@ export function useLiquidGlass(
       : config.dispersion;
   const activeBlur = blurOverride ?? config.blur;
   const activeTintAlpha = tintAlphaOverride ?? config.tintAlpha;
+  const effSaturate = role === "loupe" ? LOUPE_SATURATE : config.saturate;
+  const effBrightness = role === "loupe" ? LOUPE_BRIGHTNESS : config.brightness;
+  const effContrast = role === "loupe" ? 1.0 : config.contrast;
+
+  const mirrorOptics = useMemo<BackdropMirrorOptics>(
+    () => ({
+      radius: Math.min(size.radius, size.width / 2 || 999, size.height / 2 || 999),
+      bezel: activeBezel,
+      thickness: activeThickness,
+      ior: config.ior,
+      profile: config.profile,
+      minJacobian: config.minJacobian,
+      strength: activeStrength * scaleMultiplier,
+      dispersion: activeDispersion,
+      blur: activeBlur,
+      saturate: effSaturate,
+      brightness: effBrightness,
+      contrast: effContrast,
+    }),
+    [
+      size.radius,
+      size.width,
+      size.height,
+      activeBezel,
+      activeThickness,
+      config.ior,
+      config.profile,
+      config.minJacobian,
+      activeStrength,
+      scaleMultiplier,
+      activeDispersion,
+      activeBlur,
+      effSaturate,
+      effBrightness,
+      effContrast,
+    ],
+  );
+
+  // Safari, every iOS browser, and Firefox: bend the scene / marked backdrop behind glass via GPU WebGL2.
+  const mirrorState = useBackdropMirror(
+    elRef,
+    enabled && !frostOnly && mirrorBackdrop && activeStrength > 0,
+    mirrorOptics,
+  );
+  const mirrorNeedsSvg = mirrorState.active && mirrorState.needsSvgFilter;
+
   const edgeAlpha =
     role === "loupe" && config.edgeRingAlpha > 0.005
       ? Math.min(LOUPE_RING_MAX, config.edgeRingAlpha + LOUPE_RING_BUMP)
@@ -432,13 +632,13 @@ export function useLiquidGlass(
     if (!f) return;
     const delta = spectralDelta(dispersion);
     const fmt = (n: number) => String(Math.round(n * 1000) / 1000);
-    if (f.dispersionMode === "single" && f.singleMap) {
-      f.singleMap.setAttribute("scale", fmt(s));
-    } else {
-      for (let i = 0; i < f.bandMaps.length; i++) {
-        const factor = 1 + SPECTRAL_BANDS[i].offset * delta;
-        f.bandMaps[i].setAttribute("scale", fmt(s * factor));
-      }
+    for (const pass of f.displacements) {
+      const factor = pass.band < 0 ? 1 : 1 + SPECTRAL_BANDS[pass.band].offset * delta;
+      const scale = boxDisplacementScale(s * factor, pass.axis, f.box.width, f.box.height);
+      pass.el.setAttribute(
+        "scale",
+        pass.axis === "xy" ? fmt(s * factor) : String(Math.round(scale * 1e6) / 1e6),
+      );
     }
   }, []);
 
@@ -460,7 +660,12 @@ export function useLiquidGlass(
     liveParamsRef.current = { activeStrength, activeDispersion };
     const t0 = performance.now();
     const isChromium = detectChromiumSvgBackdrop();
-    const asAlpha = isChromium;
+    // Always carry real alpha in mask images (never `mask-mode: luminance`, Rule W1).
+    const asAlpha = true;
+    const boxUnits = !isChromium && boundingBoxFilterUnits(navigator.userAgent);
+    // Off Chromium, bake direct Retina RGBA PNG masks so WebKit/Gecko never downscale
+    // an inline SVG <mask> to coarse 1x pixels (Rule W12).
+    const directAlphaBox = !isChromium ? { width: size.width, height: size.height } : undefined;
 
     const outerRadius = Math.min(size.radius, size.width / 2, size.height / 2);
     if (outerRadius < 2) return;
@@ -501,6 +706,7 @@ export function useLiquidGlass(
       sheetScale(dpr),
       asAlpha,
       encodeTile,
+      directAlphaBox,
     );
     if (bakedLight) {
       el.style.setProperty("--lgw-light-mask", `url("${bakedLight.mask}")`);
@@ -518,6 +724,7 @@ export function useLiquidGlass(
       sheetScale(dpr),
       asAlpha,
       encodeTile,
+      directAlphaBox,
     );
     if (bakedBody) {
       el.style.setProperty("--lgw-body-mask", `url("${bakedBody}")`);
@@ -528,11 +735,15 @@ export function useLiquidGlass(
       el.style.setProperty("--lgw-body-inset", `${borderWidth}px`);
     }
 
-    // Tier 1: one linear tap (see above). Tier 2: five spectral bands.
+    // Tier 1 (Chromium backdrop): pure-grey 2-pass X/Y maps (Display-P3 invariant, Rule W7).
+    // Tier 2 Gecko: 5 spectral bands on content/SVG-fallback.
+    // Tier 2 WebKit (`boxUnits`): cap at 1 tap (2 axis passes, Rule W5) so CPU SVG filters stay fast;
+    // primary backdrop bending on WebKit & Gecko runs on GPU WebGL2 (~0.77ms/frame) with 0 SVG passes.
     const useBackdropUrl = !frostOnly && !contentPath && isChromium;
-    const useContentFilter = !frostOnly && contentPath;
+    const useContentFilter = !frostOnly && (contentPath || mirrorNeedsSvg);
     const dispersionMode: DispersionMode =
-      useContentFilter && activeDispersion > 0.01 ? "spectral5" : "single";
+      !boxUnits && useContentFilter && activeDispersion > 0.01 ? "spectral5" : "single";
+    const greySplit = useBackdropUrl && dispersionMode === "single" && !boxUnits;
     const buildSvgLens = (useBackdropUrl || useContentFilter) && !!host;
 
     let dMax = 0;
@@ -551,10 +762,18 @@ export function useLiquidGlass(
         !filterRef.current ||
         filterRef.current.dispersionMode !== dispersionMode ||
         filterRef.current.transparentSafe !== useContentFilter ||
+        filterRef.current.boxUnits !== boxUnits ||
+        filterRef.current.greySplit !== greySplit ||
         filterRef.current.version !== FILTER_PIPELINE_VERSION
       ) {
         filterRef.current?.filter.remove();
-        const built = buildFilterNode(activeFilterId, dispersionMode, useContentFilter);
+        const built = buildFilterNode(
+          activeFilterId,
+          dispersionMode,
+          useContentFilter,
+          boxUnits,
+          greySplit,
+        );
         host.append(built.filter);
         filterRef.current = built;
       } else {
@@ -567,30 +786,72 @@ export function useLiquidGlass(
       }
 
       const f = filterRef.current;
-      const res = buildDisplacementTiles(outerRadius, optics, tileScale(dpr));
-      dMax = res.dMax;
-      rawMinJacobian = res.rawMinJacobian;
-      clampedMinJacobian = res.clampedMinJacobian;
-      folded = res.folded;
-
-      const sources: Record<LensPart, Tile> = {
-        neutral: res.neutral,
-        ...res.edges,
-        ...res.corners,
-      };
-      for (const part of LENS_ORDER) {
-        const url = encodeTile(sources[part]);
-        if (url) f.parts[part].setAttribute("href", url);
-      }
-
       const layout = lensLayout(size.width, size.height, outerRadius, optics.bezel);
-      placeRect(f.filter, layout.region);
-      placeRect(f.parts.neutral, layout.neutral);
-      for (const [side, rect] of Object.entries(layout.edges)) {
-        placeRect(f.parts[side as LensPart], rect);
-      }
-      for (const [corner, rect] of Object.entries(layout.corners)) {
-        placeRect(f.parts[corner as LensPart], rect);
+      // Bounding-box units are fractions of the *filtered* element: the content path filters
+      // a clip inset inside the glass's 1px border, the mirror a canvas the glass's full size (Rule W11).
+      const inset = contentPath ? borderWidth : 0;
+      f.box = { width: Math.max(1, size.width - 2 * inset), height: Math.max(1, size.height - 2 * inset) };
+      const box = f.boxUnits ? f.box : undefined;
+      placeRect(f.filter, layout.region, box);
+
+      if (f.greySplit && f.greyNeutral && f.greyXParts && f.greyYParts) {
+        const res = buildGreyDisplacementTiles(
+          outerRadius,
+          optics,
+          tileScale(dpr),
+          Math.max(0, activeStrength) * scaleMultiplier,
+        );
+        dMax = res.dMax;
+        rawMinJacobian = res.rawMinJacobian;
+        clampedMinJacobian = res.clampedMinJacobian;
+        folded = res.folded;
+
+        const neutralUrl = encodeTile(res.neutral);
+        if (neutralUrl) f.greyNeutral.setAttribute("href", neutralUrl);
+        placeRect(f.greyNeutral, layout.neutral);
+
+        const xSources: Record<Exclude<LensPart, "neutral" | "top" | "bottom">, Tile> = {
+          ...res.xEdges,
+          ...res.xCorners,
+        };
+        for (const part of GREY_X_PARTS) {
+          const elPart = f.greyXParts[part];
+          if (!elPart) continue;
+          const url = encodeTile(xSources[part]);
+          if (url) elPart.setAttribute("href", url);
+          placeRect(elPart, lensPartRect(layout, part, false));
+        }
+
+        const ySources: Record<Exclude<LensPart, "neutral" | "left" | "right">, Tile> = {
+          ...res.yEdges,
+          ...res.yCorners,
+        };
+        for (const part of GREY_Y_PARTS) {
+          const elPart = f.greyYParts[part];
+          if (!elPart) continue;
+          const url = encodeTile(ySources[part]);
+          if (url) elPart.setAttribute("href", url);
+          placeRect(elPart, lensPartRect(layout, part, false));
+        }
+      } else {
+        const res = buildDisplacementTiles(outerRadius, optics, tileScale(dpr));
+        dMax = res.dMax;
+        rawMinJacobian = res.rawMinJacobian;
+        clampedMinJacobian = res.clampedMinJacobian;
+        folded = res.folded;
+
+        const sources: Record<LensPart, Tile> = {
+          neutral: res.neutral,
+          ...res.edges,
+          ...res.corners,
+        };
+        for (const part of LENS_ORDER) {
+          const elPart = f.parts[part];
+          if (!elPart) continue;
+          const url = encodeTile(sources[part]);
+          if (url) elPart.setAttribute("href", url);
+          placeRect(elPart, lensPartRect(layout, part, f.boxUnits), box);
+        }
       }
 
       dMaxRef.current = dMax;
@@ -598,7 +859,7 @@ export function useLiquidGlass(
       applyFilterScale(2 * dMax * Math.max(0, activeStrength) * scaleMultiplier, activeDispersion);
 
       el.style.setProperty("--lgw-lens-url", `url(#${activeFilterId})`);
-      if (useContentFilter) {
+      if (useContentFilter && contentPath) {
         el.style.setProperty("--lgw-content-filter", `url(#${activeFilterId})`);
       } else {
         el.style.removeProperty("--lgw-content-filter");
@@ -610,10 +871,6 @@ export function useLiquidGlass(
       el.removeAttribute("data-lgw-lens");
     }
 
-    const effSaturate = role === "loupe" ? LOUPE_SATURATE : config.saturate;
-    const effBrightness = role === "loupe" ? LOUPE_BRIGHTNESS : config.brightness;
-    const effContrast = role === "loupe" ? 1.0 : config.contrast;
-
     const bfParts = [
       activeBlur > 0.05 ? `blur(${activeBlur.toFixed(2)}px)` : "",
       useBackdropUrl ? `url(#${activeFilterId})` : "",
@@ -622,6 +879,11 @@ export function useLiquidGlass(
       Math.abs(effContrast - 1) > 0.005 ? `contrast(${effContrast.toFixed(2)})` : "",
     ].filter(Boolean);
     el.style.setProperty("--lgw-backdrop", bfParts.join(" "));
+    if (mirrorNeedsSvg && buildSvgLens) {
+      el.style.setProperty("--lgw-mirror-filter", [`url(#${activeFilterId})`, ...bfParts].join(" "));
+    } else {
+      el.style.removeProperty("--lgw-mirror-filter");
+    }
 
     const ringRgb = config.edgeRingLight ? "255 255 255" : "15 18 26";
     el.style.setProperty("--lgw-border-width", `${borderWidth}px`);
@@ -639,7 +901,12 @@ export function useLiquidGlass(
     const spectralSpreadPx = dMax * Math.max(0, activeStrength) * totalBandSpan * delta;
 
     setDiag({
-      engine: useContentFilter ? "svg-content" : useBackdropUrl ? "svg-backdrop" : "frost",
+      engine:
+        useContentFilter || mirrorState.active
+          ? "svg-content"
+          : useBackdropUrl
+            ? "svg-backdrop"
+            : "frost",
       dpr,
       width: Math.round(size.width),
       height: Math.round(size.height),
@@ -659,6 +926,8 @@ export function useLiquidGlass(
     filterId,
     enabled,
     contentPath,
+    mirrorState.active,
+    mirrorNeedsSvg,
     frostOnly,
     size,
     dpr,
@@ -672,6 +941,9 @@ export function useLiquidGlass(
     activeDispersion,
     activeBlur,
     activeTintAlpha,
+    effSaturate,
+    effBrightness,
+    effContrast,
     reducedMotion,
     applyFilterScale,
     config.ior,

@@ -136,7 +136,7 @@ export function LiquidPlasmaBackdrop({ paused = false }: { paused?: boolean }) {
 
   return (
     <div className="lab-plasma" aria-hidden="true">
-      <canvas ref={canvasRef} className="lab-plasma__canvas" />
+      <canvas ref={canvasRef} className="lab-plasma__canvas" data-lgw-backdrop="" />
       <div className="lab-plasma__vignette" />
     </div>
   );
