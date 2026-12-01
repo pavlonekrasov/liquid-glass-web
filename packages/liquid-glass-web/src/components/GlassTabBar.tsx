@@ -48,6 +48,7 @@ import {
   type GlassActivePillStyle,
   type GlassMaterialProps,
 } from "../core/presets.ts";
+import { notifyBackdropMirrorsDirty } from "../engines/backdropMirror.ts";
 import { sampleBackdropBehind } from "../engines/backdropSampler.ts";
 import { paintTouchGlow } from "../engines/touchGlow.ts";
 import { useLiquidGlass, type LiquidGlassDiagnostics } from "../engines/useLiquidGlass.ts";
@@ -217,10 +218,13 @@ export function GlassTabBar({
     role: "loupe",
     enabled: !useHic && isRefractingLoupe,
     contentPath: useContentPath,
+    mirrorBackdrop: useContentPath,
     frostOnly,
     scaleMultiplier: 1.0,
     blurOverride: 0,
-    tintAlphaOverride: Math.min(0.04, config.tintAlpha * 0.25),
+    tintAlphaOverride: useContentPath
+      ? Math.min(0.22, config.tintAlpha * 0.65)
+      : Math.min(0.04, config.tintAlpha * 0.25),
   });
 
   useEffect(() => {
@@ -432,6 +436,7 @@ export function GlassTabBar({
   });
 
   const cutoutMaskCacheRef = useRef<{ key: string; url: string }>({ key: "", url: "" });
+  const lastLoupeMirrorSigRef = useRef("");
   const { registerUnionElement, notifyUnionMove } = container;
 
   const measureTab = useCallback((idx: number) => {
@@ -503,14 +508,26 @@ export function GlassTabBar({
     if (loupe) {
       loupe.style.transform = `translate3d(${(cx + barLeanX).toFixed(2)}px, 0, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
       loupe.style.opacity = loupeOpacity.toFixed(3);
+      if (useContentPath) {
+        const sig =
+          loupeOpacity > 0.01
+            ? `${(cx + barLeanX).toFixed(1)},${sx.toFixed(3)},${sy.toFixed(3)},1`
+            : "0";
+        if (sig !== lastLoupeMirrorSigRef.current) {
+          lastLoupeMirrorSigRef.current = sig;
+          notifyBackdropMirrorsDirty();
+        }
+      }
     }
 
     const ghostBar = ghostBarRef.current;
     if (ghostBar && useContentPath) {
       ghostBar.style.width = `${barW}px`;
       ghostBar.style.height = `${barH}px`;
-      const offsetX = -(cx - loupeW / 2);
-      const offsetY = (loupeH - barH) / 2;
+      const lx = loupe?.clientLeft ?? 0;
+      const ly = loupe?.clientTop ?? 0;
+      const offsetX = -(cx - loupeW / 2) - lx;
+      const offsetY = (loupeH - barH) / 2 - ly;
       // Use left/top rather than transform so WebKit's objectBoundingBox filter doesn't inflate.
       ghostBar.style.left = `${offsetX.toFixed(2)}px`;
       ghostBar.style.top = `${offsetY.toFixed(2)}px`;
@@ -680,6 +697,11 @@ export function GlassTabBar({
       bridge.removeLoupe(`tabbar-loupe-${instanceId}`);
     };
   }, [stage.hicBridge, instanceId, paintIndicators]);
+
+  useEffect(() => {
+    if (!useContentPath) return;
+    paintIndicators();
+  }, [useContentPath, barDiag?.width, barDiag?.height, loupeDiag?.width, loupeDiag?.height, paintIndicators]);
 
   useEffect(() => {
     if (!stage.hicBridge) return;
@@ -1281,6 +1303,7 @@ export function GlassTabBar({
           className={`lgw-glass-surface lgw-loupe lgw-loupe--${size}${loupeLifted ? " is-lifted" : ""}${useContentPath ? " is-aave-content" : ""}`}
           aria-hidden="true"
         >
+          {useContentPath && <div className="lgw-scrim" style={scrimStyle} aria-hidden="true" />}
           <span ref={loupeGlowRef} className="lgw-touch-glow" aria-hidden="true" />
           {useContentPath && (
             <div className="lgw-loupe__content-clip" aria-hidden="true">

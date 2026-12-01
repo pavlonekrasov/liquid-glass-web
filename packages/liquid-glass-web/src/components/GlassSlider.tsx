@@ -237,8 +237,10 @@ export function GlassSlider({
     if (fillRef.current) fillRef.current.style.width = fillPct;
 
     if (ghostTrackRef.current && useContentPath) {
-      const ox = -(cx - LOUPE_W / 2);
-      const oy = (LOUPE_H - TRACK_H) / 2;
+      const lx = loupeRef.current?.clientLeft ?? 0;
+      const ly = loupeRef.current?.clientTop ?? 0;
+      const ox = -(cx - LOUPE_W / 2) - lx;
+      const oy = (LOUPE_H - TRACK_H) / 2 - ly;
       // Use left/top rather than transform so WebKit's objectBoundingBox filter doesn't inflate.
       ghostTrackRef.current.style.left = `${ox.toFixed(2)}px`;
       ghostTrackRef.current.style.top = `${oy.toFixed(2)}px`;

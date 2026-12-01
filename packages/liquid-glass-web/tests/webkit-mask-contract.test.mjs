@@ -5,7 +5,13 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { fieldSvg, loupeCutoutMaskSvg, rasterizeAlphaSheetTile } from "../src/core/overlay.ts";
-import { tintField } from "../src/core/optics.ts";
+import {
+  NEUTRAL,
+  buildDisplacementTiles,
+  buildGreyDisplacementTiles,
+  splitDisplacementTileGrey,
+  tintField,
+} from "../src/core/optics.ts";
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => readFileSync(path.join(pkgRoot, rel), "utf8");
@@ -74,7 +80,7 @@ test("loupe cutout mask carries a transparent hole via SVG <mask>, not a black l
   assert.match(svg, /mask="url\(#c\)"/);
 });
 
-test("Tier 2 loupe ghost tracks use left/top instead of transform so WebKit objectBoundingBox stays tight", () => {
+test("Tier 2 loupe ghost tracks use left/top instead of transform so WebKit objectBoundingBox stays tight (Rule W10)", () => {
   for (const rel of [
     "src/components/GlassTabBar.tsx",
     "src/components/GlassSwitch.tsx",
@@ -83,5 +89,70 @@ test("Tier 2 loupe ghost tracks use left/top instead of transform so WebKit obje
     const src = read(rel);
     assert.doesNotMatch(src, /ghost(?:Bar|TrackRef)\.current\.style\.transform\s*=/);
     assert.doesNotMatch(src, /ghostBar\.style\.transform\s*=/);
+  }
+  const css = read("src/styles/styles.css");
+  for (const sel of [
+    ".lgw-loupe__ghost-bar",
+    ".lgw-switch__ghost-track",
+    ".lgw-slider__ghost-track",
+  ]) {
+    const escaped = sel.replace(".", "\\.");
+    const m = css.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+    assert.ok(m, `missing CSS rule for ${sel}`);
+    assert.doesNotMatch(m[1], /will-change\s*:\s*[^;]*transform/i, `${sel} must not set will-change: transform`);
+    assert.doesNotMatch(m[1], /(?:^|[\s;])transform\s*:/i, `${sel} must not set transform`);
+  }
+  const tabRule = css.match(/\.lgw-tab\s*\{([^}]*)\}/);
+  assert.ok(tabRule, "missing CSS rule for .lgw-tab");
+  assert.match(tabRule[1], /box-sizing\s*:\s*border-box/i, ".lgw-tab must enforce border-box so ghost <div> matches <button>");
+});
+
+test("WebKit bounding-box filter sizes against inset clip box on content path (Rule W11)", () => {
+  const hook = read("src/engines/useLiquidGlass.ts");
+  assert.match(hook, /const inset = contentPath \? borderWidth : 0;/);
+  assert.match(hook, /size\.width - 2 \* inset/);
+  assert.match(hook, /size\.height - 2 \* inset/);
+});
+
+test("Tier 1 pure-grey displacement tiles stay strictly achromatic and opaque for Display-P3 invariance (Rule W7)", () => {
+  const optics = {
+    bezel: 16,
+    thickness: 22,
+    ior: 1.5168,
+    profile: "circle",
+    minJacobian: 0.22,
+    maxMultiplier: 1.15,
+  };
+  const grey = buildGreyDisplacementTiles(30, optics, 2, 1);
+  const allTiles = [
+    grey.neutral,
+    grey.xEdges.left,
+    grey.xEdges.right,
+    grey.yEdges.top,
+    grey.yEdges.bottom,
+    ...Object.values(grey.xCorners),
+    ...Object.values(grey.yCorners),
+  ];
+  for (const tile of allTiles) {
+    for (let i = 0; i < tile.data.length; i += 4) {
+      assert.equal(tile.data[i], tile.data[i + 1], "R must equal G in greyscale displacement tile");
+      assert.equal(tile.data[i], tile.data[i + 2], "R must equal B in greyscale displacement tile");
+      assert.equal(tile.data[i + 3], 255, "alpha must stay opaque 255");
+    }
+  }
+  // Neutral tile must be exact 128 grey; left edge must pull inward (> 128) and right opposite (< 128).
+  assert.equal(grey.neutral.data[0], NEUTRAL);
+  assert.ok(grey.xEdges.left.data[Math.floor(grey.xEdges.left.width / 2) * 4] > NEUTRAL);
+  assert.ok(grey.xEdges.right.data[Math.floor(grey.xEdges.right.width / 2) * 4] < NEUTRAL);
+
+  // splitDisplacementTileGrey must produce achromatic opaque tiles matching neutral interior.
+  const colored = buildDisplacementTiles(30, optics, 2);
+  const split = splitDisplacementTileGrey(colored.corners.tl, 2 * colored.dMax * 2);
+  for (const t of [split.x, split.y]) {
+    for (let i = 0; i < t.data.length; i += 4) {
+      assert.equal(t.data[i], t.data[i + 1]);
+      assert.equal(t.data[i], t.data[i + 2]);
+      assert.equal(t.data[i + 3], 255);
+    }
   }
 });

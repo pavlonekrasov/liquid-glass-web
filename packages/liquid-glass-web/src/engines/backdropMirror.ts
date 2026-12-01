@@ -173,22 +173,45 @@ function stepMirror(m: MirrorEntry, now: number): boolean {
   const { glass, ctx, backingCtx } = m;
   if (!glass.isConnected || !ctx || !backingCtx) return false;
 
-  // Skip while hidden inside a fused GlassContainer union (the union renders its own meniscus lens).
-  const fusedContainer = glass.closest('.lgw-container[data-lgw-union="true"]');
-  if (fusedContainer) {
-    if (m.active) updateState(m, false, false, null);
-    return false;
+  // Skip while hidden inside a fused GlassContainer union (the union renders its own meniscus lens),
+  // except for the lifted tab-bar loupe which still floats above the fused surface.
+  const isLoupe = glass.classList.contains("lgw-loupe");
+  if (!isLoupe) {
+    const fusedContainer = glass.closest('.lgw-container[data-lgw-union="true"]');
+    if (fusedContainer) {
+      if (m.active) updateState(m, false, false, null);
+      return false;
+    }
+  } else {
+    // Resting loupes stay at opacity 0; skip all work until pressed, dragged, or parked.
+    const inlineOp = glass.style.opacity;
+    const op = inlineOp !== "" ? Number.parseFloat(inlineOp) : Number.parseFloat(getComputedStyle(glass).opacity);
+    if (!(op > 0.01)) {
+      if (m.active) updateState(m, false, false, null);
+      return false;
+    }
   }
 
-  const w = glass.offsetWidth;
-  const h = glass.offsetHeight;
+  const w = glass.clientWidth || glass.offsetWidth;
+  const h = glass.clientHeight || glass.offsetHeight;
   if (!canMirrorBackdrop(w, h)) {
     if (m.active) updateState(m, false, false, null);
     return false;
   }
 
   const rect = glass.getBoundingClientRect();
-  const glassBox: Box = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+  const ow = glass.offsetWidth || rect.width;
+  const oh = glass.offsetHeight || rect.height;
+  const scaleX = ow > 0 ? rect.width / ow : 1;
+  const scaleY = oh > 0 ? rect.height / oh : 1;
+  const bx = glass.clientLeft * scaleX;
+  const by = glass.clientTop * scaleY;
+  const glassBox: Box = {
+    x: rect.left + bx,
+    y: rect.top + by,
+    width: Math.max(0, rect.width - bx * 2),
+    height: Math.max(0, rect.height - by * 2),
+  };
   if (glassBox.width <= 1 || glassBox.height <= 1) {
     if (m.active) updateState(m, false, false, null);
     return false;

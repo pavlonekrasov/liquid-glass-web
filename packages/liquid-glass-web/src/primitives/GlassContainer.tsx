@@ -14,6 +14,7 @@ import { GLASS_PHYSICS } from "../core/motion.ts";
 import {
   maxSpectralFactor,
   sheetScale,
+  splitDisplacementTileGrey,
   tileScale,
   type DualLightingSpec,
   type GlassOptics,
@@ -63,8 +64,10 @@ function encodeUnionTile(width: number, height: number, data: Uint8ClampedArray)
 
 interface MotionDispCache {
   readonly key: string;
-  readonly barUrl: string;
-  readonly orbUrl: string;
+  readonly barUrlX: string;
+  readonly barUrlY: string;
+  readonly orbUrlX: string;
+  readonly orbUrlY: string;
   readonly dMax: number;
 }
 
@@ -100,9 +103,12 @@ export function GlassContainer({
   const settleTimerRef = useRef<number | null>(null);
   const filterNodeRef = useRef<{
     filter: SVGFilterElement;
-    feBar: SVGFEImageElement;
-    feOrb: SVGFEImageElement;
-    feDisp: SVGFEDisplacementMapElement;
+    feBarX: SVGFEImageElement;
+    feOrbX: SVGFEImageElement;
+    feBarY: SVGFEImageElement;
+    feOrbY: SVGFEImageElement;
+    feDispX: SVGFEDisplacementMapElement;
+    feDispY: SVGFEDisplacementMapElement;
   } | null>(null);
   const motionDispCacheRef = useRef<MotionDispCache | null>(null);
 
@@ -228,31 +234,70 @@ export function GlassContainer({
       feFlood.setAttribute("flood-opacity", "1");
       feFlood.setAttribute("result", "neutral");
 
-      const feBar = document.createElementNS(SVG_NS, "feImage");
-      feBar.setAttribute("preserveAspectRatio", "none");
-      feBar.setAttribute("result", "bar");
+      const mkImg = (result: string) => {
+        const el = document.createElementNS(SVG_NS, "feImage");
+        el.setAttribute("preserveAspectRatio", "none");
+        el.setAttribute("result", result);
+        return el;
+      };
+      const feBarX = mkImg("bar_x");
+      const feOrbX = mkImg("orb_x");
+      const feBarY = mkImg("bar_y");
+      const feOrbY = mkImg("orb_y");
 
-      const feOrb = document.createElementNS(SVG_NS, "feImage");
-      feOrb.setAttribute("preserveAspectRatio", "none");
-      feOrb.setAttribute("result", "orb");
+      const mkMerge = (result: string, inputs: readonly string[]) => {
+        const m = document.createElementNS(SVG_NS, "feMerge");
+        m.setAttribute("result", result);
+        for (const src of inputs) {
+          const node = document.createElementNS(SVG_NS, "feMergeNode");
+          node.setAttribute("in", src);
+          m.append(node);
+        }
+        return m;
+      };
+      const feMergeX = mkMerge("gx", ["neutral", "bar_x", "orb_x"]);
+      const feMergeY = mkMerge("gy", ["neutral", "bar_y", "orb_y"]);
 
-      const feMerge = document.createElementNS(SVG_NS, "feMerge");
-      feMerge.setAttribute("result", "map");
-      for (const src of ["neutral", "bar", "orb"]) {
-        const node = document.createElementNS(SVG_NS, "feMergeNode");
-        node.setAttribute("in", src);
-        feMerge.append(node);
-      }
+      const feMatX = document.createElementNS(SVG_NS, "feColorMatrix");
+      feMatX.setAttribute("in", "gx");
+      feMatX.setAttribute("type", "matrix");
+      feMatX.setAttribute("values", "1 0 0 0 0  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 1 0");
+      feMatX.setAttribute("result", "mx");
 
-      const feDisp = document.createElementNS(SVG_NS, "feDisplacementMap");
-      feDisp.setAttribute("in", "SourceGraphic");
-      feDisp.setAttribute("in2", "map");
-      feDisp.setAttribute("xChannelSelector", "R");
-      feDisp.setAttribute("yChannelSelector", "G");
+      const feMatY = document.createElementNS(SVG_NS, "feColorMatrix");
+      feMatY.setAttribute("in", "gy");
+      feMatY.setAttribute("type", "matrix");
+      feMatY.setAttribute("values", "0 0 0 0 0.5  0 1 0 0 0  0 0 0 0 0.5  0 0 0 1 0");
+      feMatY.setAttribute("result", "my");
 
-      filter.append(feFlood, feBar, feOrb, feMerge, feDisp);
+      const feDispX = document.createElementNS(SVG_NS, "feDisplacementMap");
+      feDispX.setAttribute("in", "SourceGraphic");
+      feDispX.setAttribute("in2", "mx");
+      feDispX.setAttribute("xChannelSelector", "R");
+      feDispX.setAttribute("yChannelSelector", "G");
+      feDispX.setAttribute("result", "dx");
+
+      const feDispY = document.createElementNS(SVG_NS, "feDisplacementMap");
+      feDispY.setAttribute("in", "dx");
+      feDispY.setAttribute("in2", "my");
+      feDispY.setAttribute("xChannelSelector", "R");
+      feDispY.setAttribute("yChannelSelector", "G");
+
+      filter.append(
+        feFlood,
+        feBarX,
+        feOrbX,
+        feBarY,
+        feOrbY,
+        feMergeX,
+        feMergeY,
+        feMatX,
+        feMatY,
+        feDispX,
+        feDispY,
+      );
       host.append(filter);
-      filterNodeRef.current = { filter, feBar, feOrb, feDisp };
+      filterNodeRef.current = { filter, feBarX, feOrbX, feBarY, feOrbY, feDispX, feDispY };
     } else if (filterNodeRef.current.filter.parentNode !== host) {
       host.append(filterNodeRef.current.filter);
     }
@@ -433,14 +478,20 @@ export function GlassContainer({
         const s = tileScale(dpr);
         const barRes = buildCapsuleDisplacementMap(barW, barH, left.r, optics, s);
         const orbRes = buildCapsuleDisplacementMap(orbW, orbH, right.r, optics, s);
-        const barUrl = encodeUnionTile(barRes.tile.width, barRes.tile.height, barRes.tile.data);
-        const orbUrl = encodeUnionTile(orbRes.tile.width, orbRes.tile.height, orbRes.tile.data);
-        if (!barUrl || !orbUrl) return;
-        cache = { key: cacheKey, barUrl, orbUrl, dMax: Math.max(barRes.dMax, orbRes.dMax) };
+        const dMax = Math.max(barRes.dMax, orbRes.dMax);
+        const prewarpDevPx = 2 * dMax * Math.max(0, activeStrength) * s;
+        const barGrey = splitDisplacementTileGrey(barRes.tile, prewarpDevPx);
+        const orbGrey = splitDisplacementTileGrey(orbRes.tile, prewarpDevPx);
+        const barUrlX = encodeUnionTile(barGrey.x.width, barGrey.x.height, barGrey.x.data);
+        const barUrlY = encodeUnionTile(barGrey.y.width, barGrey.y.height, barGrey.y.data);
+        const orbUrlX = encodeUnionTile(orbGrey.x.width, orbGrey.x.height, orbGrey.x.data);
+        const orbUrlY = encodeUnionTile(orbGrey.y.width, orbGrey.y.height, orbGrey.y.data);
+        if (!barUrlX || !barUrlY || !orbUrlX || !orbUrlY) return;
+        cache = { key: cacheKey, barUrlX, barUrlY, orbUrlX, orbUrlY, dMax };
         motionDispCacheRef.current = cache;
       }
 
-      const { filter, feBar, feOrb, feDisp } = node;
+      const { filter, feBarX, feOrbX, feBarY, feOrbY, feDispX, feDispY } = node;
       const wStr = w.toFixed(2);
       const hStr = h.toFixed(2);
       filter.setAttribute("x", "0");
@@ -448,23 +499,39 @@ export function GlassContainer({
       filter.setAttribute("width", wStr);
       filter.setAttribute("height", hStr);
 
-      if (dispModeRef.current !== "motion" || feBar.getAttribute("href") !== cache.barUrl) {
-        feBar.setAttribute("href", cache.barUrl);
-        feOrb.setAttribute("href", cache.orbUrl);
+      if (dispModeRef.current !== "motion" || feBarX.getAttribute("href") !== cache.barUrlX) {
+        feBarX.setAttribute("href", cache.barUrlX);
+        feBarY.setAttribute("href", cache.barUrlY);
+        feOrbX.setAttribute("href", cache.orbUrlX);
+        feOrbY.setAttribute("href", cache.orbUrlY);
       }
 
-      feBar.setAttribute("x", (left.cx - left.hw).toFixed(2));
-      feBar.setAttribute("y", (left.cy - left.hh).toFixed(2));
-      feBar.setAttribute("width", barW.toFixed(2));
-      feBar.setAttribute("height", barH.toFixed(2));
+      const barX = (left.cx - left.hw).toFixed(2);
+      const barY = (left.cy - left.hh).toFixed(2);
+      const barWStr = barW.toFixed(2);
+      const barHStr = barH.toFixed(2);
+      for (const el of [feBarX, feBarY]) {
+        el.setAttribute("x", barX);
+        el.setAttribute("y", barY);
+        el.setAttribute("width", barWStr);
+        el.setAttribute("height", barHStr);
+      }
 
-      feOrb.setAttribute("x", (right.cx - right.hw).toFixed(2));
-      feOrb.setAttribute("y", (right.cy - right.hh).toFixed(2));
-      feOrb.setAttribute("width", orbW.toFixed(2));
-      feOrb.setAttribute("height", orbH.toFixed(2));
+      const orbX = (right.cx - right.hw).toFixed(2);
+      const orbY = (right.cy - right.hh).toFixed(2);
+      const orbWStr = orbW.toFixed(2);
+      const orbHStr = orbH.toFixed(2);
+      for (const el of [feOrbX, feOrbY]) {
+        el.setAttribute("x", orbX);
+        el.setAttribute("y", orbY);
+        el.setAttribute("width", orbWStr);
+        el.setAttribute("height", orbHStr);
+      }
 
       const dispScale = 2 * cache.dMax * Math.max(0, activeStrength);
-      feDisp.setAttribute("scale", String(Math.round(dispScale * 1000) / 1000));
+      const scaleStr = String(Math.round(dispScale * 1000) / 1000);
+      feDispX.setAttribute("scale", scaleStr);
+      feDispY.setAttribute("scale", scaleStr);
       applyBackdropCss(dispScale > 0.05);
       dispModeRef.current = "motion";
     },
@@ -497,6 +564,7 @@ export function GlassContainer({
     if (!node) return;
 
     const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+    const s = tileScale(dpr);
     const { tile, dMax } = buildPolySminDisplacementMap(
       snap.w,
       snap.h,
@@ -504,12 +572,15 @@ export function GlassContainer({
       snap.b,
       safeMergeRadius,
       optics,
-      tileScale(dpr),
+      s,
     );
-    const dataUrl = encodeUnionTile(tile.width, tile.height, tile.data);
-    if (!dataUrl) return;
+    const dispScale = 2 * dMax * Math.max(0, activeStrength);
+    const grey = splitDisplacementTileGrey(tile, dispScale * s);
+    const dataUrlX = encodeUnionTile(grey.x.width, grey.x.height, grey.x.data);
+    const dataUrlY = encodeUnionTile(grey.y.width, grey.y.height, grey.y.data);
+    if (!dataUrlX || !dataUrlY) return;
 
-    const { filter, feBar, feOrb, feDisp } = node;
+    const { filter, feBarX, feOrbX, feBarY, feOrbY, feDispX, feDispY } = node;
     const wStr = snap.w.toFixed(2);
     const hStr = snap.h.toFixed(2);
     filter.setAttribute("x", "0");
@@ -517,20 +588,28 @@ export function GlassContainer({
     filter.setAttribute("width", wStr);
     filter.setAttribute("height", hStr);
 
-    feBar.setAttribute("x", "0");
-    feBar.setAttribute("y", "0");
-    feBar.setAttribute("width", wStr);
-    feBar.setAttribute("height", hStr);
-    feBar.setAttribute("href", dataUrl);
+    for (const [el, url] of [
+      [feBarX, dataUrlX],
+      [feBarY, dataUrlY],
+    ] as const) {
+      el.setAttribute("x", "0");
+      el.setAttribute("y", "0");
+      el.setAttribute("width", wStr);
+      el.setAttribute("height", hStr);
+      el.setAttribute("href", url);
+    }
 
     // Collapse secondary orb layer while unified polySmin saddle tile is active
-    feOrb.setAttribute("x", "0");
-    feOrb.setAttribute("y", "0");
-    feOrb.setAttribute("width", "0");
-    feOrb.setAttribute("height", "0");
+    for (const el of [feOrbX, feOrbY]) {
+      el.setAttribute("x", "0");
+      el.setAttribute("y", "0");
+      el.setAttribute("width", "0");
+      el.setAttribute("height", "0");
+    }
 
-    const dispScale = 2 * dMax * Math.max(0, activeStrength);
-    feDisp.setAttribute("scale", String(Math.round(dispScale * 1000) / 1000));
+    const scaleStr = String(Math.round(dispScale * 1000) / 1000);
+    feDispX.setAttribute("scale", scaleStr);
+    feDispY.setAttribute("scale", scaleStr);
     applyBackdropCss(dispScale > 0.05);
     dispModeRef.current = "settled";
   }, [
