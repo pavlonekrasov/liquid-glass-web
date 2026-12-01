@@ -129,6 +129,18 @@ test("parseCssBackgroundLayers parses multi-layer CSS grids, linear gradients, r
   assert.equal(stripes[0].kind, "linear-gradient");
   assert.equal(stripes[0].repeating, true);
   assert.equal(stripes[0].stops.length, 4);
+
+  // WebKit serializes oklch() CSS variables as lab(...). Comma-separated rgba() emitted for
+  // Canvas 2D must use integer 0..255 channels so iOS 16 Safari addColorStop never throws SyntaxError.
+  const labGrid = parseCssBackgroundLayers(
+    "linear-gradient(to right, lab(6.67758 -0.330344 -2.43506 / 0.085) 1px, rgba(0, 0, 0, 0) 1px), linear-gradient(lab(6.67758 -0.330344 -2.43506 / 0.085) 1px, rgba(0, 0, 0, 0) 1px)",
+    "32px 32px",
+    "0% 0%",
+    "repeat",
+  );
+  assert.equal(labGrid.length, 2);
+  assert.match(labGrid[0].stops[0].color, /^rgba\(\d+, \d+, \d+, [\d.]+\)$/);
+  assert.match(labGrid[1].stops[0].color, /^rgba\(\d+, \d+, \d+, [\d.]+\)$/);
 });
 
 test("WebKit bounding-box filter helpers avoid empty slices and compute per-axis scales (Rules W3 & W6)", () => {

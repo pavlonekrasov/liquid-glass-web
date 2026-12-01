@@ -72,10 +72,12 @@ let listenersBound = false;
 let mutObserver: MutationObserver | null = null;
 let resizeObserver: ResizeObserver | null = null;
 let lastObservedLayoutTick = 0;
+let sceneMutationEpoch = 0;
 
 function scheduleTick(markDirty = false) {
   const now = typeof performance !== "undefined" ? performance.now() : 0;
   if (markDirty) {
+    sceneMutationEpoch += 1;
     for (const m of mirrors) {
       m.dirty = true;
       m.settleUntil = Math.max(m.settleUntil, now + SETTLE_WINDOW_MS);
@@ -253,7 +255,7 @@ function stepMirror(m: MirrorEntry, now: number): boolean {
 
   const o = m.optics;
   const optKey = `${o.radius.toFixed(1)}|${o.bezel.toFixed(1)}|${o.thickness.toFixed(1)}|${o.ior.toFixed(3)}|${o.profile}|${o.strength.toFixed(3)}|${o.dispersion.toFixed(3)}|${o.blur.toFixed(2)}|${o.saturate.toFixed(2)}|${o.brightness.toFixed(2)}|${o.contrast.toFixed(2)}`;
-  const fullKey = `${painted.sourceKey}|${optKey}|${rectSig}`;
+  const fullKey = `${painted.sourceKey}|${optKey}|${rectSig}|e:${sceneMutationEpoch}`;
 
   if (!m.isLive && fullKey === m.lastKey && m.active) {
     m.dirty = painted.hasPendingAsync;
@@ -316,7 +318,11 @@ function tick(now: number) {
 
   let keepRunning = false;
   for (const m of mirrors) {
-    if (stepMirror(m, now)) keepRunning = true;
+    try {
+      if (stepMirror(m, now)) keepRunning = true;
+    } catch {
+      // Never let one mirror's paint error stall other glass mirrors on the page.
+    }
   }
 
   // Also check if a low-frequency layout check is still warming up right after mount

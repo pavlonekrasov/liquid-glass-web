@@ -39,10 +39,20 @@ export interface ScenePaintResult {
 }
 
 const cssUrlImageCache = new Map<string, { img: HTMLImageElement; ready: boolean; failed: boolean }>();
+const pendingImgListeners = new WeakSet<HTMLImageElement>();
 const inlineSvgCache = new WeakMap<
   SVGSVGElement,
   { key: string; img: HTMLImageElement; ready: boolean; failed: boolean }
 >();
+
+/** Formats a parsed CSS color as CSS Color 3 integer `rgba(r, g, b, a)` safe on iOS 16+ Canvas 2D. */
+function toCanvasRgba(c: { readonly r: number; readonly g: number; readonly b: number; readonly alpha: number }): string {
+  const r = Math.max(0, Math.min(255, Math.round(c.r)));
+  const g = Math.max(0, Math.min(255, Math.round(c.g)));
+  const b = Math.max(0, Math.min(255, Math.round(c.b)));
+  const a = Math.max(0, Math.min(1, +c.alpha.toFixed(4)));
+  return `rgba(${r}, ${g}, ${b}, ${a})`;
+}
 
 const px = (v: string) => Number.parseFloat(v) || 0;
 const toBox = (r: DOMRect): Box => ({ x: r.left, y: r.top, width: r.width, height: r.height });
@@ -273,7 +283,13 @@ function paintLinearGradientOnCtx(
     cy + dy * halfLen,
   );
   const resolved = resolveLinearStops(stops, halfLen * 2, repeating);
-  for (const s of resolved) grad.addColorStop(s.offset, s.color);
+  for (const s of resolved) {
+    try {
+      grad.addColorStop(s.offset, s.color);
+    } catch {
+      // Ignore unsupported CSS color tokens rather than aborting the mirror frame
+    }
+  }
   ctx.fillStyle = grad;
   ctx.fillRect(x, y, w, h);
 }
@@ -295,7 +311,13 @@ function paintRadialGradientOnCtx(
   if (!(r > 0.01)) return;
   const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
   const resolved = resolveLinearStops(stops, r, repeating);
-  for (const s of resolved) grad.addColorStop(s.offset, s.color);
+  for (const s of resolved) {
+    try {
+      grad.addColorStop(s.offset, s.color);
+    } catch {
+      // Ignore unsupported CSS color tokens rather than aborting the mirror frame
+    }
+  }
   ctx.fillStyle = grad;
   ctx.fillRect(x, y, w, h);
 }
@@ -383,15 +405,17 @@ function paintBackgroundLayer(
     if (pat) {
       const offX = resolvePosOffset(layer.posX, elW - tileW);
       const offY = resolvePosOffset(layer.posY, elH - tileH);
-      if (typeof DOMMatrix !== "undefined" && typeof pat.setTransform === "function") {
-        pat.setTransform(
-          new DOMMatrix()
-            .translate(elX + offX, elY + offY)
-            .scale(tileW / pw, tileH / ph),
-        );
-      }
+      const sx = pw / tileW;
+      const sy = ph / tileH;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(elX, elY, elW, elH);
+      ctx.clip();
+      ctx.translate(elX + offX, elY + offY);
+      ctx.scale(tileW / pw, tileH / ph);
       ctx.fillStyle = pat;
-      ctx.fillRect(elX, elY, elW, elH);
+      ctx.fillRect(-offX * sx, -offY * sy, elW * sx, elH * sy);
+      ctx.restore();
     }
     return false;
   }
@@ -488,7 +512,7 @@ function paintTextNodes(
   if (!parsedColor || parsedColor.alpha <= 0.01) return;
 
   ctx.save();
-  ctx.fillStyle = `rgba(${parsedColor.r}, ${parsedColor.g}, ${parsedColor.b}, ${parsedColor.alpha})`;
+  ctx.fillStyle = toCanvasRgba(parsedColor);
   const fontSize = px(cs.fontSize) || 16;
   ctx.font = `${cs.fontStyle || "normal"} ${cs.fontWeight || "400"} ${fontSize}px ${cs.fontFamily || "sans-serif"}`;
   ctx.textBaseline = "top";
@@ -665,7 +689,7 @@ export function paintBackdropForGlass(
       const bgHost = scene ?? document.body;
       const baseBg = parseCssColor(getComputedStyle(bgHost).backgroundColor);
       if (baseBg && baseBg.alpha > 0.01) {
-        backingCtx.fillStyle = `rgba(${baseBg.r}, ${baseBg.g}, ${baseBg.b}, ${baseBg.alpha})`;
+        backingCtx.fillStyle = toCanvasRgba(baseBg);
         backingCtx.fillRect(0, 0, pw, ph);
       }
 
@@ -702,7 +726,7 @@ export function paintBackdropForGlass(
           const obg = parseCssColor(ocs.backgroundColor);
           if (obg && obg.alpha > 0.01) {
             const or = ov.getBoundingClientRect();
-            backingCtx.fillStyle = `rgba(${obg.r}, ${obg.g}, ${obg.b}, ${obg.alpha})`;
+            backingCtx.fillStyle = toCanvasRgba(obg);
             backingCtx.fillRect(or.left - crop.x, or.top - crop.y, or.width, or.height);
           }
         }
@@ -737,7 +761,7 @@ export function paintBackdropForGlass(
     if (!host) continue;
     const bg = parseCssColor(getComputedStyle(host).backgroundColor);
     if (bg && bg.alpha > 0.01) {
-      backingCtx.fillStyle = `rgba(${bg.r}, ${bg.g}, ${bg.b}, ${bg.alpha})`;
+      backingCtx.fillStyle = toCanvasRgba(bg);
       backingCtx.fillRect(0, 0, crop.width, crop.height);
     }
   }
@@ -793,7 +817,7 @@ export function paintBackdropForGlass(
           roundedRectPath(backingCtx, localX, localY, r.width, r.height, radius);
           backingCtx.clip();
         }
-        backingCtx.fillStyle = `rgba(${bg.r}, ${bg.g}, ${bg.b}, ${bg.alpha})`;
+        backingCtx.fillStyle = toCanvasRgba(bg);
         backingCtx.fillRect(localX, localY, r.width, r.height);
         backingCtx.restore();
         paintedLayers++;
@@ -859,6 +883,10 @@ export function paintBackdropForGlass(
           }
         } else if (el instanceof HTMLImageElement && !el.complete) {
           hasPendingAsync = true;
+          if (!pendingImgListeners.has(el)) {
+            pendingImgListeners.add(el);
+            el.addEventListener("load", onAsyncLoad, { once: true });
+          }
         }
       } else if (el instanceof SVGSVGElement) {
         // 4. Inline `<svg>` (cached & decoded)
@@ -880,7 +908,7 @@ export function paintBackdropForGlass(
       if (bw > 0.25 && cs.borderTopStyle !== "none") {
         const bc = parseCssColor(cs.borderTopColor);
         if (bc && bc.alpha > 0.01) {
-          backingCtx.strokeStyle = `rgba(${bc.r}, ${bc.g}, ${bc.b}, ${bc.alpha})`;
+          backingCtx.strokeStyle = toCanvasRgba(bc);
           backingCtx.lineWidth = bw;
           roundedRectPath(
             backingCtx,

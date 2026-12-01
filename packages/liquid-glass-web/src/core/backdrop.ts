@@ -382,8 +382,10 @@ function parseGradientStops(rawStops: readonly string[]): CssGradientStop[] {
 
     const colorRaw = parts[0];
     const parsed = parseCssColor(colorRaw);
+    // CSS Color 3 comma-separated rgba() requires integer 0..255 channels (iOS 16 Safari
+    // throws SyntaxError in CanvasGradient.addColorStop on floats like rgba(18.98, ...)).
     const color = parsed
-      ? `rgba(${parsed.r}, ${parsed.g}, ${parsed.b}, ${parsed.alpha})`
+      ? `rgba(${Math.round(parsed.r)}, ${Math.round(parsed.g)}, ${Math.round(parsed.b)}, ${+parsed.alpha.toFixed(4)})`
       : colorRaw === "transparent"
         ? "rgba(0, 0, 0, 0)"
         : colorRaw;
