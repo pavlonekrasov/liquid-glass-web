@@ -202,6 +202,14 @@ test("styles.css hides child backdrop mirrors when GlassContainer is fused and k
   assert.match(css, /\.lgw-button\s*>\s*[^\n]*:not\(\.lgw-backdrop-mirror\)/);
 });
 
+test("scenePainter skips hidden .lgw-scene stages and guards against self/chrome feedback loops", () => {
+  const src = read("src/engines/scenePainter.ts");
+  assert.match(src, /sceneCs\.display === "none"/);
+  assert.match(src, /if \(!reachedScene \|\| overlays\.length === 0\) return \[\];/);
+  assert.match(src, /el\.contains\(glass\)/);
+  assert.match(src, /lgw-backdrop-mirror/);
+});
+
 test("Chromium detection recovers HTTP non-secure Chromium while preserving Safari simulation", () => {
   // Secure context with userAgentData -> Chromium Tier 1.
   assert.equal(

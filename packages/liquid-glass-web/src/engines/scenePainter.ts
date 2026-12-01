@@ -605,6 +605,7 @@ function findInterveningOverlays(glass: HTMLElement, scene: HTMLElement, glassBo
   const chrome = glass.closest(".lgw-chrome");
   const overlays: HTMLElement[] = [];
   let passedGlass = false;
+  let reachedScene = false;
 
   for (const el of stack) {
     if (!(el instanceof HTMLElement)) continue;
@@ -616,14 +617,29 @@ function findInterveningOverlays(glass: HTMLElement, scene: HTMLElement, glassBo
       if (chrome && (el === chrome || chrome.contains(el))) continue;
       continue;
     }
-    if (el === scene || scene.contains(el)) break;
+    if (el === scene || scene.contains(el)) {
+      reachedScene = true;
+      break;
+    }
     if (el === document.body || el === document.documentElement) break;
-    if (el.classList.contains("lgw-stage") || el.classList.contains("lgw-chrome")) continue;
-    if (el.classList.contains("lgw-container") || el.closest(".lgw-chrome")) continue;
+    if (el.contains(glass) || el.contains(scene)) continue;
+    if (
+      el.classList.contains("lgw-stage") ||
+      el.classList.contains("lgw-chrome") ||
+      el.classList.contains("lgw-container") ||
+      el.classList.contains("lgw-scroll-edge") ||
+      el.closest(".lgw-chrome")
+    ) {
+      continue;
+    }
     overlays.push(el);
   }
-  overlays.reverse();
-  return overlays;
+  // Only paint overlays that truly sit between `glass` and its own rendered `scene`.
+  // When `scene` is hidden (`display: none`, e.g. a floating nav dock), never walk down into unrelated page DOM.
+  if (!reachedScene || overlays.length === 0) return [];
+  const roots = overlays.filter((el) => !overlays.some((other) => other !== el && other.contains(el)));
+  roots.reverse();
+  return roots;
 }
 
 /**
@@ -743,7 +759,8 @@ export function paintBackdropForGlass(
     }
   }
 
-  if (!scene) {
+  const sceneCs = scene ? getComputedStyle(scene) : null;
+  if (!scene || !sceneCs || sceneCs.display === "none" || sceneCs.visibility === "hidden") {
     return {
       painted: false,
       sourceKind: null,
@@ -771,6 +788,15 @@ export function paintBackdropForGlass(
   let paintedLayers = 0;
 
   const paintElement = (el: Element, parentOpacity: number) => {
+    if (
+      el === glass ||
+      el.contains(glass) ||
+      el.classList.contains("lgw-chrome") ||
+      el.classList.contains("lgw-backdrop-mirror") ||
+      el.classList.contains("lgw-scroll-edge")
+    ) {
+      return;
+    }
     const cs = getComputedStyle(el);
     if (cs.display === "none" || cs.visibility === "hidden") return;
     const op = parentOpacity * (Number.parseFloat(cs.opacity) || 0);
