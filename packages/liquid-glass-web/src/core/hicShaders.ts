@@ -216,7 +216,7 @@ vec3 applyGlassElevationShadow(
   return applyGlassShadowFromDistances(bgColor, dContactRaw, dAmbientRaw, strength, spreadSigma);
 }
 
-// .interactive() whisper-subtle interior crystal sheen + radiant Fresnel rim catch
+// Touch spotlight disabled so dark glass and lifted loupes stay optically clear across all tiers
 vec3 applyTouchIllumination(
   vec3 glassCol,
   vec2 px,
@@ -226,14 +226,7 @@ vec3 applyTouchIllumination(
   float fresnelSpec,
   int fgDark
 ) {
-  if (touchGlow <= 0.003 || touchRadius <= 1.0) return glassCol;
-  vec2 d = px - touchPos;
-  float r = max(24.0, touchRadius);
-  float core = exp(-dot(d, d) / (2.0 * r * r));
-  float innerSheen = (fgDark == 1 ? 0.045 : 0.07) * core;
-  float rimSheen = (fgDark == 1 ? 0.16 : 0.22) * core * fresnelSpec;
-  float gain = touchGlow * (innerSheen + rimSheen);
-  return mix(glassCol, vec3(1.0), clamp(gain, 0.0, 0.28));
+  return glassCol;
 }
 
 // 13-tap golden-angle Poisson/Gaussian optical frost tap

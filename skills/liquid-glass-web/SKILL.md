@@ -1,7 +1,7 @@
 ---
 name: liquid-glass-web
 description: This skill should be used when the user asks to "add liquid glass", "build Apple iOS 26/27 glass UI", "use liquid-glass-web", "create a GlassTabBar", "fuse glass surfaces with GlassContainer", "add a refracting glass switch, slider, or scroll edge", or mentions GlassStage, GlassSurface, GlassOrb, GlassButton, GlassScrollEdge, Snell refraction, Cauchy dispersion, or progressive Liquid Glass fallbacks on the web.
-version: 1.0.0
+version: 1.0.1
 ---
 
 # liquid-glass-web

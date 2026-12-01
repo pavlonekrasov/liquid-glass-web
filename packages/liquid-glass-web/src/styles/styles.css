@@ -284,9 +284,9 @@
   transition: opacity 220ms ease;
 }
 
-/* Cross-tier .interactive() touch illumination (Tier 1-2; Tier 0 draws this in WebGL2).
-   Keep z-index: 0 (never -1, which forces Chromium to re-flatten ::before/::after masks
-   and backdrop-filter on every opacity frame). */
+/* Retained as an inert, non-interactive hook; tactile feedback comes from press
+   compression, gelatinous stretch, and the refracting loupe rather than a white
+   radial spotlight that fogs dark glass and washes out labels. */
 .lgw-touch-glow {
   position: absolute;
   inset: 0;
@@ -295,21 +295,7 @@
   overflow: hidden;
   z-index: 0;
   opacity: 0;
-  background: radial-gradient(
-    circle var(--lgw-glow-r, 64px) at var(--lgw-glow-x, 50%) var(--lgw-glow-y, 50%),
-    rgb(255 255 255 / 0.28) 0%,
-    rgb(255 255 255 / 0.1) 44%,
-    rgb(255 255 255 / 0) 78%
-  );
-}
-
-[data-fg="dark"] .lgw-touch-glow {
-  background: radial-gradient(
-    circle var(--lgw-glow-r, 64px) at var(--lgw-glow-x, 50%) var(--lgw-glow-y, 50%),
-    rgb(255 255 255 / 0.44) 0%,
-    rgb(255 255 255 / 0.16) 44%,
-    rgb(255 255 255 / 0) 78%
-  );
+  background: none;
 }
 
 .lgw-orb > :not(.lgw-scrim):not(.lgw-touch-glow):not(.lgw-svg-host):not(.lgw-backdrop-mirror),

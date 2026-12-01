@@ -71,4 +71,14 @@ test("library CSS enforces -webkit-backdrop-filter order, border-radius: inherit
     /\[data-hic-webgl="true"\][\s\S]*?\.lgw-touch-glow[\s\S]*?visibility:\s*hidden/,
     "Tier 0 WebGL2 already draws touch glow so DOM .lgw-touch-glow must be hidden there",
   );
+  assert.equal(
+    /radial-gradient/.test(touchGlowBlock),
+    false,
+    ".lgw-touch-glow must not paint a milky radial spotlight over refracted glass or labels",
+  );
+  assert.equal(
+    /\[data-fg="dark"\]\s*\.lgw-touch-glow/.test(css),
+    false,
+    "light-mode .lgw-touch-glow must not add a white wash over dark labels",
+  );
 });
