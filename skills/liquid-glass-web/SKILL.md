@@ -193,8 +193,19 @@ So, as in the example above:
 | --- | --- | --- | --- |
 | **Tier 0** | `html-in-canvas` | Chrome 157+ (`<canvas content="drawable">`) | Float32 WebGL2, 11-band Cauchy `n(λ)`, `polySmin` fusion + saddle damping, 4× Fresnel, 0 ms PNG bakes |
 | **Tier 1** | `svg-backdrop` | Chromium (`backdrop-filter: url()`) | 1-tap linear `feDisplacementMap` fast-path + full-DPR WebGL2 `polySmin` union surface with synchronous inline `<mask>` & zero-bake motion refraction |
-| **Tier 2** | `svg-content` | Safari & Firefox (`filter: url()`) | Aave content-path 5-band spectral filter (`-cN` cache-busting IDs), full-DPR WebGL2 `polySmin` union surface, and measured 1:1 luminance cutout mask |
+| **Tier 2** | `svg-content` | Safari, iOS & Firefox | Shared GPU WebGL2 backdrop refraction for `<GlassStage>` scenes (CSS grids, gradients, SVGs, media, text, and fused `<GlassContainer>` bridges) + real-alpha masks and lifted loupe refraction |
 | **Tier 3** | `frost` | Reduced transparency / high contrast / forced colors | Opaque high-contrast accessible DOM surfaces with full keyboard & ARIA parity |
+
+### Bending Standalone Media on Tier 2 (`data-lgw-backdrop`)
+
+Inside `<GlassStage>`, Safari, iOS, and Firefox automatically refract the scene behind glass controls with zero extra attributes. When placing a standalone `<GlassSurface>` outside `<GlassStage>` over an `<img>`, `<video>`, or `<canvas>`, add `data-lgw-backdrop=""` to the media element:
+
+```tsx
+<img data-lgw-backdrop="" src="/cover.jpg" alt="" />
+```
+
+- Glass over ~120,000 px² stays frost-only to stay responsive on mobile devices.
+- Chromium ignores the attribute (Tier 0/1 already bend the live page directly).
 
 ## Accessibility Rules (Non-Negotiable)
 

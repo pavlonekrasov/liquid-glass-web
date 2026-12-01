@@ -148,9 +148,25 @@ Fine-tune the look with `refraction`, `dispersion`, `frost` or `optics={{ ... }}
 | Engine | Browser | What you get |
 | --- | --- | --- |
 | `html-in-canvas` | Chrome 157+ | The full effect, rendered with WebGL |
-| `svg-backdrop` | Other Chromium browsers (Chrome, Edge, Arc…) | Full refraction through a fast SVG filter |
-| `svg-content` | Safari & Firefox | Refraction and rainbow edges through an SVG fallback |
+| `svg-backdrop` | Other Chromium browsers (Chrome, Edge, Arc…) | Full refraction of the live page |
+| `svg-content` | Safari, every iOS browser, and Firefox | GPU refraction of the page scene behind the glass, including grids, gradients, SVGs, photos, video, and fused controls |
 | `frost` | Reduced transparency, high contrast or forced colors | Solid, high-contrast surfaces |
+
+### Bending backgrounds in Safari, iOS, and Firefox
+
+Inside `<GlassStage>`, glass surfaces and fused `<GlassContainer>` controls automatically refract the scene behind them in Safari, every iOS browser, and Firefox — including CSS backgrounds, grids, gradients, inline SVGs, images, video, canvases, and text — with zero extra configuration.
+
+If you place a standalone `<GlassSurface>` outside `<GlassStage>` over a photo, video, or canvas, add `data-lgw-backdrop` to that media element so Safari and Firefox bend it too:
+
+```tsx
+<div className="hero">
+  <img data-lgw-backdrop="" src="/cover.jpg" alt="" />
+  {/* standalone glass over the image */}
+</div>
+```
+
+- Glass larger than about 120,000 px² (roughly 350 × 350 px) stays frost-only to keep scrolling smooth on phones.
+- Chrome and Edge ignore `data-lgw-backdrop` since they already bend the live page directly.
 
 ---
 
@@ -203,7 +219,8 @@ The Agent Skill in `skills/liquid-glass-web` installs from this repo's main bran
 
 - **[DialKit](https://dialkit.dev)** by **[Josh Puckett](https://github.com/joshpuckett/dialkit)**: the slider panel behind the [Material Lab](https://liquidglass.pavlonekrasov.com/lab).
 - **Apple's Liquid Glass (WWDC 2025)**: the design language, including merging shapes, the touch glow and spring motion.
-- **Aave**: the SVG technique used for refraction in Safari and Firefox.
+- **Aave**: the SVG content-path technique used for lifted loupes in Safari and Firefox.
+- **[Glisse](https://github.com/0kzh/glisse)** by **Kelvin Zhang**: prior art on Safari/WebKit SVG filter bounding-box units and opt-in media backdrop marking.
 
 ## License
 

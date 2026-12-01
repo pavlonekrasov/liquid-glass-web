@@ -3,6 +3,7 @@ import {
   fieldSvg,
   overlayPieces,
   PIECE_ORDER,
+  rasterizeAlphaSheetTile,
   SEAM_MARGIN,
   type AlphaSheet,
   type ColorSheet,
@@ -675,9 +676,13 @@ export function bakeLightOverlay(
   dpr: number,
   asAlpha: boolean,
   encode: (tile: Tile) => string | null,
+  directAlphaBox?: { readonly width: number; readonly height: number },
 ): { mask: string; color: string } | null {
   const { alpha, color } = lightingOverlay(radius, optics, spec, dpr);
-  const mask = encodeOverlaySheet(alpha, border, asAlpha, encode);
+  const mask =
+    asAlpha && directAlphaBox && directAlphaBox.width > 0 && directAlphaBox.height > 0
+      ? encode(rasterizeAlphaSheetTile(alpha, directAlphaBox.width, directAlphaBox.height, border))
+      : encodeOverlaySheet(alpha, border, asAlpha, encode);
   const colorUrl = encodeOverlaySheet(color, border, false, encode);
   if (!mask || !colorUrl) return null;
   return { mask, color: colorUrl };
@@ -692,7 +697,69 @@ export function bakeBodyOverlay(
   dpr: number,
   asAlpha: boolean,
   encode: (tile: Tile) => string | null,
+  directAlphaBox?: { readonly width: number; readonly height: number },
 ): string | null {
   const sheet = tintField(radius, optics, plateauAlpha, rimMin, dpr, border);
+  if (asAlpha && directAlphaBox && directAlphaBox.width > 0 && directAlphaBox.height > 0) {
+    return encode(rasterizeAlphaSheetTile(sheet, directAlphaBox.width, directAlphaBox.height, border));
+  }
   return encodeOverlaySheet(sheet, border, asAlpha, encode);
+}
+
+/**
+ * WebKit (Safari and every browser on iOS) interprets SVG filter regions on HTML
+ * elements only in bounding-box units; `userSpaceOnUse` lands off the glass.
+ */
+export function boundingBoxFilterUnits(userAgent: string): boolean {
+  return /AppleWebKit\//.test(userAgent) && !/(?:Chrome|Chromium)\//.test(userAgent);
+}
+
+/** Converts a CSS-px lens rect into bounding-box fractions of `width` x `height`. */
+export function lensRectInBoxUnits(
+  rect: LensRect | null,
+  width: number,
+  height: number,
+): LensRect {
+  if (!rect || !(width > 0 && height > 0)) return { x: 0, y: 0, width: 0, height: 0 };
+  return {
+    x: rect.x / width,
+    y: rect.y / height,
+    width: rect.width / width,
+    height: rect.height / height,
+  };
+}
+
+/**
+ * Displacement scale for one pass. In bounding-box units WebKit scales horizontal
+ * displacement by width and vertical displacement by height; `"xy"` keeps CSS px.
+ */
+export function boxDisplacementScale(
+  scalePx: number,
+  axis: "x" | "y" | "xy",
+  width: number,
+  height: number,
+): number {
+  if (axis === "xy") return scalePx;
+  const extent = axis === "x" ? width : height;
+  return extent > 0 ? scalePx / extent : 0;
+}
+
+/**
+ * Resolves a lens map part rect. With `avoidEmpty` (WebKit), tucks zero-size capsule/circle
+ * edge slices beneath the top-left corner (which paints after them) so WebKit never drops
+ * the whole filter over an empty primitive subregion.
+ */
+export function lensPartRect(
+  layout: LensLayout,
+  part: LensPart,
+  avoidEmpty: boolean,
+): LensRect | null {
+  const rect =
+    part === "neutral"
+      ? layout.neutral
+      : part in layout.edges
+        ? layout.edges[part as Side]
+        : layout.corners[part as Corner];
+  if (!avoidEmpty) return rect;
+  return rect && rect.width > 0 && rect.height > 0 ? rect : layout.corners.tl;
 }

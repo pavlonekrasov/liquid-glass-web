@@ -31,17 +31,46 @@ export function supportsHtmlInCanvasWebGL(): boolean {
   );
 }
 
+export interface ChromiumBackdropProbe {
+  readonly hasAttr: boolean;
+  readonly hasUserAgentData: boolean;
+  readonly isSecureContext: boolean;
+  readonly userAgent: string;
+}
+
+/**
+ * Pure check for Chromium's SVG `backdrop-filter: url(#...)` support.
+ * Uses UA Client Hints (`navigator.userAgentData`) in secure contexts, and falls back
+ * to Blink UA detection on non-secure HTTP origins (e.g. LAN testing on Android/Desktop
+ * Chrome where Client Hints are withheld), while strictly excluding WebKit/iOS (`CriOS`).
+ */
+export function isChromiumBackdropCandidate(probe: ChromiumBackdropProbe): boolean {
+  if (probe.hasAttr) return true;
+  if (probe.hasUserAgentData) return true;
+  if (!probe.isSecureContext) {
+    return (
+      /(?:Chrome|Chromium)\//.test(probe.userAgent) &&
+      !/(?:CriOS|FxiOS|EdgiOS|OPiOS|Firefox)\//.test(probe.userAgent)
+    );
+  }
+  return false;
+}
+
 /** Detects Chromium's SVG backdrop-filter support and stamps [data-lg-refract] if absent. */
 export function detectChromiumSvgBackdrop(): boolean {
   if (typeof window === "undefined" || typeof document === "undefined") return false;
-  const hasFlag = document.documentElement.hasAttribute("data-lg-refract");
-  if (hasFlag) return true;
+  const hasAttr = document.documentElement.hasAttribute("data-lg-refract");
   const nav = navigator as Navigator & { userAgentData?: unknown };
-  if (nav.userAgentData) {
+  const supported = isChromiumBackdropCandidate({
+    hasAttr,
+    hasUserAgentData: Boolean(nav.userAgentData),
+    isSecureContext: Boolean(window.isSecureContext),
+    userAgent: navigator.userAgent ?? "",
+  });
+  if (supported && !hasAttr) {
     document.documentElement.setAttribute("data-lg-refract", "");
-    return true;
   }
-  return false;
+  return supported;
 }
 
 export function readGlassCapabilities(): GlassCapabilities {

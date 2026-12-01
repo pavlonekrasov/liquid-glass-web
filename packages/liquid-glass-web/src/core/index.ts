@@ -3,6 +3,7 @@ export * from "./cssColor.ts";
 export * from "./sdf.ts";
 export * from "./overlay.ts";
 export * from "./optics.ts";
+export * from "./backdrop.ts";
 export * from "./legibility.ts";
 export * from "./motion.ts";
 export * from "./hicShaders.ts";

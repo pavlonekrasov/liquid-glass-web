@@ -1,6 +1,7 @@
 /* Rules kept here (checked by tests/css-contract): -webkit-backdrop-filter comes
    before backdrop-filter; ::before and ::after inherit border-radius; background-color
-   is never animated on ::before (fade .lgw-scrim's opacity instead). */
+   is never animated on ::before (fade .lgw-scrim's opacity instead); no mask relies on
+   mask-mode: luminance (all mask images carry real alpha). */
 
 .lgw-stage {
   position: relative;
@@ -124,6 +125,20 @@
   backdrop-filter: var(--lgw-union-backdrop, blur(2px) saturate(1.25));
 }
 
+.lgw-container__union-mirror {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+  display: block;
+}
+
+.lgw-container__union-mirror[hidden] {
+  display: none;
+}
+
 .lgw-container__union-surface {
   position: absolute;
   inset: -28px;
@@ -134,7 +149,7 @@
   display: block;
 }
 
-/* While fused, children hide their own glass; the loupe and active pill stay */
+/* While fused, children hide their own glass and mirrors; the loupe and active pill stay */
 .lgw-container[data-lgw-union="true"]
   .lgw-glass-surface:not(.lgw-loupe):not(.lgw-switch__loupe):not(.lgw-slider__loupe) {
   -webkit-backdrop-filter: none;
@@ -150,7 +165,10 @@
   .lgw-glass-surface:not(.lgw-loupe):not(.lgw-switch__loupe):not(.lgw-slider__loupe)::after,
 .lgw-container[data-lgw-union="true"]
   .lgw-glass-surface:not(.lgw-loupe):not(.lgw-switch__loupe):not(.lgw-slider__loupe)
-  > .lgw-scrim {
+  > .lgw-scrim,
+.lgw-container[data-lgw-union="true"]
+  .lgw-glass-surface:not(.lgw-loupe):not(.lgw-switch__loupe):not(.lgw-slider__loupe)
+  > .lgw-backdrop-mirror {
   visibility: hidden;
 }
 
@@ -169,6 +187,30 @@
   box-shadow: var(--lgw-shadow, 0 1px 3px rgb(15 20 32 / 0.07), 0 8px 22px -6px rgb(15 20 32 / 0.13));
 }
 
+/* Safari, every iOS browser, and Firefox: GPU-refracted backdrop mirror below ::before tint */
+.lgw-backdrop-mirror {
+  position: absolute;
+  inset: calc(-1 * var(--lgw-border-width, 0px));
+  z-index: -2;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.lgw-backdrop-mirror[hidden] {
+  display: none;
+}
+
+.lgw-backdrop-mirror__canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  filter: var(--lgw-mirror-filter, none);
+}
+
 /* Body tint. Don't animate background-color here. */
 .lgw-glass-surface[data-lgw-lit]::before {
   content: "";
@@ -180,7 +222,6 @@
   background-color: var(--lgw-body-color, rgb(14 18 28));
   -webkit-mask-image: var(--lgw-body-mask);
   mask-image: var(--lgw-body-mask);
-  mask-mode: luminance;
   -webkit-mask-size: 100% 100%;
   mask-size: 100% 100%;
   -webkit-mask-repeat: no-repeat;
@@ -218,7 +259,6 @@
   border-image-repeat: stretch;
   -webkit-mask-image: var(--lgw-light-mask);
   mask-image: var(--lgw-light-mask);
-  mask-mode: luminance;
   -webkit-mask-size: 100% 100%;
   mask-size: 100% 100%;
   -webkit-mask-repeat: no-repeat;
@@ -270,8 +310,8 @@
   );
 }
 
-.lgw-orb > :not(.lgw-scrim):not(.lgw-touch-glow):not(.lgw-svg-host),
-.lgw-button > :not(.lgw-scrim):not(.lgw-touch-glow):not(.lgw-svg-host) {
+.lgw-orb > :not(.lgw-scrim):not(.lgw-touch-glow):not(.lgw-svg-host):not(.lgw-backdrop-mirror),
+.lgw-button > :not(.lgw-scrim):not(.lgw-touch-glow):not(.lgw-svg-host):not(.lgw-backdrop-mirror) {
   position: relative;
   z-index: 1;
 }
@@ -288,6 +328,7 @@
 
 [data-hic-webgl="true"] .lgw-glass-surface::before,
 [data-hic-webgl="true"] .lgw-glass-surface::after,
+[data-hic-webgl="true"] .lgw-backdrop-mirror,
 [data-hic-webgl="true"] .lgw-scrim,
 [data-hic-webgl="true"] .lgw-touch-glow,
 [data-hic-webgl="true"] .lgw-tabbar__thumb,
@@ -527,7 +568,7 @@
   border-radius: 999px;
   border: 1px solid var(--lgw-edge-color, rgb(255 255 255 / 0.14));
   pointer-events: none;
-  will-change: transform;
+  will-change: left, top;
 }
 
 /* GlassOrb */
@@ -851,7 +892,7 @@
   border: 1px solid rgb(255 255 255 / 0.22);
   overflow: hidden;
   pointer-events: none;
-  will-change: transform;
+  will-change: left, top;
 }
 
 /* GlassSlider */
@@ -967,7 +1008,7 @@
   background-color: rgb(255 255 255 / 0.34);
   overflow: hidden;
   pointer-events: none;
-  will-change: transform;
+  will-change: left, top;
 }
 
 [data-fg="dark"] .lgw-slider__ghost-track {
@@ -1020,6 +1061,7 @@
 
   .lgw-glass-surface[data-lgw-lit]::before,
   .lgw-glass-surface[data-lgw-lit]::after,
+  .lgw-backdrop-mirror,
   .lgw-touch-glow,
   .lgw-loupe,
   .lgw-container__union,
@@ -1075,6 +1117,7 @@
     opacity: 1;
   }
 
+  .lgw-backdrop-mirror,
   .lgw-touch-glow,
   .lgw-switch__loupe,
   .lgw-slider__loupe,
@@ -1121,6 +1164,7 @@
 
   .lgw-glass-surface[data-lgw-lit]::before,
   .lgw-glass-surface[data-lgw-lit]::after,
+  .lgw-backdrop-mirror,
   .lgw-scrim,
   .lgw-touch-glow,
   .lgw-loupe,

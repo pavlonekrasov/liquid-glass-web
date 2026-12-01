@@ -15,6 +15,7 @@ import {
 } from "react";
 import { animate, type AnimationPlaybackControls } from "motion/react";
 import type { SRGB } from "../core/color.ts";
+import { loupeCutoutMaskSvg } from "../core/overlay.ts";
 import {
   DEFAULT_POLARITY_DWELL_MS,
   solveAdaptiveLegibility,
@@ -89,10 +90,7 @@ const CUTOUT_W = 960;
 const CUTOUT_H = 200;
 
 function buildLoupeCutoutMask(loupeW: number, loupeH: number): string {
-  const x = (CUTOUT_W - loupeW) / 2;
-  const y = (CUTOUT_H - loupeH) / 2;
-  const rx = loupeH / 2;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${CUTOUT_W}" height="${CUTOUT_H}"><rect width="100%" height="100%" fill="#fff"/><rect x="${x}" y="${y}" width="${loupeW}" height="${loupeH}" rx="${rx}" fill="#000"/></svg>`;
+  const svg = loupeCutoutMaskSvg(CUTOUT_W, CUTOUT_H, loupeW, loupeH);
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
@@ -513,7 +511,9 @@ export function GlassTabBar({
       ghostBar.style.height = `${barH}px`;
       const offsetX = -(cx - loupeW / 2);
       const offsetY = (loupeH - barH) / 2;
-      ghostBar.style.transform = `translate3d(${offsetX.toFixed(2)}px, ${offsetY.toFixed(2)}px, 0)`;
+      // Use left/top rather than transform so WebKit's objectBoundingBox filter doesn't inflate.
+      ghostBar.style.left = `${offsetX.toFixed(2)}px`;
+      ghostBar.style.top = `${offsetY.toFixed(2)}px`;
     }
 
     const track = trackRef.current;
@@ -535,7 +535,6 @@ export function GlassTabBar({
           track.dataset.lgwCutout = cutoutUrl;
           track.style.maskImage = cutoutUrl;
           track.style.webkitMaskImage = cutoutUrl;
-          track.style.maskMode = "luminance";
           track.style.maskRepeat = "no-repeat";
           track.style.webkitMaskRepeat = "no-repeat";
         }

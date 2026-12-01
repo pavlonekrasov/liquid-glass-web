@@ -26,6 +26,10 @@ import {
   type PolySminOpticsParams,
   type UnionCapsule,
 } from "../core/union.ts";
+import {
+  notifyBackdropMirrorsDirty,
+  renderUnionBackdropMirror,
+} from "../engines/backdropMirror.ts";
 import { detectChromiumSvgBackdrop } from "../engines/capabilities.ts";
 import { createUnionWebGLRenderer, type UnionWebGLRenderer } from "../engines/unionWebgl.ts";
 import { GlassContainerContext, useGlassStage } from "./context.tsx";
@@ -81,6 +85,8 @@ export function GlassContainer({
   const containerRef = useRef<HTMLDivElement>(null);
   const unionWrapRef = useRef<HTMLDivElement>(null);
   const unionBackdropRef = useRef<HTMLDivElement>(null);
+  const unionMirrorCanvasRef = useRef<HTMLCanvasElement>(null);
+  const unionMirrorBackingRef = useRef<HTMLCanvasElement | null>(null);
   const surfaceCanvasRef = useRef<HTMLCanvasElement>(null);
   const maskSvgRef = useRef<SVGSVGElement>(null);
   const maskElRef = useRef<SVGMaskElement>(null);
@@ -326,6 +332,57 @@ export function GlassContainer({
     [buildOpticsSpec, safeMergeRadius],
   );
 
+  const paintUnionBackdropMirror = useCallback(
+    (w: number, h: number, a: UnionCapsule, b: UnionCapsule) => {
+      const mirrorCanvas = unionMirrorCanvasRef.current;
+      const containerEl = containerRef.current;
+      if (!mirrorCanvas || !containerEl) return;
+      if (detectChromiumSvgBackdrop()) {
+        mirrorCanvas.hidden = true;
+        return;
+      }
+      const { optics, activeStrength } = buildOpticsSpec(a, b);
+      if (activeStrength <= 0.01) {
+        mirrorCanvas.hidden = true;
+        return;
+      }
+      const c = stageLiveRef.current.config;
+      if (!unionMirrorBackingRef.current) {
+        unionMirrorBackingRef.current = document.createElement("canvas");
+      }
+      const ok = renderUnionBackdropMirror(
+        containerEl,
+        mirrorCanvas,
+        unionMirrorBackingRef.current,
+        w,
+        h,
+        a,
+        b,
+        safeMergeRadius,
+        {
+          radius: Math.min(a.r, b.r),
+          bezel: optics.bezel,
+          thickness: optics.thickness,
+          ior: optics.ior,
+          profile: optics.profile,
+          minJacobian: optics.minJacobian,
+          strength: activeStrength,
+          dispersion: c.dispersion,
+          blur: c.blur,
+          saturate: c.saturate,
+          brightness: c.brightness,
+          contrast: c.contrast,
+        },
+        () => {
+          const snap = lastRenderedRef.current;
+          if (snap) paintUnionBackdropMirror(snap.w, snap.h, snap.a, snap.b);
+        },
+      );
+      mirrorCanvas.hidden = !ok;
+    },
+    [buildOpticsSpec, safeMergeRadius],
+  );
+
   /**
    * Keeps Tier 1 Snell refraction LIVE on every single 120Hz motion frame by translating
    * a pre-baked static orb tile over a pre-baked static bar tile (0 PNG encodes per frame!).
@@ -334,6 +391,7 @@ export function GlassContainer({
     (w: number, h: number, a: UnionCapsule, b: UnionCapsule) => {
       if (!detectChromiumSvgBackdrop()) {
         applyBackdropCss(false);
+        paintUnionBackdropMirror(w, h, a, b);
         dispModeRef.current = "none";
         return;
       }
@@ -410,7 +468,7 @@ export function GlassContainer({
       applyBackdropCss(dispScale > 0.05);
       dispModeRef.current = "motion";
     },
-    [applyBackdropCss, buildOpticsSpec, ensureFilterNode],
+    [applyBackdropCss, buildOpticsSpec, ensureFilterNode, paintUnionBackdropMirror],
   );
 
   /** Upgrades Tier 1 displacement map to the unified 2x polySmin saddle field once settled. */
@@ -423,6 +481,7 @@ export function GlassContainer({
 
     if (!detectChromiumSvgBackdrop()) {
       applyBackdropCss(false);
+      paintUnionBackdropMirror(snap.w, snap.h, snap.a, snap.b);
       dispModeRef.current = "none";
       return;
     }
@@ -479,6 +538,7 @@ export function GlassContainer({
     buildOpticsSpec,
     enableCssUnion,
     ensureFilterNode,
+    paintUnionBackdropMirror,
     paintUnionSurface,
     safeMergeRadius,
   ]);
@@ -489,15 +549,18 @@ export function GlassContainer({
     if (!containerEl || !unionWrap) return;
 
     const clearUnion = () => {
+      const wasFused = containerEl.hasAttribute("data-lgw-union");
       containerEl.removeAttribute("data-lgw-union");
       containerEl.removeAttribute("data-lgw-union-orb-cx");
       unionWrap.style.display = "none";
+      if (unionMirrorCanvasRef.current) unionMirrorCanvasRef.current.hidden = true;
       lastRenderedRef.current = null;
       dispModeRef.current = "none";
       if (settleTimerRef.current !== null) {
         window.clearTimeout(settleTimerRef.current);
         settleTimerRef.current = null;
       }
+      if (wasFused) notifyBackdropMirrorsDirty();
     };
 
     if (!enableCssUnion || elementsRef.current.size < 2) {
@@ -663,12 +726,20 @@ export function GlassContainer({
     const ro = el ? new ResizeObserver(() => syncUnion()) : null;
     if (el && ro) ro.observe(el);
     window.addEventListener("resize", syncUnion);
+    const onScroll = () => {
+      const snap = lastRenderedRef.current;
+      if (snap && !detectChromiumSvgBackdrop()) {
+        paintUnionBackdropMirror(snap.w, snap.h, snap.a, snap.b);
+      }
+    };
+    window.addEventListener("scroll", onScroll, { passive: true, capture: true });
     return () => {
       cancelAnimationFrame(raf);
       ro?.disconnect();
       window.removeEventListener("resize", syncUnion);
+      window.removeEventListener("scroll", onScroll, true);
     };
-  }, [enableCssUnion, syncUnion, stage.layoutVersion]);
+  }, [enableCssUnion, paintUnionBackdropMirror, syncUnion, stage.layoutVersion]);
 
   // Rebake only when optical or accessibility properties change (motion preset/spring changes need zero re-bakes)
   const opticalKey = `${stage.config.variant}|${stage.config.profile}|${stage.config.bezel}|${stage.config.thickness}|${stage.config.ior}|${stage.config.minJacobian}|${stage.config.strength}|${stage.config.blur}|${stage.config.saturate}|${stage.config.brightness}|${stage.config.contrast}|${stage.config.tintColor.r},${stage.config.tintColor.g},${stage.config.tintColor.b}|${stage.config.tintAlpha}|${stage.config.rimAlphaMin}|${stage.config.lightAngleDeg}|${stage.config.lightLift}|${stage.config.lightExponent}|${stage.config.backBounce}|${stage.config.highlightColor.r},${stage.config.highlightColor.g},${stage.config.highlightColor.b},${stage.config.highlightColor.a}|${stage.config.shadeColor.r},${stage.config.shadeColor.g},${stage.config.shadeColor.b},${stage.config.shadeColor.a}|${stage.config.edgeRingAlpha}|${stage.config.edgeRingLight}|${stage.config.shadowAlpha}|${stage.reducedMotion}|${stage.capabilities.moreContrast}`;
@@ -761,6 +832,13 @@ export function GlassContainer({
             >
               {/* Live backdrop-filter masked synchronously via inline DOM <mask> */}
               <div ref={unionBackdropRef} className="lgw-container__union-backdrop" />
+
+              {/* Tier 2 GPU-refracted polySmin meniscus backdrop (Safari, iOS, Firefox) */}
+              <canvas
+                ref={unionMirrorCanvasRef}
+                className="lgw-container__union-mirror"
+                hidden
+              />
 
               {/* Full-DPR WebGL2 pure-SDF outer shadow + Beer–Lambert + 3D Schlick Fresnel */}
               <canvas
