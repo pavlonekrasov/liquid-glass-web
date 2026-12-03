@@ -28,7 +28,7 @@ import {
   type LensRect,
   type Srgba,
 } from "../core/optics.ts";
-import type { Tile } from "../core/overlay.ts";
+import { directAlphaBoxKey, type Tile } from "../core/overlay.ts";
 import type { ResolvedGlassConfig } from "../core/presets.ts";
 import { useBackdropMirror, type BackdropMirrorOptics } from "./backdropMirror.ts";
 import { detectChromiumSvgBackdrop } from "./capabilities.ts";
@@ -732,9 +732,7 @@ export function useLiquidGlass(
 
     const telemetry = getGlassTelemetry();
     const sScale = sheetScale(dpr);
-    const directKey = directAlphaBox
-      ? `${Math.round(directAlphaBox.width)}x${Math.round(directAlphaBox.height)}`
-      : "9";
+    const directKey = directAlphaBoxKey(directAlphaBox);
     const oKey = opticsKeyPart(optics);
 
     const lightCacheKey = `${lightRadius.toFixed(2)}|${lightOverlayInset}|${oKey}|${lightSpec.angleDeg.toFixed(2)}|${lightSpec.lift.toFixed(3)}|${lightSpec.exponent.toFixed(3)}|${lightSpec.backBounce.toFixed(3)}|${lightSpec.highlight.r},${lightSpec.highlight.g},${lightSpec.highlight.b},${lightSpec.highlight.a.toFixed(4)}|${lightSpec.shade.r},${lightSpec.shade.g},${lightSpec.shade.b},${lightSpec.shade.a.toFixed(4)}|${sScale.toFixed(3)}|${directKey}`;

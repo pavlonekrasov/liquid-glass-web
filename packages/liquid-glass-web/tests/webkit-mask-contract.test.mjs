@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { fieldSvg, loupeCutoutMaskSvg, rasterizeAlphaSheetTile } from "../src/core/overlay.ts";
+import { directAlphaBoxKey, fieldSvg, loupeCutoutMaskSvg, rasterizeAlphaSheetTile } from "../src/core/overlay.ts";
 import {
   NEUTRAL,
   buildDisplacementTiles,
@@ -71,6 +71,35 @@ test("rasterizeAlphaSheetTile emits direct Retina RGBA alpha without SVG <mask> 
   assert.ok(tile.data[k + 3] > 30 && tile.data[k + 3] < 100, `expected plateau alpha, got ${tile.data[k + 3]}`);
   // Outside corner (0, 0) must be transparent.
   assert.equal(tile.data[3], 0);
+});
+
+test("direct-alpha mask cache key changes whenever the baked mask does (fractional box sizes)", () => {
+  const sheet = tintField(
+    31,
+    { bezel: 16, thickness: 22, ior: 1.5168, profile: "circle", minJacobian: 0.25 },
+    0.22,
+    0.04,
+    2,
+    1,
+  );
+  // Firefox lays the tab bar out at 353.83 CSS px; a sibling or a resize can land on 354.2.
+  const a = { width: 353.8, height: 61.8 };
+  const b = { width: 354.2, height: 61.8 };
+  const tileA = rasterizeAlphaSheetTile(sheet, a.width, a.height, 1);
+  const tileB = rasterizeAlphaSheetTile(sheet, b.width, b.height, 1);
+  assert.equal(tileA.width, tileB.width, "both round to 708 device px");
+  assert.notEqual(
+    Buffer.compare(Buffer.from(tileA.data.buffer), Buffer.from(tileB.data.buffer)),
+    0,
+    "but the rim sits 0.4 CSS px apart, so the baked masks differ",
+  );
+  assert.notEqual(
+    directAlphaBoxKey(a),
+    directAlphaBoxKey(b),
+    "so they must not share an LRU entry (a stale mask would be stretched onto the other box)",
+  );
+  assert.equal(directAlphaBoxKey({ ...a }), directAlphaBoxKey(a), "identical boxes still share one entry");
+  assert.equal(directAlphaBoxKey(undefined), "9");
 });
 
 test("loupe cutout mask carries a transparent hole via SVG <mask>, not a black luminance rect", () => {
