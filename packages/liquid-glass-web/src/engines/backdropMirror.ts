@@ -3,22 +3,34 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { canMirrorBackdrop, paddedMirrorBox, type Box } from "../core/backdrop.ts";
 import type { GlassShapeProfile } from "../core/optics.ts";
+import {
+  FRAME_GAP_THRESHOLD_MS,
+  getGlassTelemetry,
+  GLASS_TELEMETRY_COUNTER,
+} from "../core/telemetry.ts";
 import type { UnionCapsule } from "../core/union.ts";
 import { detectChromiumSvgBackdrop } from "./capabilities.ts";
-import { getSharedLensRenderer, type LensRenderParams } from "./lensWebgl.ts";
+import {
+  getSharedLensRenderer,
+  onSharedLensContextRestored,
+  type BatchLensJob,
+  type LensRenderParams,
+} from "./lensWebgl.ts";
 import { paintBackdropForGlass } from "./scenePainter.ts";
 
 /* ===========================================================================
-   Idle-Zero Cross-Browser Backdrop Mirror Orchestrator (Safari, iOS, Firefox).
+   Idle-Zero Batched Cross-Browser Backdrop Mirror Orchestrator
+   (Safari, iOS 16-26, Firefox).
 
-   Primary path: shared single-context GPU WebGL2 Snell + Cauchy + optical-frost
-   shader (~0.5ms/frame vs WebKit's ~105ms/frame CPU SVG filter).
-   Fallback path: if WebGL2 is unavailable or a cross-origin `<img>` taints the
-   backing canvas (`SecurityError`), blits the 2D crop and enables the budgeted
-   SVG lens filter (`data-lgw-mirror-mode="svg"`).
-   Scheduling: wakes on mount, scroll, resize, DOM/attribute mutations, and
-   element movement; cancels `requestAnimationFrame` completely when static
-   scenes settle (0 idle rAF/sec).
+   Batched 3-phase frame pipeline:
+   1. Plan & Read: batch DOM geometry measurements for all mirrors first
+      (eliminates read-after-write layout thrashing) and skip unchanged surfaces.
+   2. Paint: capture backdrops only for dirty/live mirrors.
+   3. Packed GPU Pass + Present: submit all dirty mirrors to `lensWebgl.ts`'s
+      zero-resize quantized WebGL2 canvas with cached separable Gaussian
+      `FrostCache`, then blit all updated sub-rects cleanly.
+   4. Recovery: handles `visibilitychange`, bfcache `pageshow`, and WebGL
+      context restore (WebKit Bug 267291 guard).
    =========================================================================== */
 
 export interface BackdropMirrorOptics {
@@ -43,6 +55,7 @@ export interface BackdropMirrorState {
 }
 
 interface MirrorEntry {
+  readonly id: string;
   readonly glass: HTMLElement;
   readonly wrap: HTMLSpanElement;
   readonly canvas: HTMLCanvasElement;
@@ -67,19 +80,24 @@ const SETTLE_WINDOW_MS = 220;
 const CROP_PAD_CSS = 18;
 
 const mirrors = new Set<MirrorEntry>();
+let nextMirrorSeq = 1;
 let raf = 0;
 let listenersBound = false;
 let mutObserver: MutationObserver | null = null;
 let resizeObserver: ResizeObserver | null = null;
+let unsubContextRestore: (() => void) | null = null;
 let lastObservedLayoutTick = 0;
 let sceneMutationEpoch = 0;
+let lastDrawnFrameAt = -Infinity;
+let wasDrawingPrevTick = false;
 
-function scheduleTick(markDirty = false) {
+function scheduleTick(markDirty = false, clearSignatures = false) {
   const now = typeof performance !== "undefined" ? performance.now() : 0;
-  if (markDirty) {
+  if (markDirty || clearSignatures) {
     sceneMutationEpoch += 1;
     for (const m of mirrors) {
       m.dirty = true;
+      if (clearSignatures) m.lastKey = "";
       m.settleUntil = Math.max(m.settleUntil, now + SETTLE_WINDOW_MS);
     }
   }
@@ -94,6 +112,15 @@ export function notifyBackdropMirrorsDirty() {
 }
 
 const onWakeEvent = () => scheduleTick(true);
+const onVisibilityChange = () => {
+  if (typeof document !== "undefined" && !document.hidden) {
+    // Force full repaint on resume (guards against iOS 18 WebKit Bug 267291 canvas blanking).
+    scheduleTick(true, true);
+  }
+};
+const onPageShow = (ev: PageTransitionEvent) => {
+  if (ev.persisted) scheduleTick(true, true);
+};
 
 function bindGlobalWatchers() {
   if (listenersBound || typeof window === "undefined") return;
@@ -103,7 +130,9 @@ function bindGlobalWatchers() {
   window.addEventListener("pointerdown", onWakeEvent, { passive: true, capture: true });
   window.addEventListener("pointermove", onWakeEvent, { passive: true, capture: true });
   window.addEventListener("pointerup", onWakeEvent, { passive: true, capture: true });
-  document.addEventListener("visibilitychange", onWakeEvent);
+  window.addEventListener("pageshow", onPageShow);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  unsubContextRestore = onSharedLensContextRestored(() => scheduleTick(true, true));
 
   if (typeof MutationObserver !== "undefined") {
     mutObserver = new MutationObserver((records) => {
@@ -142,7 +171,10 @@ function unbindGlobalWatchers() {
   window.removeEventListener("pointerdown", onWakeEvent, true);
   window.removeEventListener("pointermove", onWakeEvent, true);
   window.removeEventListener("pointerup", onWakeEvent, true);
-  document.removeEventListener("visibilitychange", onWakeEvent);
+  window.removeEventListener("pageshow", onPageShow);
+  document.removeEventListener("visibilitychange", onVisibilityChange);
+  unsubContextRestore?.();
+  unsubContextRestore = null;
   mutObserver?.disconnect();
   mutObserver = null;
   resizeObserver?.disconnect();
@@ -171,161 +203,265 @@ function updateState(
   if (changed) m.onState({ active, needsSvgFilter });
 }
 
-function stepMirror(m: MirrorEntry, now: number): boolean {
-  const { glass, ctx, backingCtx } = m;
-  if (!glass.isConnected || !ctx || !backingCtx) return false;
+interface MeasuredCandidate {
+  readonly m: MirrorEntry;
+  readonly w: number;
+  readonly h: number;
+  readonly glassBox: Box;
+  readonly rectSig: string;
+}
 
-  // Skip while hidden inside a fused GlassContainer union (the union renders its own meniscus lens),
-  // except for the lifted tab-bar loupe which still floats above the fused surface.
-  const isLoupe = glass.classList.contains("lgw-loupe");
-  if (!isLoupe) {
-    const fusedContainer = glass.closest('.lgw-container[data-lgw-union="true"]');
-    if (fusedContainer) {
-      if (m.active) updateState(m, false, false, null);
-      return false;
-    }
-  } else {
-    // Resting loupes stay at opacity 0; skip all work until pressed, dragged, or parked.
-    const inlineOp = glass.style.opacity;
-    const op = inlineOp !== "" ? Number.parseFloat(inlineOp) : Number.parseFloat(getComputedStyle(glass).opacity);
-    if (!(op > 0.01)) {
-      if (m.active) updateState(m, false, false, null);
-      return false;
-    }
-  }
-
-  const w = glass.clientWidth || glass.offsetWidth;
-  const h = glass.clientHeight || glass.offsetHeight;
-  if (!canMirrorBackdrop(w, h)) {
-    if (m.active) updateState(m, false, false, null);
-    return false;
-  }
-
-  const rect = glass.getBoundingClientRect();
-  const ow = glass.offsetWidth || rect.width;
-  const oh = glass.offsetHeight || rect.height;
-  const scaleX = ow > 0 ? rect.width / ow : 1;
-  const scaleY = oh > 0 ? rect.height / oh : 1;
-  const bx = glass.clientLeft * scaleX;
-  const by = glass.clientTop * scaleY;
-  const glassBox: Box = {
-    x: rect.left + bx,
-    y: rect.top + by,
-    width: Math.max(0, rect.width - bx * 2),
-    height: Math.max(0, rect.height - by * 2),
-  };
-  if (glassBox.width <= 1 || glassBox.height <= 1) {
-    if (m.active) updateState(m, false, false, null);
-    return false;
-  }
-
-  const rectSig = `${glassBox.x.toFixed(1)},${glassBox.y.toFixed(1)},${glassBox.width.toFixed(1)},${glassBox.height.toFixed(1)}|${w}x${h}`;
-  const moved = rectSig !== m.lastRectSig;
-  if (moved) {
-    m.lastRectSig = rectSig;
-    m.dirty = true;
-    m.settleUntil = Math.max(m.settleUntil, now + SETTLE_WINDOW_MS);
-  }
-
-  if (!m.dirty && !m.isLive && m.active) {
-    return now < m.settleUntil;
-  }
-
-  const dpr = Math.min(MAX_MIRROR_DPR, window.devicePixelRatio || 1);
-  const renderer = getSharedLensRenderer();
-  const pad = renderer ? CROP_PAD_CSS : 0;
-  const crop = paddedMirrorBox(glassBox, pad);
-
-  const painted = paintBackdropForGlass(
-    glass,
-    glassBox,
-    crop,
-    dpr,
-    m.backingCanvas,
-    backingCtx,
-    () => scheduleTick(true),
-  );
-  m.isLive = painted.isLive;
-
-  if (!painted.painted) {
-    updateState(m, false, false, null);
-    m.dirty = painted.hasPendingAsync;
-    return painted.hasPendingAsync || now < m.settleUntil;
-  }
-
-  const o = m.optics;
-  const optKey = `${o.radius.toFixed(1)}|${o.bezel.toFixed(1)}|${o.thickness.toFixed(1)}|${o.ior.toFixed(3)}|${o.profile}|${o.strength.toFixed(3)}|${o.dispersion.toFixed(3)}|${o.blur.toFixed(2)}|${o.saturate.toFixed(2)}|${o.brightness.toFixed(2)}|${o.contrast.toFixed(2)}`;
-  const fullKey = `${painted.sourceKey}|${optKey}|${rectSig}|e:${sceneMutationEpoch}`;
-
-  if (!m.isLive && fullKey === m.lastKey && m.active) {
-    m.dirty = painted.hasPendingAsync;
-    return painted.hasPendingAsync || now < m.settleUntil;
-  }
-
-  let usedSvgFallback = false;
-  if (renderer) {
-    const params: LensRenderParams = {
-      widthCss: w,
-      heightCss: h,
-      radiusCss: o.radius,
-      bezelCss: o.bezel,
-      thickness: o.thickness,
-      ior: o.ior,
-      profile: o.profile,
-      minJacobian: o.minJacobian,
-      strength: o.strength,
-      dispersion: o.dispersion,
-      blurCss: o.blur,
-      saturate: o.saturate,
-      brightness: o.brightness,
-      contrast: o.contrast,
-      dpr,
-      padCss: crop.pad,
-      cropWidthCss: crop.width,
-      cropHeightCss: crop.height,
-    };
-    const outcome = renderer.renderSingle(m.backingCanvas, m.canvas, ctx, params);
-    if (outcome !== "ok") {
-      usedSvgFallback = true;
-    }
-  } else {
-    usedSvgFallback = true;
-  }
-
-  if (usedSvgFallback) {
-    // Graceful 2D fallback (handles CORS-tainted <img> or environments without WebGL2)
-    const cw = Math.max(2, Math.round(w * dpr));
-    const ch = Math.max(2, Math.round(h * dpr));
-    if (m.canvas.width !== cw) m.canvas.width = cw;
-    if (m.canvas.height !== ch) m.canvas.height = ch;
-    ctx.clearRect(0, 0, cw, ch);
-    const sx = (crop.pad / crop.width) * m.backingCanvas.width;
-    const sy = (crop.pad / crop.height) * m.backingCanvas.height;
-    const sw = (glassBox.width / crop.width) * m.backingCanvas.width;
-    const sh = (glassBox.height / crop.height) * m.backingCanvas.height;
-    ctx.drawImage(m.backingCanvas, sx, sy, sw, sh, 0, 0, cw, ch);
-  }
-
-  m.lastKey = fullKey;
-  m.dirty = painted.hasPendingAsync;
-  updateState(m, true, usedSvgFallback, painted.sourceKind);
-  return m.isLive || painted.hasPendingAsync || now < m.settleUntil;
+interface PendingGpuItem {
+  readonly cand: MeasuredCandidate;
+  readonly job: BatchLensJob;
+  readonly crop: ReturnType<typeof paddedMirrorBox>;
+  readonly fullKey: string;
+  readonly sourceKind: string | null;
+  readonly hasPendingAsync: boolean;
 }
 
 function tick(now: number) {
   raf = 0;
-  if (typeof document !== "undefined" && document.hidden) return;
+  if (typeof document !== "undefined" && document.hidden) {
+    wasDrawingPrevTick = false;
+    return;
+  }
+
+  const telemetry = getGlassTelemetry();
+  const dpr = Math.min(MAX_MIRROR_DPR, window.devicePixelRatio || 1);
+  const renderer = getSharedLensRenderer();
+  const pad = renderer ? CROP_PAD_CSS : 0;
 
   let keepRunning = false;
+
+  // Phase 1: Batched DOM reads for all mirrors before any canvas/DOM mutations.
+  const toDeactivate: MirrorEntry[] = [];
+  const toPaint: MeasuredCandidate[] = [];
+
   for (const m of mirrors) {
     try {
-      if (stepMirror(m, now)) keepRunning = true;
+      const { glass, ctx, backingCtx } = m;
+      if (!glass.isConnected || !ctx || !backingCtx) continue;
+
+      const isLoupe = glass.classList.contains("lgw-loupe");
+      if (!isLoupe) {
+        const fusedContainer = glass.closest('.lgw-container[data-lgw-union="true"]');
+        if (fusedContainer) {
+          if (m.active) toDeactivate.push(m);
+          continue;
+        }
+      } else {
+        const inlineOp = glass.style.opacity;
+        const op =
+          inlineOp !== ""
+            ? Number.parseFloat(inlineOp)
+            : Number.parseFloat(getComputedStyle(glass).opacity);
+        if (!(op > 0.01)) {
+          if (m.active) toDeactivate.push(m);
+          continue;
+        }
+      }
+
+      const w = glass.clientWidth || glass.offsetWidth;
+      const h = glass.clientHeight || glass.offsetHeight;
+      if (!canMirrorBackdrop(w, h)) {
+        if (m.active) toDeactivate.push(m);
+        continue;
+      }
+
+      const rect = glass.getBoundingClientRect();
+      const ow = glass.offsetWidth || rect.width;
+      const oh = glass.offsetHeight || rect.height;
+      const scaleX = ow > 0 ? rect.width / ow : 1;
+      const scaleY = oh > 0 ? rect.height / oh : 1;
+      const bx = glass.clientLeft * scaleX;
+      const by = glass.clientTop * scaleY;
+      const glassBox: Box = {
+        x: rect.left + bx,
+        y: rect.top + by,
+        width: Math.max(0, rect.width - bx * 2),
+        height: Math.max(0, rect.height - by * 2),
+      };
+      if (glassBox.width <= 1 || glassBox.height <= 1) {
+        if (m.active) toDeactivate.push(m);
+        continue;
+      }
+
+      const rectSig = `${glassBox.x.toFixed(1)},${glassBox.y.toFixed(1)},${glassBox.width.toFixed(1)},${glassBox.height.toFixed(1)}|${w}x${h}`;
+      if (rectSig !== m.lastRectSig) {
+        m.lastRectSig = rectSig;
+        m.dirty = true;
+        m.settleUntil = Math.max(m.settleUntil, now + SETTLE_WINDOW_MS);
+      }
+
+      if (!m.dirty && !m.isLive && m.active) {
+        telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2Skipped);
+        if (now < m.settleUntil) keepRunning = true;
+        continue;
+      }
+
+      toPaint.push({ m, w, h, glassBox, rectSig });
     } catch {
-      // Never let one mirror's paint error stall other glass mirrors on the page.
+      // Isolate per-mirror errors so sibling controls never stall.
     }
   }
 
-  // Also check if a low-frequency layout check is still warming up right after mount
+  for (const m of toDeactivate) {
+    updateState(m, false, false, null);
+  }
+
+  // Phase 2: Paint backdrops only for dirty/live mirrors and assemble the packed GPU batch.
+  const pendingGpu: PendingGpuItem[] = [];
+  const pendingSvgFallback: PendingGpuItem[] = [];
+
+  if (toPaint.length > 0) {
+    const paintT0 = telemetry.enabled ? performance.now() : 0;
+    let paintedCount = 0;
+
+    for (const cand of toPaint) {
+      const { m, w, h, glassBox, rectSig } = cand;
+      if (!m.ctx || !m.backingCtx) continue;
+      try {
+        const crop = paddedMirrorBox(glassBox, pad);
+        const painted = paintBackdropForGlass(
+          m.glass,
+          glassBox,
+          crop,
+          dpr,
+          m.backingCanvas,
+          m.backingCtx,
+          () => scheduleTick(true),
+        );
+        m.isLive = painted.isLive;
+        paintedCount += 1;
+
+        if (!painted.painted) {
+          updateState(m, false, false, null);
+          m.dirty = painted.hasPendingAsync;
+          if (painted.hasPendingAsync || now < m.settleUntil) keepRunning = true;
+          continue;
+        }
+
+        const o = m.optics;
+        const optKey = `${o.radius.toFixed(1)}|${o.bezel.toFixed(1)}|${o.thickness.toFixed(1)}|${o.ior.toFixed(3)}|${o.profile}|${o.strength.toFixed(3)}|${o.dispersion.toFixed(3)}|${o.blur.toFixed(2)}|${o.saturate.toFixed(2)}|${o.brightness.toFixed(2)}|${o.contrast.toFixed(2)}`;
+        const sourceSig = m.isLive ? "" : `${painted.sourceKey}|e:${sceneMutationEpoch}`;
+        const fullKey = `${painted.sourceKey}|${optKey}|${rectSig}|e:${sceneMutationEpoch}`;
+
+        if (!m.isLive && fullKey === m.lastKey && m.active) {
+          m.dirty = painted.hasPendingAsync;
+          telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2Skipped);
+          if (painted.hasPendingAsync || now < m.settleUntil) keepRunning = true;
+          continue;
+        }
+
+        const params: LensRenderParams = {
+          widthCss: w,
+          heightCss: h,
+          radiusCss: o.radius,
+          bezelCss: o.bezel,
+          thickness: o.thickness,
+          ior: o.ior,
+          profile: o.profile,
+          minJacobian: o.minJacobian,
+          strength: o.strength,
+          dispersion: o.dispersion,
+          blurCss: o.blur,
+          saturate: o.saturate,
+          brightness: o.brightness,
+          contrast: o.contrast,
+          dpr,
+          padCss: crop.pad,
+          cropWidthCss: crop.width,
+          cropHeightCss: crop.height,
+        };
+        const item: PendingGpuItem = {
+          cand,
+          job: {
+            key: m.id,
+            backdrop: m.backingCanvas,
+            destCanvas: m.canvas,
+            destCtx: m.ctx,
+            params,
+            sourceSignature: sourceSig,
+          },
+          crop,
+          fullKey,
+          sourceKind: painted.sourceKind,
+          hasPendingAsync: painted.hasPendingAsync,
+        };
+        if (renderer) pendingGpu.push(item);
+        else pendingSvgFallback.push(item);
+      } catch {
+        // Isolate per-mirror paint failures.
+      }
+    }
+
+    if (telemetry.enabled && paintedCount > 0) {
+      telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2Paint, performance.now() - paintT0, paintedCount);
+    }
+  }
+
+  // Phase 3: Single packed GPU batch submission for all dirty mirrors, then fallback blits if any.
+  let drewAny = false;
+  if (renderer && pendingGpu.length > 0) {
+    const outcomes = renderer.renderBatch(pendingGpu.map((item) => item.job));
+    for (let i = 0; i < pendingGpu.length; i++) {
+      const item = pendingGpu[i];
+      if (outcomes[i] === "ok") {
+        const { m } = item.cand;
+        m.lastKey = item.fullKey;
+        m.dirty = item.hasPendingAsync;
+        updateState(m, true, false, item.sourceKind);
+        drewAny = true;
+        if (m.isLive || item.hasPendingAsync || now < m.settleUntil) keepRunning = true;
+      } else {
+        pendingSvgFallback.push(item);
+      }
+    }
+  }
+
+  for (const item of pendingSvgFallback) {
+    const { m, w, h, glassBox } = item.cand;
+    const ctx = m.ctx;
+    if (!ctx) continue;
+    try {
+      const cw = Math.max(2, Math.round(w * dpr));
+      const ch = Math.max(2, Math.round(h * dpr));
+      if (m.canvas.width !== cw) m.canvas.width = cw;
+      if (m.canvas.height !== ch) m.canvas.height = ch;
+      ctx.clearRect(0, 0, cw, ch);
+      const sx = (item.crop.pad / item.crop.width) * m.backingCanvas.width;
+      const sy = (item.crop.pad / item.crop.height) * m.backingCanvas.height;
+      const sw = (glassBox.width / item.crop.width) * m.backingCanvas.width;
+      const sh = (glassBox.height / item.crop.height) * m.backingCanvas.height;
+      ctx.drawImage(m.backingCanvas, sx, sy, sw, sh, 0, 0, cw, ch);
+      m.lastKey = item.fullKey;
+      m.dirty = item.hasPendingAsync;
+      updateState(m, true, true, item.sourceKind);
+      drewAny = true;
+      if (m.isLive || item.hasPendingAsync || now < m.settleUntil) keepRunning = true;
+    } catch {
+      // Ignore transient fallback errors.
+    }
+  }
+
+  if (drewAny) {
+    const surfacesCount = pendingGpu.length + pendingSvgFallback.length;
+    if (telemetry.enabled) {
+      telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2Frame);
+      telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2Surfaces, 0, surfacesCount);
+      if (wasDrawingPrevTick && Number.isFinite(lastDrawnFrameAt)) {
+        const gap = now - lastDrawnFrameAt;
+        if (gap >= FRAME_GAP_THRESHOLD_MS) {
+          telemetry.tick(GLASS_TELEMETRY_COUNTER.frameGap, gap);
+        }
+      }
+    }
+    lastDrawnFrameAt = now;
+  }
+  wasDrawingPrevTick = drewAny;
+
+  // Low-frequency warmup right after mount so async fonts/images settle cleanly.
   if (now - lastObservedLayoutTick < 400) keepRunning = true;
 
   if (keepRunning && mirrors.size > 0) {
@@ -338,6 +474,7 @@ function attachMirror(
   initialOptics: BackdropMirrorOptics,
   onState: (next: BackdropMirrorState) => void,
 ): { updateOptics: (next: BackdropMirrorOptics) => void; detach: () => void } {
+  const id = `m-${nextMirrorSeq++}`;
   const wrap = document.createElement("span");
   wrap.className = "lgw-backdrop-mirror";
   wrap.setAttribute("aria-hidden", "true");
@@ -358,6 +495,7 @@ function attachMirror(
   lastObservedLayoutTick = now;
 
   const m: MirrorEntry = {
+    id,
     glass,
     wrap,
     canvas,
@@ -389,6 +527,7 @@ function attachMirror(
     detach() {
       mirrors.delete(m);
       resizeObserver?.unobserve(glass);
+      getSharedLensRenderer()?.releaseKey(m.id);
       glass.removeAttribute(MIRROR_ATTR);
       glass.removeAttribute(MIRROR_MODE_ATTR);
       wrap.remove();
@@ -397,6 +536,7 @@ function attachMirror(
           cancelAnimationFrame(raf);
           raf = 0;
         }
+        wasDrawingPrevTick = false;
         unbindGlobalWatchers();
       }
     },
@@ -442,26 +582,38 @@ export function renderUnionBackdropMirror(
   );
   if (!painted.painted) return false;
 
-  const outcome = renderer.renderUnion(backingCanvas, destCanvas, destCtx, a, b, mergeK, {
-    widthCss: w,
-    heightCss: h,
-    radiusCss: Math.min(a.r, b.r),
-    bezelCss: optics.bezel,
-    thickness: optics.thickness,
-    ior: optics.ior,
-    profile: optics.profile,
-    minJacobian: optics.minJacobian,
-    strength: optics.strength,
-    dispersion: optics.dispersion,
-    blurCss: optics.blur,
-    saturate: optics.saturate,
-    brightness: optics.brightness,
-    contrast: optics.contrast,
-    dpr,
-    padCss: crop.pad,
-    cropWidthCss: crop.width,
-    cropHeightCss: crop.height,
-  });
+  const unionKey = `union-${containerEl.id || "default"}`;
+  const sourceSig = painted.isLive ? "" : `${painted.sourceKey}|e:${sceneMutationEpoch}`;
+  const outcome = renderer.renderUnion(
+    backingCanvas,
+    destCanvas,
+    destCtx,
+    a,
+    b,
+    mergeK,
+    {
+      widthCss: w,
+      heightCss: h,
+      radiusCss: Math.min(a.r, b.r),
+      bezelCss: optics.bezel,
+      thickness: optics.thickness,
+      ior: optics.ior,
+      profile: optics.profile,
+      minJacobian: optics.minJacobian,
+      strength: optics.strength,
+      dispersion: optics.dispersion,
+      blurCss: optics.blur,
+      saturate: optics.saturate,
+      brightness: optics.brightness,
+      contrast: optics.contrast,
+      dpr,
+      padCss: crop.pad,
+      cropWidthCss: crop.width,
+      cropHeightCss: crop.height,
+    },
+    unionKey,
+    sourceSig,
+  );
   return outcome === "ok";
 }
 

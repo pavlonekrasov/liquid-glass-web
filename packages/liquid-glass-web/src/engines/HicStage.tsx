@@ -9,6 +9,7 @@ import {
   VERT_FULL,
 } from "../core/hicShaders.ts";
 import type { ResolvedGlassConfig } from "../core/presets.ts";
+import { getGlassTelemetry, GLASS_TELEMETRY_COUNTER } from "../core/telemetry.ts";
 import type { HicGlassBridge, HicSurfaceKind } from "./hicBridge.ts";
 import { createProgram, createTexture, type WebGLProgramHandle } from "./webgl.ts";
 
@@ -307,6 +308,8 @@ export function HicStage({
 
     const drawWebGL = () => {
       if (!uploadedOnce || gl.isContextLost()) return;
+      const telemetry = getGlassTelemetry();
+      const drawT0 = telemetry.enabled ? performance.now() : 0;
       const c = configRef.current;
       const leg = bridge.legibility;
       const surfaces = bridge.getSurfaces();
@@ -506,6 +509,10 @@ export function HicStage({
       gl.uniform1i(loupeProg.u("uFgDark"), leg.fgDark ? 1 : 0);
 
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (telemetry.enabled) {
+        telemetry.tick(GLASS_TELEMETRY_COUNTER.tier0Frame);
+        telemetry.tick(GLASS_TELEMETRY_COUNTER.tier0Draw, performance.now() - drawT0);
+      }
     };
 
     const scheduleDraw = () => {

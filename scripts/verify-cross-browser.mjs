@@ -563,10 +563,15 @@ async function verifyTier2Engine(engineName, browser) {
     path: path.join(out, `${engineName}-plasma-bent.png`),
   });
 
-  // Measure moving-glass frame times over 60 frames on Plasma
+  // Measure moving-glass frame times + GPU telemetry over 60 frames on Plasma
   const timing = await page.evaluate(
     () =>
       new Promise((resolve) => {
+        const tel = window.__lgwTelemetry;
+        if (tel) {
+          tel.setEnabled(true);
+          tel.reset();
+        }
         const dockEl = document.querySelector(".lab-chrome-dock");
         const times = [];
         let last = performance.now();
@@ -578,10 +583,18 @@ async function verifyTier2Engine(engineName, browser) {
           if (++i < 60) requestAnimationFrame(step);
           else {
             if (dockEl) dockEl.style.transform = "";
+            const snap = tel ? tel.snapshot() : null;
+            if (tel) tel.setEnabled(false);
             times.sort((a, b) => a - b);
             resolve({
               p50: +times[Math.floor(times.length * 0.5)].toFixed(1),
               p95: +times[Math.floor(times.length * 0.95)].toFixed(1),
+              glResizes: snap?.["tier2.glResize"]?.count ?? 0,
+              frames: snap?.["tier2.frame"]?.count ?? 0,
+              paintMs: snap?.["tier2.paint"]?.ms ?? 0,
+              frostMs: snap?.["tier2.frost"]?.ms ?? 0,
+              glassMs: snap?.["tier2.glass"]?.ms ?? 0,
+              copyMs: snap?.["tier2.copy"]?.ms ?? 0,
             });
           }
         };
@@ -590,6 +603,12 @@ async function verifyTier2Engine(engineName, browser) {
   );
   // Previous CPU SVG mirror ran at 105ms p50 / 109ms p95 in WebKit; GPU WebGL2 stays well under 65ms even in headless SW!
   check(engineName, "Moving-glass frame time well below 105ms CPU baseline", timing.p50 < 65, JSON.stringify(timing));
+  check(
+    engineName,
+    "Zero GL backbuffer reallocations during 60 moving frames (packed quantized canvas)",
+    timing.frames > 0 && timing.glResizes === 0,
+    `frames=${timing.frames} glResizes=${timing.glResizes}`,
+  );
 
   check(engineName, "Zero console or page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await browser.close();

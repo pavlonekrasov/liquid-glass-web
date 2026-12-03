@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import { GLASS_PHYSICS } from "../core/motion.ts";
+import { LruCache } from "../core/lruCache.ts";
+import { getGlassTelemetry, GLASS_TELEMETRY_COUNTER } from "../core/telemetry.ts";
 import type { RgbColor } from "../core/color.ts";
 import {
   bakeBodyOverlay,
@@ -90,6 +92,36 @@ const GREY_Y_PARTS: readonly Exclude<LensPart, "neutral" | "left" | "right">[] =
   "bl",
   "br",
 ];
+
+interface CachedGreyTiles {
+  readonly dMax: number;
+  readonly rawMinJacobian: number;
+  readonly clampedMinJacobian: number;
+  readonly folded: boolean;
+  readonly neutralUrl: string | null;
+  readonly xUrls: Record<Exclude<LensPart, "neutral" | "top" | "bottom">, string | null>;
+  readonly yUrls: Record<Exclude<LensPart, "neutral" | "left" | "right">, string | null>;
+}
+
+interface CachedColorTiles {
+  readonly dMax: number;
+  readonly rawMinJacobian: number;
+  readonly clampedMinJacobian: number;
+  readonly folded: boolean;
+  readonly urls: Record<LensPart, string | null>;
+}
+
+// Bounded LRU caches for encoded overlay & displacement PNG data URLs.
+// Identical sibling controls, theme toggles, and remounts reuse byte-identical
+// encoded tiles in O(1) without repeating CPU rasterization or PNG encoding.
+const lightOverlayCache = new LruCache<string, { readonly mask: string; readonly color: string }>(48);
+const bodyOverlayCache = new LruCache<string, string>(48);
+const greyTilesCache = new LruCache<string, CachedGreyTiles>(32);
+const colorTilesCache = new LruCache<string, CachedColorTiles>(32);
+
+function opticsKeyPart(o: GlassOptics): string {
+  return `${o.bezel.toFixed(3)}|${o.thickness.toFixed(3)}|${o.ior.toFixed(4)}|${o.profile}|${o.minJacobian.toFixed(4)}|${(o.maxMultiplier ?? 1).toFixed(4)}`;
+}
 
 let sharedCanvas: HTMLCanvasElement | null = null;
 let sharedCtx: CanvasRenderingContext2D | null = null;
@@ -698,16 +730,34 @@ export function useLiquidGlass(
     const lightRadius = isOpaqueSheet ? innerRadius : outerRadius;
     const lightOverlayInset = isOpaqueSheet ? borderWidth : 0;
 
-    const bakedLight = bakeLightOverlay(
-      lightRadius,
-      lightOverlayInset,
-      optics,
-      lightSpec,
-      sheetScale(dpr),
-      asAlpha,
-      encodeTile,
-      directAlphaBox,
-    );
+    const telemetry = getGlassTelemetry();
+    const sScale = sheetScale(dpr);
+    const directKey = directAlphaBox
+      ? `${Math.round(directAlphaBox.width)}x${Math.round(directAlphaBox.height)}`
+      : "9";
+    const oKey = opticsKeyPart(optics);
+
+    const lightCacheKey = `${lightRadius.toFixed(2)}|${lightOverlayInset}|${oKey}|${lightSpec.angleDeg.toFixed(2)}|${lightSpec.lift.toFixed(3)}|${lightSpec.exponent.toFixed(3)}|${lightSpec.backBounce.toFixed(3)}|${lightSpec.highlight.r},${lightSpec.highlight.g},${lightSpec.highlight.b},${lightSpec.highlight.a.toFixed(4)}|${lightSpec.shade.r},${lightSpec.shade.g},${lightSpec.shade.b},${lightSpec.shade.a.toFixed(4)}|${sScale.toFixed(3)}|${directKey}`;
+    let bakedLight = lightOverlayCache.get(lightCacheKey);
+    if (bakedLight) {
+      telemetry.tick(GLASS_TELEMETRY_COUNTER.tier1CacheHit);
+    } else {
+      telemetry.tick(GLASS_TELEMETRY_COUNTER.tier1CacheMiss);
+      const fresh = bakeLightOverlay(
+        lightRadius,
+        lightOverlayInset,
+        optics,
+        lightSpec,
+        sScale,
+        asAlpha,
+        encodeTile,
+        directAlphaBox,
+      );
+      if (fresh) {
+        bakedLight = fresh;
+        lightOverlayCache.set(lightCacheKey, fresh);
+      }
+    }
     if (bakedLight) {
       el.style.setProperty("--lgw-light-mask", `url("${bakedLight.mask}")`);
       el.style.setProperty("--lgw-light-color", `url("${bakedLight.color}")`);
@@ -715,17 +765,28 @@ export function useLiquidGlass(
       el.setAttribute("data-lgw-lit", "");
     }
 
-    const bakedBody = bakeBodyOverlay(
-      innerRadius,
-      borderWidth,
-      optics,
-      activeTintAlpha,
-      config.rimAlphaMin,
-      sheetScale(dpr),
-      asAlpha,
-      encodeTile,
-      directAlphaBox,
-    );
+    const bodyCacheKey = `${innerRadius.toFixed(2)}|${borderWidth}|${oKey}|${activeTintAlpha.toFixed(4)}|${config.rimAlphaMin.toFixed(4)}|${sScale.toFixed(3)}|${directKey}`;
+    let bakedBody = bodyOverlayCache.get(bodyCacheKey);
+    if (bakedBody !== undefined) {
+      telemetry.tick(GLASS_TELEMETRY_COUNTER.tier1CacheHit);
+    } else {
+      telemetry.tick(GLASS_TELEMETRY_COUNTER.tier1CacheMiss);
+      const fresh = bakeBodyOverlay(
+        innerRadius,
+        borderWidth,
+        optics,
+        activeTintAlpha,
+        config.rimAlphaMin,
+        sScale,
+        asAlpha,
+        encodeTile,
+        directAlphaBox,
+      );
+      if (fresh) {
+        bakedBody = fresh;
+        bodyOverlayCache.set(bodyCacheKey, fresh);
+      }
+    }
     if (bakedBody) {
       el.style.setProperty("--lgw-body-mask", `url("${bakedBody}")`);
       el.style.setProperty(
@@ -795,60 +856,100 @@ export function useLiquidGlass(
       placeRect(f.filter, layout.region, box);
 
       if (f.greySplit && f.greyNeutral && f.greyXParts && f.greyYParts) {
-        const res = buildGreyDisplacementTiles(
-          outerRadius,
-          optics,
-          tileScale(dpr),
-          Math.max(0, activeStrength) * scaleMultiplier,
-        );
-        dMax = res.dMax;
-        rawMinJacobian = res.rawMinJacobian;
-        clampedMinJacobian = res.clampedMinJacobian;
-        folded = res.folded;
+        const effStr = Math.max(0, activeStrength) * scaleMultiplier;
+        const tScale = tileScale(dpr);
+        const gKey = `${outerRadius.toFixed(2)}|${oKey}|${tScale.toFixed(3)}|${effStr.toFixed(4)}`;
+        let cached = greyTilesCache.get(gKey);
+        if (cached) {
+          telemetry.tick(GLASS_TELEMETRY_COUNTER.tier1CacheHit);
+        } else {
+          telemetry.tick(GLASS_TELEMETRY_COUNTER.tier1CacheMiss);
+          const res = buildGreyDisplacementTiles(outerRadius, optics, tScale, effStr);
+          const neutralUrl = encodeTile(res.neutral);
+          const xSources: Record<Exclude<LensPart, "neutral" | "top" | "bottom">, Tile> = {
+            ...res.xEdges,
+            ...res.xCorners,
+          };
+          const xUrls = {} as Record<Exclude<LensPart, "neutral" | "top" | "bottom">, string | null>;
+          for (const part of GREY_X_PARTS) xUrls[part] = encodeTile(xSources[part]);
+          const ySources: Record<Exclude<LensPart, "neutral" | "left" | "right">, Tile> = {
+            ...res.yEdges,
+            ...res.yCorners,
+          };
+          const yUrls = {} as Record<Exclude<LensPart, "neutral" | "left" | "right">, string | null>;
+          for (const part of GREY_Y_PARTS) yUrls[part] = encodeTile(ySources[part]);
+          const built: CachedGreyTiles = {
+            dMax: res.dMax,
+            rawMinJacobian: res.rawMinJacobian,
+            clampedMinJacobian: res.clampedMinJacobian,
+            folded: res.folded,
+            neutralUrl,
+            xUrls,
+            yUrls,
+          };
+          cached = built;
+          if (neutralUrl) greyTilesCache.set(gKey, built);
+        }
 
-        const neutralUrl = encodeTile(res.neutral);
-        if (neutralUrl) f.greyNeutral.setAttribute("href", neutralUrl);
+        dMax = cached.dMax;
+        rawMinJacobian = cached.rawMinJacobian;
+        clampedMinJacobian = cached.clampedMinJacobian;
+        folded = cached.folded;
+
+        if (cached.neutralUrl) f.greyNeutral.setAttribute("href", cached.neutralUrl);
         placeRect(f.greyNeutral, layout.neutral);
 
-        const xSources: Record<Exclude<LensPart, "neutral" | "top" | "bottom">, Tile> = {
-          ...res.xEdges,
-          ...res.xCorners,
-        };
         for (const part of GREY_X_PARTS) {
           const elPart = f.greyXParts[part];
           if (!elPart) continue;
-          const url = encodeTile(xSources[part]);
+          const url = cached.xUrls[part];
           if (url) elPart.setAttribute("href", url);
           placeRect(elPart, lensPartRect(layout, part, false));
         }
 
-        const ySources: Record<Exclude<LensPart, "neutral" | "left" | "right">, Tile> = {
-          ...res.yEdges,
-          ...res.yCorners,
-        };
         for (const part of GREY_Y_PARTS) {
           const elPart = f.greyYParts[part];
           if (!elPart) continue;
-          const url = encodeTile(ySources[part]);
+          const url = cached.yUrls[part];
           if (url) elPart.setAttribute("href", url);
           placeRect(elPart, lensPartRect(layout, part, false));
         }
       } else {
-        const res = buildDisplacementTiles(outerRadius, optics, tileScale(dpr));
-        dMax = res.dMax;
-        rawMinJacobian = res.rawMinJacobian;
-        clampedMinJacobian = res.clampedMinJacobian;
-        folded = res.folded;
+        const tScale = tileScale(dpr);
+        const cKey = `${outerRadius.toFixed(2)}|${oKey}|${tScale.toFixed(3)}`;
+        let cached = colorTilesCache.get(cKey);
+        if (cached) {
+          telemetry.tick(GLASS_TELEMETRY_COUNTER.tier1CacheHit);
+        } else {
+          telemetry.tick(GLASS_TELEMETRY_COUNTER.tier1CacheMiss);
+          const res = buildDisplacementTiles(outerRadius, optics, tScale);
+          const sources: Record<LensPart, Tile> = {
+            neutral: res.neutral,
+            ...res.edges,
+            ...res.corners,
+          };
+          const urls = {} as Record<LensPart, string | null>;
+          for (const part of LENS_ORDER) urls[part] = encodeTile(sources[part]);
+          const built: CachedColorTiles = {
+            dMax: res.dMax,
+            rawMinJacobian: res.rawMinJacobian,
+            clampedMinJacobian: res.clampedMinJacobian,
+            folded: res.folded,
+            urls,
+          };
+          cached = built;
+          if (urls.neutral) colorTilesCache.set(cKey, built);
+        }
 
-        const sources: Record<LensPart, Tile> = {
-          neutral: res.neutral,
-          ...res.edges,
-          ...res.corners,
-        };
+        dMax = cached.dMax;
+        rawMinJacobian = cached.rawMinJacobian;
+        clampedMinJacobian = cached.clampedMinJacobian;
+        folded = cached.folded;
+
         for (const part of LENS_ORDER) {
           const elPart = f.parts[part];
           if (!elPart) continue;
-          const url = encodeTile(sources[part]);
+          const url = cached.urls[part];
           if (url) elPart.setAttribute("href", url);
           placeRect(elPart, lensPartRect(layout, part, f.boxUnits), box);
         }
@@ -894,6 +995,7 @@ export function useLiquidGlass(
     );
 
     const bakeMs = performance.now() - t0;
+    telemetry.tick(GLASS_TELEMETRY_COUNTER.tier1Bake, bakeMs);
     const baseDiagScale = 2 * dMax * Math.max(0, activeStrength) * scaleMultiplier;
     const delta = spectralDelta(activeDispersion);
     const totalBandSpan =

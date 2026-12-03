@@ -388,11 +388,12 @@ try {
       passThreshold: 18,
     };
 
-    // Text inside the flat interior is undistorted
+    // Text inside the flat interior is undistorted (r = 33, bezel = 16 -> inner plateau radius 17;
+    // at dy = 15 from vertical center, flat width runs to dx = sqrt(17^2 - 15^2) = 8 -> inset 25px).
     const centerClip = {
-      x: Math.round(loupeBox.x + 22),
+      x: Math.round(loupeBox.x + 25),
       y: Math.round(loupeBox.y + 18),
-      width: Math.max(10, Math.round(loupeBox.width - 44)),
+      width: Math.max(10, Math.round(loupeBox.width - 50)),
       height: Math.max(10, Math.round(loupeBox.height - 36)),
     };
     const centerFull = await page.screenshot({ clip: centerClip });

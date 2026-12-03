@@ -1,20 +1,32 @@
 /* ===========================================================================
-   Shared Single-Context Hardware WebGL2 Lens Renderer for Tier 2 (Safari,
-   every iOS browser, and Firefox).
+   Shared Zero-Resize Packed-Pass Hardware WebGL2 Lens Renderer for Tier 2
+   (Safari, every iOS browser, and Firefox).
 
-   Why a single shared offscreen WebGL2 context?
-   - iOS Safari caps active WebGL contexts at ~8-16 per page; sharing 1 context
-     and blitting into each glass surface's lightweight 2D canvas supports
-     dozens of glass controls with zero context-loss eviction.
-   - Replaces WebKit's ~105ms/frame CPU SVG `feDisplacementMap` pipeline with
-     a ~0.5ms/frame GPU Float32 Snell + Cauchy + optical-frost shader.
-   - Supports both single rounded-box capsules and `GlassContainer` polySmin
-     fused meniscus shapes on Safari, iOS Chrome, and Firefox.
+   Packing & single-pass batching architecture adapted from Glass-HQ/liquid-glass
+   (MIT) `packages/liquid-glass/src/render/renderer.ts`:
+   - Packs all dirty surfaces in a frame into ONE 128 px-quantized shared WebGL2
+     canvas (with 60-frame shrink hysteresis), eliminating per-surface backbuffer
+     reallocations (`glCanvas.width = pw`) and mid-frame GPU pipeline stalls.
+   - Runs cached separable Gaussian `FrostCache` FBO passes BEFORE binding the
+     default framebuffer, slashing frosted 5-band Cauchy dispersion from 65
+     texture fetches/pixel down to 5 bilinear fetches/pixel (13x reduction).
+   - Pools per-mirror WebGL2 textures (`texSubImage2D` in-place updates) and
+     blits each job's packed sub-rect cleanly after all WebGL draws finish.
+   - Preserves our exact physical optics: `h(0) = 0` Snell's law, 5-band Cauchy
+     spectral integration, `minJacobian` anti-fold clamping, and `polySmin` union.
    =========================================================================== */
 
+import {
+  GPU_CANVAS_STEP,
+  packRects,
+  quantizeCanvasDim,
+  type PackedSlot,
+} from "../core/gpuLayout.ts";
 import { VERT_FULL } from "../core/hicShaders.ts";
 import { SPECTRAL_BANDS, spectralDelta, type GlassShapeProfile } from "../core/optics.ts";
+import { getGlassTelemetry, GLASS_TELEMETRY_COUNTER } from "../core/telemetry.ts";
 import type { UnionCapsule } from "../core/union.ts";
+import { FrostCache } from "./frostCache.ts";
 import { createProgram, type WebGLProgramHandle } from "./webgl.ts";
 
 export interface LensRenderParams {
@@ -39,6 +51,26 @@ export interface LensRenderParams {
 }
 
 export type LensRenderOutcome = "ok" | "tainted" | "unavailable";
+
+export interface BatchLensJob {
+  readonly key: string;
+  readonly backdrop: HTMLCanvasElement;
+  readonly destCanvas: HTMLCanvasElement;
+  readonly destCtx: CanvasRenderingContext2D;
+  readonly params: LensRenderParams;
+  readonly sourceSignature: string;
+}
+
+const SHRINK_HYSTERESIS_FRAMES = 60;
+// Fine monochrome blur (<= 2.2 px, no dispersion) runs as a 9-tap inline 3x3 Gaussian
+// inside the single glass pass (0 FBO switches); heavier frost (> 2.2 px) or dispersed
+// frosted glass uses the cached separable Gaussian FrostCache (5 final-pass taps).
+const INLINE_BLUR_MAX_CSS = 2.2;
+
+function shouldUseFrostCache(blurCss: number, dispersion: number): boolean {
+  if (blurCss <= 0.08) return false;
+  return blurCss > INLINE_BLUR_MAX_CSS || dispersion > 0.01;
+}
 
 const BAND_OFFSETS = SPECTRAL_BANDS.map((b) => b.offset.toFixed(4)).join(", ");
 const BAND_RGB = SPECTRAL_BANDS.map(
@@ -93,25 +125,32 @@ float snellDisp(int mode, float s, float bezel, float thickness, float ior, floa
   return min(d, maxSafe);
 }
 
-vec3 sampleFrost(sampler2D tex, vec2 posCss, vec2 cropSizeCss, float padCss, float blurCss) {
+vec3 sampleBackdropFast(
+  sampler2D sharpTex,
+  sampler2D frostTex,
+  int hasFrost,
+  vec2 posCss,
+  vec2 cropSizeCss,
+  float padCss,
+  float inlineBlurCss
+) {
   vec2 invCrop = 1.0 / max(cropSizeCss, vec2(1.0));
-  vec2 baseUv = clamp((posCss + vec2(padCss)) * invCrop, vec2(0.001), vec2(0.999));
-  if (blurCss <= 0.08) return texture(tex, baseUv).rgb;
+  vec2 uv = clamp((posCss + vec2(padCss)) * invCrop, vec2(0.001), vec2(0.999));
+  if (hasFrost == 1) return texture(frostTex, uv).rgb;
+  if (inlineBlurCss <= 0.08) return texture(sharpTex, uv).rgb;
 
-  vec3 acc = texture(tex, baseUv).rgb * 0.22;
-  float wSum = 0.22;
-  const float GOLDEN = 2.39996323;
-  for (int i = 1; i <= 12; i++) {
-    float fi = float(i);
-    float frac = sqrt(fi / 12.0);
-    float ang = fi * GOLDEN;
-    vec2 offs = vec2(cos(ang), sin(ang)) * (blurCss * frac * 1.45);
-    vec2 suv = clamp((posCss + offs + vec2(padCss)) * invCrop, vec2(0.001), vec2(0.999));
-    float w = exp(-2.2 * frac * frac);
-    acc += texture(tex, suv).rgb * w;
-    wSum += w;
-  }
-  return acc / wSum;
+  // Compact 9-tap 3x3 Gaussian for fine monochrome frost (0 FBO switches).
+  vec2 stepUv = vec2(inlineBlurCss * 1.15) * invCrop;
+  vec3 sum = texture(sharpTex, uv).rgb * 0.25;
+  sum += texture(sharpTex, clamp(uv + vec2(stepUv.x, 0.0), vec2(0.001), vec2(0.999))).rgb * 0.125;
+  sum += texture(sharpTex, clamp(uv - vec2(stepUv.x, 0.0), vec2(0.001), vec2(0.999))).rgb * 0.125;
+  sum += texture(sharpTex, clamp(uv + vec2(0.0, stepUv.y), vec2(0.001), vec2(0.999))).rgb * 0.125;
+  sum += texture(sharpTex, clamp(uv - vec2(0.0, stepUv.y), vec2(0.001), vec2(0.999))).rgb * 0.125;
+  sum += texture(sharpTex, clamp(uv + stepUv, vec2(0.001), vec2(0.999))).rgb * 0.0625;
+  sum += texture(sharpTex, clamp(uv - stepUv, vec2(0.001), vec2(0.999))).rgb * 0.0625;
+  sum += texture(sharpTex, clamp(uv + vec2(stepUv.x, -stepUv.y), vec2(0.001), vec2(0.999))).rgb * 0.0625;
+  sum += texture(sharpTex, clamp(uv + vec2(-stepUv.x, stepUv.y), vec2(0.001), vec2(0.999))).rgb * 0.0625;
+  return sum;
 }
 
 vec3 applyTone(vec3 col, float sat, float bright, float cont) {
@@ -129,20 +168,24 @@ precision highp float;
 out vec4 fragColor;
 
 uniform sampler2D uBackdrop;
-uniform vec2 uCanvasPx;
+uniform sampler2D uFrost;
+uniform int uHasFrost;
+uniform vec2 uOriginPx;
+uniform vec2 uSizePx;
 uniform float uScale;
 uniform vec2 uSizeCss;
 uniform vec4 uCropMeta; // padCss, cropW, cropH, radiusCss
 uniform vec4 uOptics;   // bezelCss, thickness, ior, minJacobian
-uniform vec4 uDisp;     // profileId, strength, spectralDelta, blurCss
+uniform vec4 uDisp;     // profileId, strength, spectralDelta, 0
 uniform vec4 uTone;     // saturate, brightness, contrast, 0
 
 ${GLSL_LENS_COMMON}
 
 void main() {
+  vec2 localPx = gl_FragCoord.xy - uOriginPx;
   vec2 glassPos = vec2(
-    gl_FragCoord.x / uScale,
-    (uCanvasPx.y - gl_FragCoord.y) / uScale
+    localPx.x / uScale,
+    (uSizePx.y - localPx.y) / uScale
   );
   vec2 halfSize = uSizeCss * 0.5;
   vec3 sg = sdRoundedBoxGrad(glassPos - halfSize, halfSize, uCropMeta.w);
@@ -161,12 +204,12 @@ void main() {
 
   vec3 rgb;
   if (delta <= 0.002 || baseD <= 0.01) {
-    rgb = sampleFrost(uBackdrop, glassPos - grad * baseD, uCropMeta.yz, uCropMeta.x, uDisp.w);
+    rgb = sampleBackdropFast(uBackdrop, uFrost, uHasFrost, glassPos - grad * baseD, uCropMeta.yz, uCropMeta.x, uDisp.w);
   } else {
     rgb = vec3(0.0);
     for (int k = 0; k < 5; k++) {
       float dBand = baseD * (1.0 + BAND_OFF[k] * delta);
-      vec3 tap = sampleFrost(uBackdrop, glassPos - grad * dBand, uCropMeta.yz, uCropMeta.x, uDisp.w);
+      vec3 tap = sampleBackdropFast(uBackdrop, uFrost, uHasFrost, glassPos - grad * dBand, uCropMeta.yz, uCropMeta.x, 0.0);
       rgb += tap * BAND_COL[k];
     }
   }
@@ -182,14 +225,17 @@ precision highp float;
 out vec4 fragColor;
 
 uniform sampler2D uBackdrop;
-uniform vec2 uCanvasPx;
+uniform sampler2D uFrost;
+uniform int uHasFrost;
+uniform vec2 uOriginPx;
+uniform vec2 uSizePx;
 uniform float uScale;
 uniform vec4 uCapA;     // cx, cy, hw, hh
 uniform vec4 uCapB;     // cx, cy, hw, hh
 uniform vec4 uUnion;    // rA, rB, mergeK, 0
 uniform vec4 uCropMeta; // padCss, cropW, cropH, 0
 uniform vec4 uOptics;   // bezelCss, thickness, ior, minJacobian
-uniform vec4 uDisp;     // profileId, strength, spectralDelta, blurCss
+uniform vec4 uDisp;     // profileId, strength, spectralDelta, 0
 uniform vec4 uTone;     // saturate, brightness, contrast, 0
 
 ${GLSL_LENS_COMMON}
@@ -207,9 +253,10 @@ vec3 sminPolyGrad(vec2 pos) {
 }
 
 void main() {
+  vec2 localPx = gl_FragCoord.xy - uOriginPx;
   vec2 glassPos = vec2(
-    gl_FragCoord.x / uScale,
-    (uCanvasPx.y - gl_FragCoord.y) / uScale
+    localPx.x / uScale,
+    (uSizePx.y - localPx.y) / uScale
   );
   vec3 sg = sminPolyGrad(glassPos);
   float pixel = 1.0 / uScale;
@@ -230,12 +277,12 @@ void main() {
 
   vec3 rgb;
   if (delta <= 0.002 || baseD <= 0.01) {
-    rgb = sampleFrost(uBackdrop, glassPos - grad * baseD, uCropMeta.yz, uCropMeta.x, uDisp.w);
+    rgb = sampleBackdropFast(uBackdrop, uFrost, uHasFrost, glassPos - grad * baseD, uCropMeta.yz, uCropMeta.x, uDisp.w);
   } else {
     rgb = vec3(0.0);
     for (int k = 0; k < 5; k++) {
       float dBand = baseD * (1.0 + BAND_OFF[k] * delta);
-      vec3 tap = sampleFrost(uBackdrop, glassPos - grad * dBand, uCropMeta.yz, uCropMeta.x, uDisp.w);
+      vec3 tap = sampleBackdropFast(uBackdrop, uFrost, uHasFrost, glassPos - grad * dBand, uCropMeta.yz, uCropMeta.x, 0.0);
       rgb += tap * BAND_COL[k];
     }
   }
@@ -245,12 +292,15 @@ void main() {
 }
 `;
 
-interface SharedLensRenderer {
+export interface SharedLensRenderer {
+  renderBatch: (jobs: readonly BatchLensJob[]) => LensRenderOutcome[];
   renderSingle: (
     backdrop: HTMLCanvasElement,
     destCanvas: HTMLCanvasElement,
     destCtx: CanvasRenderingContext2D,
     params: LensRenderParams,
+    cacheKey?: string,
+    sourceSignature?: string,
   ) => LensRenderOutcome;
   renderUnion: (
     backdrop: HTMLCanvasElement,
@@ -260,10 +310,26 @@ interface SharedLensRenderer {
     b: UnionCapsule,
     mergeK: number,
     params: LensRenderParams,
+    cacheKey?: string,
+    sourceSignature?: string,
   ) => LensRenderOutcome;
+  releaseKey: (key: string) => void;
+}
+
+interface PooledTex {
+  readonly tex: WebGLTexture;
+  w: number;
+  h: number;
 }
 
 let shared: SharedLensRenderer | null | undefined;
+const contextRestoreListeners = new Set<() => void>();
+
+/** Registers a listener invoked if the shared WebGL2 lens context is restored after context loss. */
+export function onSharedLensContextRestored(listener: () => void): () => void {
+  contextRestoreListeners.add(listener);
+  return () => contextRestoreListeners.delete(listener);
+}
 
 function profileToId(profile: GlassShapeProfile): number {
   return profile === "circle" ? 0 : profile === "c2squircle" ? 1 : 2;
@@ -272,8 +338,8 @@ function profileToId(profile: GlassShapeProfile): number {
 function createSharedLensRenderer(): SharedLensRenderer | null {
   if (typeof document === "undefined") return null;
   const glCanvas = document.createElement("canvas");
-  glCanvas.width = 2;
-  glCanvas.height = 2;
+  glCanvas.width = GPU_CANVAS_STEP;
+  glCanvas.height = GPU_CANVAS_STEP;
   const gl = glCanvas.getContext("webgl2", {
     alpha: true,
     antialias: false,
@@ -286,19 +352,28 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
   if (!gl) return null;
   gl.disable(gl.DITHER);
 
+  const maxTex = (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) || 4096;
+  const maxVp = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array | null;
+  const maxCanvasDim = Math.min(maxTex, maxVp?.[0] ?? 4096, maxVp?.[1] ?? 4096, 4096);
+
   let singleProg: WebGLProgramHandle | null = null;
   let unionProg: WebGLProgramHandle | null = null;
   let vao: WebGLVertexArrayObject | null = null;
-  let tex: WebGLTexture | null = null;
+  let fallbackTex: WebGLTexture | null = null;
+  let frostCache: FrostCache | null = null;
+  const texPool = new Map<string, PooledTex>();
+
+  // 60-frame shrink hysteresis history so the GL canvas never reallocates during motion.
+  const recentW: number[] = [];
+  const recentH: number[] = [];
 
   try {
     singleProg = createProgram(gl, VERT_FULL, FRAG_SINGLE_LENS);
-    unionProg = createProgram(gl, VERT_FULL, FRAG_UNION_LENS);
     vao = gl.createVertexArray();
-    tex = gl.createTexture();
-    if (!vao || !tex) throw new Error("Failed to allocate WebGL2 lens resources");
+    fallbackTex = gl.createTexture();
+    if (!vao || !fallbackTex) throw new Error("Failed to allocate WebGL2 lens resources");
 
-    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.bindTexture(gl.TEXTURE_2D, fallbackTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -315,183 +390,464 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
       new Uint8Array([128, 128, 128, 255]),
     );
 
-    // Warm both shaders once at init (AGENTS.md Rule W8: avoids first-draw WebKit stall).
+    // Warm the primary lens shader once at init (AGENTS.md Rule W8: avoids ~50 ms first-draw WebKit stall).
+    // `unionProg` and `FrostCache` are compiled and warmed lazily on first use so standard non-fused
+    // Regular/Clear pages skip ~200 ms+ of unused startup shader compilation on Firefox SWGL / mobile GPUs.
     gl.viewport(0, 0, 2, 2);
+    gl.disable(gl.SCISSOR_TEST);
     gl.bindVertexArray(vao);
-    for (const p of [singleProg, unionProg]) {
-      gl.useProgram(p.p);
-      gl.uniform1i(p.u("uBackdrop"), 0);
-      gl.uniform2f(p.u("uCanvasPx"), 2, 2);
-      gl.uniform1f(p.u("uScale"), 1);
-      gl.uniform4f(p.u("uCropMeta"), 0, 2, 2, 1);
-      gl.uniform4f(p.u("uOptics"), 1, 1, 1.5, 0.25);
-      gl.uniform4f(p.u("uDisp"), 0, 0, 0, 0);
-      gl.uniform4f(p.u("uTone"), 1, 1, 1, 0);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, fallbackTex);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, fallbackTex);
+    gl.useProgram(singleProg.p);
+    gl.uniform1i(singleProg.u("uBackdrop"), 0);
+    gl.uniform1i(singleProg.u("uFrost"), 1);
+    gl.uniform1i(singleProg.u("uHasFrost"), 0);
+    gl.uniform2f(singleProg.u("uOriginPx"), 0, 0);
+    gl.uniform2f(singleProg.u("uSizePx"), 2, 2);
+    gl.uniform1f(singleProg.u("uScale"), 1);
+    gl.uniform4f(singleProg.u("uCropMeta"), 0, 2, 2, 1);
+    gl.uniform4f(singleProg.u("uOptics"), 1, 1, 1.5, 0.25);
+    gl.uniform4f(singleProg.u("uDisp"), 0, 0, 0, 0);
+    gl.uniform4f(singleProg.u("uTone"), 1, 1, 1, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
   } catch {
-    if (tex) gl.deleteTexture(tex);
+    if (fallbackTex) gl.deleteTexture(fallbackTex);
     if (vao) gl.deleteVertexArray(vao);
     if (singleProg) gl.deleteProgram(singleProg.p);
-    if (unionProg) gl.deleteProgram(unionProg.p);
     return null;
   }
 
-  glCanvas.addEventListener("webglcontextlost", () => {
+  const getUnionProg = (): WebGLProgramHandle | null => {
+    if (!unionProg && vao && fallbackTex && !gl.isContextLost()) {
+      try {
+        unionProg = createProgram(gl, VERT_FULL, FRAG_UNION_LENS);
+        gl.viewport(0, 0, 2, 2);
+        gl.disable(gl.SCISSOR_TEST);
+        gl.bindVertexArray(vao);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, fallbackTex);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, fallbackTex);
+        gl.useProgram(unionProg.p);
+        gl.uniform1i(unionProg.u("uBackdrop"), 0);
+        gl.uniform1i(unionProg.u("uFrost"), 1);
+        gl.uniform1i(unionProg.u("uHasFrost"), 0);
+        gl.uniform2f(unionProg.u("uOriginPx"), 0, 0);
+        gl.uniform2f(unionProg.u("uSizePx"), 2, 2);
+        gl.uniform1f(unionProg.u("uScale"), 1);
+        gl.uniform4f(unionProg.u("uCropMeta"), 0, 2, 2, 1);
+        gl.uniform4f(unionProg.u("uOptics"), 1, 1, 1.5, 0.25);
+        gl.uniform4f(unionProg.u("uDisp"), 0, 0, 0, 0);
+        gl.uniform4f(unionProg.u("uTone"), 1, 1, 1, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      } catch {
+        unionProg = null;
+      }
+    }
+    return unionProg;
+  };
+
+  const getFrostCache = (): FrostCache | null => {
+    if (!frostCache && vao && fallbackTex && !gl.isContextLost()) {
+      try {
+        frostCache = new FrostCache(gl, vao, fallbackTex);
+      } catch {
+        frostCache = null;
+      }
+    }
+    return frostCache;
+  };
+
+  glCanvas.addEventListener("webglcontextlost", (ev) => {
+    ev.preventDefault();
     shared = undefined;
   });
+  glCanvas.addEventListener("webglcontextrestored", () => {
+    shared = undefined;
+    for (const listener of contextRestoreListeners) listener();
+  });
 
-  const uploadBackdrop = (backdrop: HTMLCanvasElement): LensRenderOutcome => {
-    if (gl.isContextLost() || !tex) return "unavailable";
+  const ensureCanvasSize = (needW: number, needH: number) => {
+    const qW = quantizeCanvasDim(needW, maxCanvasDim);
+    const qH = quantizeCanvasDim(needH, maxCanvasDim);
+    recentW.push(qW);
+    recentH.push(qH);
+    if (recentW.length > SHRINK_HYSTERESIS_FRAMES) recentW.shift();
+    if (recentH.length > SHRINK_HYSTERESIS_FRAMES) recentH.shift();
+
+    let nextW = glCanvas.width;
+    let nextH = glCanvas.height;
+    if (qW > nextW) {
+      nextW = qW;
+    } else if (recentW.length >= SHRINK_HYSTERESIS_FRAMES) {
+      const peakW = Math.max(...recentW);
+      if (peakW < nextW) nextW = peakW;
+    }
+    if (qH > nextH) {
+      nextH = qH;
+    } else if (recentH.length >= SHRINK_HYSTERESIS_FRAMES) {
+      const peakH = Math.max(...recentH);
+      if (peakH < nextH) nextH = peakH;
+    }
+    if (glCanvas.width !== nextW || glCanvas.height !== nextH) {
+      glCanvas.width = nextW;
+      glCanvas.height = nextH;
+      getGlassTelemetry().tick(GLASS_TELEMETRY_COUNTER.tier2GlResize);
+    }
+  };
+
+  const uploadBackdrop = (
+    key: string,
+    backdrop: HTMLCanvasElement,
+  ): { readonly outcome: LensRenderOutcome; readonly tex: WebGLTexture | null } => {
+    if (gl.isContextLost()) return { outcome: "unavailable", tex: null };
+    let entry = texPool.get(key);
+    if (!entry) {
+      const tex = gl.createTexture();
+      if (!tex) return { outcome: "unavailable", tex: null };
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      entry = { tex, w: 0, h: 0 };
+      texPool.set(key, entry);
+    }
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.bindTexture(gl.TEXTURE_2D, entry.tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
     try {
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, backdrop);
+      if (entry.w === backdrop.width && entry.h === backdrop.height && entry.w > 0) {
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, backdrop);
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, backdrop);
+        entry.w = backdrop.width;
+        entry.h = backdrop.height;
+      }
     } catch {
-      return "tainted";
+      return { outcome: "tainted", tex: null };
     }
-    return "ok";
+    return { outcome: "ok", tex: entry.tex };
   };
 
-  const prepareTarget = (
-    destCanvas: HTMLCanvasElement,
-    widthCss: number,
-    heightCss: number,
-    dpr: number,
-  ): { pw: number; ph: number; effScale: number } => {
-    const pw = Math.max(2, Math.round(widthCss * dpr));
-    const ph = Math.max(2, Math.round(heightCss * dpr));
-    if (glCanvas.width !== pw || glCanvas.height !== ph) {
-      glCanvas.width = pw;
-      glCanvas.height = ph;
-    }
-    if (destCanvas.width !== pw || destCanvas.height !== ph) {
-      destCanvas.width = pw;
-      destCanvas.height = ph;
-    }
-    return { pw, ph, effScale: pw / Math.max(1, widthCss) };
+  const drawSingleIntoSlot = (
+    slot: PackedSlot,
+    glH: number,
+    sharpTex: WebGLTexture,
+    frostTex: WebGLTexture | null,
+    params: LensRenderParams,
+  ) => {
+    if (!singleProg || !vao || !fallbackTex) return;
+    const glX = slot.x;
+    const glY = glH - slot.y - slot.h;
+    const effScale = slot.w / Math.max(1, params.widthCss);
+    const radius = Math.min(params.radiusCss, params.widthCss / 2, params.heightCss / 2);
+    const bezel = Math.max(1, Math.min(params.bezelCss, radius));
+
+    gl.viewport(glX, glY, slot.w, slot.h);
+    gl.scissor(glX, glY, slot.w, slot.h);
+    gl.useProgram(singleProg.p);
+    gl.bindVertexArray(vao);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, sharpTex);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, frostTex ?? fallbackTex);
+
+    gl.uniform1i(singleProg.u("uBackdrop"), 0);
+    gl.uniform1i(singleProg.u("uFrost"), 1);
+    gl.uniform1i(singleProg.u("uHasFrost"), frostTex ? 1 : 0);
+    gl.uniform2f(singleProg.u("uOriginPx"), glX, glY);
+    gl.uniform2f(singleProg.u("uSizePx"), slot.w, slot.h);
+    gl.uniform1f(singleProg.u("uScale"), effScale);
+    gl.uniform2f(singleProg.u("uSizeCss"), params.widthCss, params.heightCss);
+    gl.uniform4f(
+      singleProg.u("uCropMeta"),
+      params.padCss,
+      params.cropWidthCss,
+      params.cropHeightCss,
+      radius,
+    );
+    gl.uniform4f(
+      singleProg.u("uOptics"),
+      bezel,
+      params.thickness,
+      params.ior,
+      params.minJacobian,
+    );
+    gl.uniform4f(
+      singleProg.u("uDisp"),
+      profileToId(params.profile),
+      Math.max(0, params.strength),
+      params.dispersion > 0.01 ? spectralDelta(params.dispersion) : 0,
+      frostTex ? 0 : Math.max(0, params.blurCss),
+    );
+    gl.uniform4f(
+      singleProg.u("uTone"),
+      params.saturate,
+      params.brightness,
+      params.contrast,
+      0,
+    );
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
   };
 
   return {
-    renderSingle(backdrop, destCanvas, destCtx, params) {
-      if (!singleProg || !vao || gl.isContextLost()) return "unavailable";
-      const up = uploadBackdrop(backdrop);
-      if (up !== "ok") return up;
+    renderBatch(jobs) {
+      const outcomes: LensRenderOutcome[] = jobs.map(() => "unavailable");
+      if (!singleProg || !vao || gl.isContextLost() || jobs.length === 0) {
+        return outcomes;
+      }
 
-      const { pw, ph, effScale } = prepareTarget(
-        destCanvas,
-        params.widthCss,
-        params.heightCss,
-        params.dpr,
+      const telemetry = getGlassTelemetry();
+      frostCache?.beginFrame();
+
+      interface PreparedJob {
+        readonly jobIndex: number;
+        readonly job: BatchLensJob;
+        readonly pw: number;
+        readonly ph: number;
+        readonly sharpTex: WebGLTexture;
+        readonly frostTex: WebGLTexture | null;
+      }
+
+      // Stage 1: Upload backdrops & compute all separable frost FBOs BEFORE touching the default FB.
+      const prepared: PreparedJob[] = [];
+      const frostT0 = telemetry.enabled ? performance.now() : 0;
+      let frostRuns = 0;
+
+      for (let i = 0; i < jobs.length; i++) {
+        const job = jobs[i];
+        const up = uploadBackdrop(job.key, job.backdrop);
+        if (up.outcome !== "ok" || !up.tex) {
+          outcomes[i] = up.outcome;
+          continue;
+        }
+        const pw = Math.max(2, Math.round(job.params.widthCss * job.params.dpr));
+        const ph = Math.max(2, Math.round(job.params.heightCss * job.params.dpr));
+        let frostTex: WebGLTexture | null = null;
+        if (shouldUseFrostCache(job.params.blurCss, job.params.dispersion)) {
+          const fr = getFrostCache()?.ensure(
+            job.key,
+            up.tex,
+            job.backdrop.width,
+            job.backdrop.height,
+            job.params.cropWidthCss,
+            job.params.cropHeightCss,
+            job.params.blurCss,
+            job.sourceSignature,
+          );
+          if (fr) {
+            frostTex = fr.texture;
+            if (fr.cacheHit) telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2FrostHit);
+            else frostRuns += 1;
+          }
+        }
+        prepared.push({ jobIndex: i, job, pw, ph, sharpTex: up.tex, frostTex });
+      }
+      if (telemetry.enabled && frostRuns > 0) {
+        telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2Frost, performance.now() - frostT0, frostRuns);
+      }
+      if (prepared.length === 0) {
+        frostCache?.sweep();
+        return outcomes;
+      }
+
+      // Stage 2: Shelf-pack all dirty surfaces into ONE quantized GL canvas & draw in one pass.
+      const packed = packRects(
+        prepared.map((p) => ({ w: p.pw, h: p.ph })),
+        maxCanvasDim,
       );
-      const radius = Math.min(params.radiusCss, params.widthCss / 2, params.heightCss / 2);
-      const bezel = Math.max(1, Math.min(params.bezelCss, radius));
+      ensureCanvasSize(packed.width, packed.height);
+      const glH = glCanvas.height;
 
-      gl.viewport(0, 0, pw, ph);
+      const glassT0 = telemetry.enabled ? performance.now() : 0;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.disable(gl.BLEND);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.useProgram(singleProg.p);
-      gl.bindVertexArray(vao);
-      gl.uniform1i(singleProg.u("uBackdrop"), 0);
-      gl.uniform2f(singleProg.u("uCanvasPx"), pw, ph);
-      gl.uniform1f(singleProg.u("uScale"), effScale);
-      gl.uniform2f(singleProg.u("uSizeCss"), params.widthCss, params.heightCss);
-      gl.uniform4f(
-        singleProg.u("uCropMeta"),
-        params.padCss,
-        params.cropWidthCss,
-        params.cropHeightCss,
-        radius,
-      );
-      gl.uniform4f(
-        singleProg.u("uOptics"),
-        bezel,
-        params.thickness,
-        params.ior,
-        params.minJacobian,
-      );
-      gl.uniform4f(
-        singleProg.u("uDisp"),
-        profileToId(params.profile),
-        Math.max(0, params.strength),
-        params.dispersion > 0.01 ? spectralDelta(params.dispersion) : 0,
-        Math.max(0, params.blurCss),
-      );
-      gl.uniform4f(
-        singleProg.u("uTone"),
-        params.saturate,
-        params.brightness,
-        params.contrast,
-        0,
-      );
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.enable(gl.SCISSOR_TEST);
 
-      destCtx.clearRect(0, 0, pw, ph);
-      destCtx.drawImage(glCanvas, 0, 0);
-      return "ok";
+      let totalPixels = 0;
+      for (let i = 0; i < prepared.length; i++) {
+        const p = prepared[i];
+        const slot = packed.slots[i];
+        if (!slot) continue;
+        drawSingleIntoSlot(slot, glH, p.sharpTex, p.frostTex, p.job.params);
+        totalPixels += slot.w * slot.h;
+      }
+      gl.disable(gl.SCISSOR_TEST);
+      if (telemetry.enabled) {
+        telemetry.tick(
+          GLASS_TELEMETRY_COUNTER.tier2Glass,
+          performance.now() - glassT0,
+          prepared.length,
+        );
+        telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2Kpx, 0, Math.round(totalPixels / 1000));
+      }
+
+      // Stage 3: Copy each packed surface out to its destination canvas in one batched loop.
+      const copyT0 = telemetry.enabled ? performance.now() : 0;
+      for (let i = 0; i < prepared.length; i++) {
+        const p = prepared[i];
+        const slot = packed.slots[i];
+        if (!slot) continue;
+        const { destCanvas, destCtx } = p.job;
+        if (destCanvas.width !== slot.w || destCanvas.height !== slot.h) {
+          destCanvas.width = slot.w;
+          destCanvas.height = slot.h;
+        }
+        destCtx.clearRect(0, 0, slot.w, slot.h);
+        destCtx.drawImage(glCanvas, slot.x, slot.y, slot.w, slot.h, 0, 0, slot.w, slot.h);
+        outcomes[p.jobIndex] = "ok";
+      }
+      if (telemetry.enabled) {
+        telemetry.tick(
+          GLASS_TELEMETRY_COUNTER.tier2Copy,
+          performance.now() - copyT0,
+          prepared.length,
+        );
+      }
+
+      frostCache?.sweep();
+      return outcomes;
     },
 
-    renderUnion(backdrop, destCanvas, destCtx, a, b, mergeK, params) {
-      if (!unionProg || !vao || gl.isContextLost()) return "unavailable";
-      const up = uploadBackdrop(backdrop);
-      if (up !== "ok") return up;
+    renderSingle(
+      backdrop,
+      destCanvas,
+      destCtx,
+      params,
+      cacheKey = "__single__",
+      sourceSignature = "",
+    ) {
+      const [outcome] = this.renderBatch([
+        { key: cacheKey, backdrop, destCanvas, destCtx, params, sourceSignature },
+      ]);
+      return outcome ?? "unavailable";
+    },
 
-      const { pw, ph, effScale } = prepareTarget(
-        destCanvas,
-        params.widthCss,
-        params.heightCss,
-        params.dpr,
-      );
+    renderUnion(
+      backdrop,
+      destCanvas,
+      destCtx,
+      a,
+      b,
+      mergeK,
+      params,
+      cacheKey = "__union__",
+      sourceSignature = "",
+    ) {
+      const activeUnionProg = getUnionProg();
+      if (!activeUnionProg || !vao || !fallbackTex || gl.isContextLost()) {
+        return "unavailable";
+      }
+      frostCache?.beginFrame();
+      const up = uploadBackdrop(cacheKey, backdrop);
+      if (up.outcome !== "ok" || !up.tex) return up.outcome;
+
+      const pw = Math.max(2, Math.round(params.widthCss * params.dpr));
+      const ph = Math.max(2, Math.round(params.heightCss * params.dpr));
+
+      let frostTex: WebGLTexture | null = null;
+      if (shouldUseFrostCache(params.blurCss, params.dispersion)) {
+        const fr = getFrostCache()?.ensure(
+          cacheKey,
+          up.tex,
+          backdrop.width,
+          backdrop.height,
+          params.cropWidthCss,
+          params.cropHeightCss,
+          params.blurCss,
+          sourceSignature,
+        );
+        if (fr) frostTex = fr.texture;
+      }
+
+      ensureCanvasSize(pw, ph);
+      const glH = glCanvas.height;
+      const glY = glH - ph;
+      const effScale = pw / Math.max(1, params.widthCss);
       const rA = Math.min(a.r, a.hw, a.hh);
       const rB = Math.min(b.r, b.hw, b.hh);
       const bezel = Math.max(1, Math.min(params.bezelCss, Math.min(rA, rB)));
 
-      gl.viewport(0, 0, pw, ph);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.disable(gl.BLEND);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.viewport(0, glY, pw, ph);
+      gl.scissor(0, glY, pw, ph);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.useProgram(unionProg.p);
+
+      gl.useProgram(activeUnionProg.p);
       gl.bindVertexArray(vao);
-      gl.uniform1i(unionProg.u("uBackdrop"), 0);
-      gl.uniform2f(unionProg.u("uCanvasPx"), pw, ph);
-      gl.uniform1f(unionProg.u("uScale"), effScale);
-      gl.uniform4f(unionProg.u("uCapA"), a.cx, a.cy, a.hw, a.hh);
-      gl.uniform4f(unionProg.u("uCapB"), b.cx, b.cy, b.hw, b.hh);
-      gl.uniform4f(unionProg.u("uUnion"), rA, rB, mergeK, 0);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, up.tex);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, frostTex ?? fallbackTex);
+
+      gl.uniform1i(activeUnionProg.u("uBackdrop"), 0);
+      gl.uniform1i(activeUnionProg.u("uFrost"), 1);
+      gl.uniform1i(activeUnionProg.u("uHasFrost"), frostTex ? 1 : 0);
+      gl.uniform2f(activeUnionProg.u("uOriginPx"), 0, glY);
+      gl.uniform2f(activeUnionProg.u("uSizePx"), pw, ph);
+      gl.uniform1f(activeUnionProg.u("uScale"), effScale);
+      gl.uniform4f(activeUnionProg.u("uCapA"), a.cx, a.cy, a.hw, a.hh);
+      gl.uniform4f(activeUnionProg.u("uCapB"), b.cx, b.cy, b.hw, b.hh);
+      gl.uniform4f(activeUnionProg.u("uUnion"), rA, rB, mergeK, 0);
       gl.uniform4f(
-        unionProg.u("uCropMeta"),
+        activeUnionProg.u("uCropMeta"),
         params.padCss,
         params.cropWidthCss,
         params.cropHeightCss,
         0,
       );
       gl.uniform4f(
-        unionProg.u("uOptics"),
+        activeUnionProg.u("uOptics"),
         bezel,
         params.thickness,
         params.ior,
         params.minJacobian,
       );
       gl.uniform4f(
-        unionProg.u("uDisp"),
+        activeUnionProg.u("uDisp"),
         profileToId(params.profile),
         Math.max(0, params.strength),
         params.dispersion > 0.01 ? spectralDelta(params.dispersion) : 0,
-        Math.max(0, params.blurCss),
+        frostTex ? 0 : Math.max(0, params.blurCss),
       );
       gl.uniform4f(
-        unionProg.u("uTone"),
+        activeUnionProg.u("uTone"),
         params.saturate,
         params.brightness,
         params.contrast,
         0,
       );
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.disable(gl.SCISSOR_TEST);
 
+      if (destCanvas.width !== pw || destCanvas.height !== ph) {
+        destCanvas.width = pw;
+        destCanvas.height = ph;
+      }
       destCtx.clearRect(0, 0, pw, ph);
-      destCtx.drawImage(glCanvas, 0, 0);
+      destCtx.drawImage(glCanvas, 0, 0, pw, ph, 0, 0, pw, ph);
+      frostCache?.sweep();
       return "ok";
+    },
+
+    releaseKey(key) {
+      frostCache?.evict(key);
+      const pooled = texPool.get(key);
+      if (pooled) {
+        if (!gl.isContextLost()) gl.deleteTexture(pooled.tex);
+        texPool.delete(key);
+      }
     },
   };
 }
