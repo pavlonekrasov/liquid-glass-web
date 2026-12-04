@@ -70,7 +70,7 @@ function boxesIntersect(a: Box, b: Box): boolean {
   );
 }
 
-function isMirrorSource(el: Element): el is MirrorSource {
+export function isMirrorSource(el: Element): el is MirrorSource {
   return (
     el instanceof HTMLImageElement ||
     el instanceof HTMLVideoElement ||
@@ -78,7 +78,7 @@ function isMirrorSource(el: Element): el is MirrorSource {
   );
 }
 
-function mediaSize(source: MirrorSource): [number, number] {
+export function mediaSize(source: MirrorSource): [number, number] {
   if (source instanceof HTMLImageElement) {
     return source.complete ? [source.naturalWidth, source.naturalHeight] : [0, 0];
   }
@@ -88,7 +88,7 @@ function mediaSize(source: MirrorSource): [number, number] {
   return [source.width, source.height];
 }
 
-function isMediaLive(source: MirrorSource): boolean {
+export function isMediaLive(source: MirrorSource): boolean {
   return (
     source instanceof HTMLCanvasElement ||
     (source instanceof HTMLVideoElement && !source.paused && !source.ended)
@@ -122,7 +122,7 @@ function readClipRect(el: Element, cs: CSSStyleDeclaration): Box {
   return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
 }
 
-function drawnMediaBox(
+export function drawnMediaBox(
   source: MirrorSource,
   cs: CSSStyleDeclaration,
   mw: number,
@@ -322,7 +322,7 @@ function paintRadialGradientOnCtx(
   ctx.fillRect(x, y, w, h);
 }
 
-function paintBackgroundLayer(
+export function paintBackgroundLayer(
   ctx: CanvasRenderingContext2D,
   layer: ParsedBackgroundLayer,
   elX: number,
@@ -428,7 +428,7 @@ function paintBackgroundLayer(
   return false;
 }
 
-function getInlineSvgImage(
+export function getInlineSvgImage(
   svg: SVGSVGElement,
   onAsyncLoad: () => void,
 ): { img: HTMLImageElement; ready: boolean; pending: boolean } {
@@ -493,7 +493,7 @@ function mapBlendMode(mode: string): GlobalCompositeOperation {
   }
 }
 
-function paintTextNodes(
+export function paintTextNodes(
   ctx: CanvasRenderingContext2D,
   el: Element,
   cs: CSSStyleDeclaration,
@@ -595,7 +595,7 @@ export function findExplicitBackdrop(glass: HTMLElement, glassBox: Box): MirrorS
  * Checks whether any opaque sibling/fixed overlay sits ABOVE `.lgw-scene` and BELOW
  * `glass` (for example a dark sheet or modal overlay), returning those elements bottom-to-top.
  */
-function findInterveningOverlays(glass: HTMLElement, scene: HTMLElement, glassBox: Box): HTMLElement[] {
+export function findInterveningOverlays(glass: HTMLElement, scene: HTMLElement, glassBox: Box): HTMLElement[] {
   if (typeof document.elementsFromPoint !== "function") return [];
   const cx = glassBox.x + glassBox.width * 0.5;
   const cy = glassBox.y + glassBox.height * 0.5;

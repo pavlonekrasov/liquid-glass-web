@@ -38,6 +38,12 @@ export const GLASS_TELEMETRY_COUNTER = {
   tier2Skipped: "tier2.skipped",
   tier2Kpx: "tier2.kpx",
   tier2GlResize: "tier2.glResize",
+  /** Tier 2 GPU scene: full DOM walks of a stage scene (count) and their main-thread ms. */
+  tier2Capture: "tier2.capture",
+  /** Tier 2 GPU scene: mirror backdrops repainted from the retained display list. */
+  tier2SceneDraw: "tier2.sceneDraw",
+  /** Tier 2 GPU scene: bitmaps rasterised and uploaded to the atlas. */
+  tier2AtlasUpload: "tier2.atlasUpload",
   frameGap: "frame.gap",
 } as const;
 

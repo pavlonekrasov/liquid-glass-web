@@ -27,6 +27,7 @@ import { SPECTRAL_BANDS, spectralDelta, type GlassShapeProfile } from "../core/o
 import { getGlassTelemetry, GLASS_TELEMETRY_COUNTER } from "../core/telemetry.ts";
 import type { UnionCapsule } from "../core/union.ts";
 import { FrostCache } from "./frostCache.ts";
+import type { GpuBackdropTexture } from "./gpuScene.ts";
 import { createProgram, type WebGLProgramHandle } from "./webgl.ts";
 
 export interface LensRenderParams {
@@ -54,7 +55,11 @@ export type LensRenderOutcome = "ok" | "tainted" | "unavailable";
 
 export interface BatchLensJob {
   readonly key: string;
-  readonly backdrop: HTMLCanvasElement;
+  /**
+   * The padded crop behind the glass: a Canvas 2D backdrop (uploaded here), or a texture the
+   * Tier 2 GPU scene already painted in this context (sampled as is, row 0 = CSS top).
+   */
+  readonly backdrop: HTMLCanvasElement | GpuBackdropTexture;
   readonly destCanvas: HTMLCanvasElement;
   readonly destCtx: CanvasRenderingContext2D;
   readonly params: LensRenderParams;
@@ -293,6 +298,8 @@ void main() {
 `;
 
 export interface SharedLensRenderer {
+  /** The shared context: the Tier 2 GPU scene paints mirror backdrops into it. */
+  readonly gl: WebGL2RenderingContext;
   renderBatch: (jobs: readonly BatchLensJob[]) => LensRenderOutcome[];
   renderSingle: (
     backdrop: HTMLCanvasElement,
@@ -596,6 +603,7 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
   };
 
   return {
+    gl,
     renderBatch(jobs) {
       const outcomes: LensRenderOutcome[] = jobs.map(() => "unavailable");
       if (!singleProg || !vao || gl.isContextLost() || jobs.length === 0) {
@@ -621,7 +629,11 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
 
       for (let i = 0; i < jobs.length; i++) {
         const job = jobs[i];
-        const up = uploadBackdrop(job.key, job.backdrop);
+        const backdrop = job.backdrop;
+        const up =
+          "texture" in backdrop
+            ? { outcome: "ok" as const, tex: backdrop.texture }
+            : uploadBackdrop(job.key, backdrop);
         if (up.outcome !== "ok" || !up.tex) {
           outcomes[i] = up.outcome;
           continue;
@@ -633,8 +645,8 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
           const fr = getFrostCache()?.ensure(
             job.key,
             up.tex,
-            job.backdrop.width,
-            job.backdrop.height,
+            backdrop.width,
+            backdrop.height,
             job.params.cropWidthCss,
             job.params.cropHeightCss,
             job.params.blurCss,

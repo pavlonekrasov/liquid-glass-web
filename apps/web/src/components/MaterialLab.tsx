@@ -14,6 +14,7 @@ import { DialRoot, useDialKitController } from "dialkit";
 import {
   GLASS_MOTION_PRESETS,
   GLASS_VARIANTS,
+  GlassButton,
   GlassContainer,
   GlassOrb,
   GlassSlider,
@@ -89,6 +90,12 @@ function subscribeWide(onChange: () => void) {
   return () => mq.removeEventListener("change", onChange);
 }
 
+// `?bench=feed`: ten more glass buttons, so the scroll benchmark in
+// scripts/verify-cross-browser.mjs measures 12 glass surfaces over the feed.
+const BENCH_BUTTONS = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
+const subscribeNever = () => () => {};
+const readBench = () => new URLSearchParams(window.location.search).get("bench") === "feed";
+
 export function MaterialLab() {
   // DialKit opens by default only where there is room for both panels.
   const isWide = useSyncExternalStore(
@@ -96,6 +103,7 @@ export function MaterialLab() {
     () => window.matchMedia(WIDE_QUERY).matches,
     () => true,
   );
+  const benchFeed = useSyncExternalStore(subscribeNever, readBench, () => false);
   const [activeTab, setActiveTab] = useState("home");
   const [switchChecked, setSwitchChecked] = useState(true);
   const [sliderValue, setSliderValue] = useState(0.62);
@@ -564,7 +572,9 @@ export function MaterialLab() {
       >
         {backdrop === "plasma" && <LiquidPlasmaBackdrop paused={plasmaPaused} />}
         {backdrop === "ribbon" && <TwistedRibbonBackdrop />}
-        {backdrop === "feed" && <DaylightFeedBackdrop activeLabel={activeTabLabel} />}
+        {backdrop === "feed" && (
+          <DaylightFeedBackdrop activeLabel={activeTabLabel} repeat={benchFeed ? 10 : 1} />
+        )}
         {backdrop === "grid" && <OpticsGridBackdrop />}
         {backdrop === "split" && <SplitPolarityBackdrop />}
 
@@ -593,6 +603,16 @@ export function MaterialLab() {
               >
                 <GripIcon size={14} />
               </button>
+            )}
+
+            {benchFeed && (
+              <div className="lab-bench-row" data-lab-bench="feed">
+                {BENCH_BUTTONS.map((label) => (
+                  <GlassButton key={label} size="sm">
+                    {label}
+                  </GlassButton>
+                ))}
+              </div>
             )}
 
             <GlassContainer id="nav" mergeRadius={d.Motion["merge radius"]}>

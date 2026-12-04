@@ -216,7 +216,23 @@ export function TwistedRibbonBackdrop() {
   );
 }
 
-export function DaylightFeedBackdrop({ activeLabel }: { activeLabel: string }) {
+export function DaylightFeedBackdrop({
+  activeLabel,
+  repeat = 1,
+}: {
+  activeLabel: string;
+  /** How many times the cards repeat (the lab's `?bench=feed` scroll benchmark). */
+  repeat?: number;
+}) {
+  // Repeats are numbered, so each card's text is its own bitmap (the benchmark needs 200+).
+  const cards = Array.from({ length: repeat }, (_, round) =>
+    FEED_CARDS.map((card) => ({
+      ...card,
+      key: `${round}-${card.title}`,
+      title: round ? `${card.title} ${round + 1}` : card.title,
+      subtitle: round ? `${card.subtitle} (${round + 1})` : card.subtitle,
+    })),
+  ).flat();
   return (
     <div className="lab-feed">
       <section className="sc-section-head">
@@ -229,9 +245,9 @@ export function DaylightFeedBackdrop({ activeLabel }: { activeLabel: string }) {
       </section>
 
       <div className="lab-feed__grid">
-        {FEED_CARDS.map((card) => (
+        {cards.map((card) => (
           <article
-            key={card.title}
+            key={card.key}
             className={`lab-card lab-card--${card.theme}`}
             data-lgw-bg-samples={card.samples}
           >

@@ -10,6 +10,10 @@
 //   6. Lifted tab-bar loupe — GPU backdrop bending + aligned ghost labels (0 px vertical drop)!
 //   7. Lab Ribbon (inline <svg>) — bends in WebKit & Firefox!
 //   8. Lab Plasma (live <canvas>) + moving-glass frame timing (< 65 ms vs 105 ms CPU SVG baseline)!
+//   9. Tier 2 GPU scene (Phase 2): G1 12 glass surfaces over a scrolling feed walk the DOM 0 times
+//      per scroll frame; G2 untouched controls copy nothing while one animates, and idle is 0;
+//      G3 the atlas stays within 32 MiB over a 200+ item scroll and text has no fringe; G5 stacking,
+//      sticky and nested scrollers match what the engine itself renders behind the glass.
 //
 // Usage:
 //   BASE_URL=http://127.0.0.1:3012 WEBKIT_PATH=... node scripts/verify-cross-browser.mjs
@@ -274,6 +278,343 @@ async function lensMapProfile(page, pressSel, clipSel) {
       cw: clipW,
       ch: clipH,
     },
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tier 2 GPU scene gates (G1, G2, G3, G5)
+// ---------------------------------------------------------------------------------------------
+
+const ATLAS_CAP_BYTES = 32 * 1024 * 1024;
+
+/** Scroll the document `px` per frame for `frames` frames; telemetry and frame times. */
+function scrollAndMeasure(page, px, frames) {
+  return page.evaluate(
+    ({ px, frames }) =>
+      new Promise((resolve) => {
+        const tel = window.__lgwTelemetry;
+        tel.setEnabled(true);
+        tel.reset();
+        const times = [];
+        let peakAtlas = 0;
+        let last = performance.now();
+        let i = 0;
+        let during = null;
+        const step = (now) => {
+          times.push(now - last);
+          last = now;
+          peakAtlas = Math.max(peakAtlas, window.__lgwGpuScene?.stats().atlasBytes ?? 0);
+          if (i < frames) window.scrollTo({ top: window.scrollY + px, behavior: "instant" });
+          // One frame after the last scroll: what the scroll itself cost.
+          if (++i <= frames) requestAnimationFrame(step);
+          else {
+            during = tel.snapshot();
+            setTimeout(() => {
+              const snap = tel.snapshot();
+              tel.setEnabled(false);
+              const n = (k, s = during) => s[k]?.count ?? 0;
+              const ms = (k) => during[k]?.ms ?? 0;
+              const per = (v) => +(v / Math.max(1, n("tier2.frame"))).toFixed(2);
+              times.sort((a, b) => a - b);
+              resolve({
+                scrolled: window.scrollY,
+                p50: +times[Math.floor(times.length * 0.5)].toFixed(1),
+                p95: +times[Math.floor(times.length * 0.95)].toFixed(1),
+                walks: n("tier2.capture"),
+                settleWalks: n("tier2.capture", snap) - n("tier2.capture"),
+                painterWalks: n("tier2.paint", snap),
+                sceneDraws: n("tier2.sceneDraw"),
+                uploads: n("tier2.atlasUpload", snap),
+                frames: n("tier2.frame"),
+                sceneMsPerFrame: per(ms("tier2.capture") + ms("tier2.sceneDraw")),
+                glassMsPerFrame: per(ms("tier2.glass")),
+                copyMsPerFrame: per(ms("tier2.copy")),
+                peakAtlas,
+                stats: window.__lgwGpuScene?.stats() ?? null,
+              });
+            }, 400);
+          }
+        };
+        requestAnimationFrame(step);
+      }),
+    { px, frames },
+  );
+}
+
+async function verifyGpuScene(engineName, page) {
+  // G1: 12 glass surfaces over a scrolling feed.
+  await page.goto(`${base}/lab?backdrop=feed&bench=feed&paused=1`, { waitUntil: "networkidle" });
+  await hideLabControls(page);
+  await waitFrames(page, 24);
+  await page.waitForTimeout(600);
+  const surfaces = await page.evaluate(() => ({
+    mirrored: document.querySelectorAll(".lgw-chrome [data-lgw-mirror='scene']").length,
+    gpu: window.__lgwGpuScene?.stats().mirrors ?? 0,
+  }));
+  check(
+    engineName,
+    "G1: 12 glass surfaces mirror the feed through the GPU scene",
+    surfaces.mirrored >= 12 && surfaces.gpu >= 12,
+    JSON.stringify(surfaces),
+  );
+  const short = await scrollAndMeasure(page, 5, 60);
+  check(
+    engineName,
+    "G1: 0 DOM walks while 12 surfaces follow a 300 px feed scroll (1 when it settles)",
+    short.walks === 0 && short.settleWalks <= 1 && short.painterWalks === 0 && short.sceneDraws > 0,
+    JSON.stringify({ ...short, stats: undefined }),
+  );
+  // Phase 2 replaced the per-mirror scene repaint; copying each surface out of the GL canvas
+  // (Phase 1's blit) moves off the main thread in Phase 3, so it's reported, not gated, here.
+  check(
+    engineName,
+    "G1: scene work (walks + GPU scene draw) under 2 ms per scroll frame",
+    short.sceneMsPerFrame < 2,
+    `scene=${short.sceneMsPerFrame} glass=${short.glassMsPerFrame} copy=${short.copyMsPerFrame} ms/frame, p50=${short.p50} p95=${short.p95}`,
+  );
+
+  // G2: idle is idle, and one control moving touches no other.
+  await page.waitForTimeout(400);
+  const g2 = await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const copies = new Map();
+        const orig = CanvasRenderingContext2D.prototype.drawImage;
+        CanvasRenderingContext2D.prototype.drawImage = function (...args) {
+          if (this.canvas.classList.contains("lgw-backdrop-mirror__canvas")) {
+            copies.set(this.canvas, (copies.get(this.canvas) ?? 0) + 1);
+          }
+          return orig.apply(this, args);
+        };
+        window.__g2 = { copies, orig };
+        setTimeout(() => resolve([...copies.values()].reduce((a, b) => a + b, 0)), 500);
+      }),
+  );
+  // Press a tab and drag across the bar: the lifted loupe moves, nothing else should redraw.
+  const bar = await page.locator(".lgw-tabbar").first().boundingBox();
+  if (bar) {
+    const y = bar.y + bar.height / 2;
+    await page.mouse.move(bar.x + bar.width * 0.15, y);
+    await page.evaluate(() => window.__g2.copies.clear());
+    await page.mouse.down();
+    for (let i = 1; i <= 20; i++) {
+      await page.mouse.move(bar.x + bar.width * (0.15 + i * 0.03), y);
+      await waitFrames(page, 1);
+    }
+    await page.mouse.up();
+    await waitFrames(page, 4);
+  }
+  const drag = await page.evaluate(() => {
+    const { copies, orig } = window.__g2;
+    CanvasRenderingContext2D.prototype.drawImage = orig;
+    let moving = 0;
+    let untouched = 0;
+    for (const [canvas, n] of copies) {
+      if (canvas.closest(".lab-bench-row, .lgw-orb")) untouched += n;
+      else moving += n;
+    }
+    return { moving, untouched };
+  });
+  check(engineName, "G2: 12 idle glass surfaces redraw 0 times in 500 ms", g2 === 0, `copies=${g2}`);
+  check(
+    engineName,
+    "G2: dragging across the tab bar copies 0 times into the 11 other glass surfaces",
+    Boolean(bar) && drag.untouched === 0 && drag.moving > 0,
+    JSON.stringify(drag),
+  );
+
+  // G3: scroll the whole 60-card feed; the atlas frees what scrolled away and stays under its cap.
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+  await waitFrames(page, 10);
+  const total = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+  const long = await scrollAndMeasure(page, 40, Math.ceil(total / 40) + 2);
+  const viewportH = await page.evaluate(() => window.innerHeight);
+  const cards = await page.evaluate(() => document.querySelectorAll(".lab-card").length);
+  check(
+    engineName,
+    "G3: atlas frees what scrolled away and stays within 32 MiB over a 60-card feed (no fallback)",
+    cards >= 60 &&
+      long.uploads >= 100 &&
+      long.stats.atlasBitmaps < long.uploads &&
+      long.peakAtlas <= ATLAS_CAP_BYTES &&
+      long.painterWalks === 0,
+    JSON.stringify({ cards, ...long, stats: undefined, atlas: long.stats }),
+  );
+  check(
+    engineName,
+    "G3: a long scroll walks the DOM at most once per half viewport",
+    long.walks <= Math.ceil(long.scrolled / (viewportH * 0.5)) + 1,
+    `walks=${long.walks} settle=${long.settleWalks} scrolled=${long.scrolled}`,
+  );
+
+  // G5: z-order, opacity, a sticky header inside a scrolled nested scroller, and text, directly
+  // behind the tab bar; the GPU backdrop must match what the engine itself paints there.
+  await page.goto(`${base}/lab?backdrop=grid&paused=1`, { waitUntil: "networkidle" });
+  await hideLabControls(page);
+  await waitFrames(page, 20);
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    const bar = document.querySelector(".lgw-tabbar").getBoundingClientRect();
+    const scene = document.querySelector(".lgw-scene");
+    const s = scene.getBoundingClientRect();
+    const fx = document.createElement("div");
+    fx.id = "g5";
+    fx.style.cssText = `position:absolute;left:${bar.left - 18 - s.left}px;top:${bar.top - 18 - s.top}px;width:${bar.width + 36}px;height:${bar.height + 36}px;background:#fff;overflow:hidden`;
+    fx.innerHTML = `
+      <div style="position:absolute;left:6px;top:8px;width:90px;height:60px;background:#e63946;z-index:3;border-radius:14px 30px 6px 0;box-shadow:0 6px 14px rgba(0,0,0,.35)"></div>
+      <div style="position:absolute;left:50px;top:30px;width:90px;height:60px;background:#1d3557;z-index:1"></div>
+      <div style="position:absolute;left:100px;top:16px;width:90px;height:60px;background:#2a9d8f;z-index:2;opacity:.5"></div>
+      <div style="position:absolute;left:196px;top:8px;width:40px;height:40px;background:#ffb703;z-index:-1"></div>
+      <p id="g5-text" style="position:absolute;left:196px;top:52px;margin:0;font:700 22px/26px system-ui;color:#111">Ag</p>
+      <div id="g5-scroll" style="position:absolute;left:244px;top:4px;width:138px;height:88px;overflow:auto;background:#f1faee">
+        <div style="position:sticky;top:0;background:#457b9d;color:#fff;font:600 14px/22px system-ui;padding:0 8px">Sticky</div>
+        ${Array.from({ length: 12 }, (_, i) => `<p style="margin:0;padding:0 8px;font:14px/18px system-ui;color:${i % 2 ? "#1d3557" : "#e63946"}">Row ${i + 1}</p>`).join("")}
+      </div>`;
+    scene.append(fx);
+    document.getElementById("g5-scroll").scrollTop = 60;
+  });
+  await waitFrames(page, 30);
+  await page.waitForTimeout(500);
+  const read = await page.evaluate(() => {
+    const r = window.__lgwGpuScene?.readBackdrop(document.querySelector(".lgw-tabbar"));
+    if (!r) return null;
+    const box = (q) => ({ x: q.left, y: q.top, width: q.width, height: q.height });
+    const range = document.createRange();
+    const textRects = (node) => {
+      range.selectNodeContents(node);
+      return [...range.getClientRects()].map(box);
+    };
+    const fixture = document.getElementById("g5");
+    const walker = document.createTreeWalker(fixture, NodeFilter.SHOW_TEXT);
+    const text = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) if (n.textContent.trim()) text.push(...textRects(n));
+    const sticky = fixture.querySelector("#g5-scroll > div").firstChild;
+    return {
+      ...r,
+      boxes: {
+        text,
+        ag: textRects(document.getElementById("g5-text").firstChild)[0],
+        sticky: textRects(sticky)[0],
+      },
+    };
+  });
+  if (!read) {
+    check(engineName, "G5: GPU scene backdrop behind the tab bar can be read back", false);
+    return;
+  }
+  // What the engine paints there itself: the viewport with the glass hidden, resampled to the
+  // backdrop's device pixels at the same sub-pixel crop.
+  await page.addStyleTag({ content: ".lgw-chrome { visibility: hidden !important; }" });
+  await waitFrames(page, 4);
+  const shot = await page.screenshot();
+  const real = await page.evaluate(
+    async ({ b64, crop, gpu }) => {
+      const im = new Image();
+      im.src = `data:image/png;base64,${b64}`;
+      await im.decode();
+      const g = new Image();
+      g.src = gpu;
+      await g.decode();
+      const dpr = im.width / window.innerWidth;
+      const c = document.createElement("canvas");
+      c.width = g.width;
+      c.height = g.height;
+      c.getContext("2d").drawImage(im, crop.x * dpr, crop.y * dpr, crop.width * dpr, crop.height * dpr, 0, 0, g.width, g.height);
+      return c.toDataURL("image/png");
+    },
+    { b64: shot.toString("base64"), crop: read.crop, gpu: read.url },
+  );
+  writeFileSync(path.join(out, `${engineName}-g5-gpu.png`), Buffer.from(read.url.split(",")[1], "base64"));
+  writeFileSync(path.join(out, `${engineName}-g5-real.png`), Buffer.from(real.split(",")[1], "base64"));
+  // Text placement comes from scenePainter's shared `paintTextNodes` (the Canvas 2D path draws
+  // it the same way), so layers are compared without text, and text is checked for fringe.
+  const g5 = await page.evaluate(
+    async ({ gpu, real, crop, boxes }) => {
+      const load = async (src) => {
+        const im = new Image();
+        im.src = src;
+        await im.decode();
+        const c = document.createElement("canvas");
+        c.width = im.width;
+        c.height = im.height;
+        const g = c.getContext("2d");
+        g.drawImage(im, 0, 0);
+        return g.getImageData(0, 0, im.width, im.height);
+      };
+      const [a, b] = await Promise.all([load(gpu), load(real)]);
+      const w = Math.min(a.width, b.width);
+      const h = Math.min(a.height, b.height);
+      const s = a.width / crop.width;
+      const toPx = (r, grow = 0) => [
+        Math.floor((r.x - crop.x - grow) * s),
+        Math.floor((r.y - crop.y - grow) * s),
+        Math.ceil((r.x + r.width - crop.x + grow) * s),
+        Math.ceil((r.y + r.height - crop.y + grow) * s),
+      ];
+      const masks = boxes.text.map((r) => toPx(r, 3));
+      const inText = (x, y) => masks.some(([x0, y0, x1, y1]) => x >= x0 && x < x1 && y >= y0 && y < y1);
+      const delta = (i) =>
+        Math.max(Math.abs(a.data[i] - b.data[i]), Math.abs(a.data[i + 1] - b.data[i + 1]), Math.abs(a.data[i + 2] - b.data[i + 2]));
+      let sum = 0;
+      let over = 0;
+      let count = 0;
+      let textSum = 0;
+      let textCount = 0;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * a.width + x) * 4;
+          const d = delta(i);
+          if (inText(x, y)) {
+            textSum += d;
+            textCount++;
+            continue;
+          }
+          sum += d;
+          count++;
+          if (d > 24) over++;
+        }
+      }
+      // A correct blend of text over its background lies on the line between the two colors;
+      // a premultiplication fringe leaves it (darker or brighter than both). 99th percentile.
+      const fringe = (img, box, fg, bg) => {
+        const [x0, y0, x1, y1] = toPx(box);
+        const d = [fg[0] - bg[0], fg[1] - bg[1], fg[2] - bg[2]];
+        const len2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        const off = [];
+        for (let y = Math.max(0, y0); y < Math.min(h, y1); y++) {
+          for (let x = Math.max(0, x0); x < Math.min(w, x1); x++) {
+            const i = (y * img.width + x) * 4;
+            const p = [img.data[i] - bg[0], img.data[i + 1] - bg[1], img.data[i + 2] - bg[2]];
+            const t = Math.max(0, Math.min(1, (p[0] * d[0] + p[1] * d[1] + p[2] * d[2]) / len2));
+            off.push(Math.hypot(p[0] - t * d[0], p[1] - t * d[1], p[2] - t * d[2]));
+          }
+        }
+        off.sort((m, n) => m - n);
+        return off.length ? +off[Math.floor(off.length * 0.99)].toFixed(2) : -1;
+      };
+      const dark = [17, 17, 17];
+      const white = [255, 255, 255];
+      const steel = [0x45, 0x7b, 0x9d];
+      return {
+        layers: { mean: +(sum / Math.max(1, count)).toFixed(2), over24: +((over / Math.max(1, count)) * 100).toFixed(2) },
+        textMeanDelta: +(textSum / Math.max(1, textCount)).toFixed(2),
+        fringe: { ag: fringe(a, boxes.ag, dark, white), sticky: fringe(a, boxes.sticky, white, steel) },
+        fringeReal: { ag: fringe(b, boxes.ag, dark, white), sticky: fringe(b, boxes.sticky, white, steel) },
+      };
+    },
+    { gpu: read.url, real, crop: read.crop, boxes: read.boxes },
+  );
+  check(
+    engineName,
+    "G5: stacking, opacity, radii, shadow, sticky and nested-scroller layers match the engine's own paint",
+    g5.layers.mean <= 3 && g5.layers.over24 <= 2,
+    JSON.stringify(g5.layers),
+  );
+  check(
+    engineName,
+    "G3: text in the GPU backdrop has no premultiplication fringe (99th pct off-blend <= 3)",
+    g5.fringe.ag >= 0 && g5.fringe.ag <= 3 && g5.fringe.sticky >= 0 && g5.fringe.sticky <= 3,
+    JSON.stringify({ gpu: g5.fringe, real: g5.fringeReal, textMeanDelta: g5.textMeanDelta }),
   );
 }
 
@@ -609,6 +950,8 @@ async function verifyTier2Engine(engineName, browser) {
     timing.frames > 0 && timing.glResizes === 0,
     `frames=${timing.frames} glResizes=${timing.glResizes}`,
   );
+
+  await verifyGpuScene(engineName, page);
 
   check(engineName, "Zero console or page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await browser.close();

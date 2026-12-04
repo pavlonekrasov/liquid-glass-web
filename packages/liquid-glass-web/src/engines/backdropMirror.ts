@@ -16,6 +16,7 @@ import {
   type BatchLensJob,
   type LensRenderParams,
 } from "./lensWebgl.ts";
+import { prepareGpuSceneBackdrop, releaseGpuSceneMirror } from "./gpuScene.ts";
 import { paintBackdropForGlass } from "./scenePainter.ts";
 
 /* ===========================================================================
@@ -25,7 +26,10 @@ import { paintBackdropForGlass } from "./scenePainter.ts";
    Batched 3-phase frame pipeline:
    1. Plan & Read: batch DOM geometry measurements for all mirrors first
       (eliminates read-after-write layout thrashing) and skip unchanged surfaces.
-   2. Paint: capture backdrops only for dirty/live mirrors.
+   2. Paint: capture backdrops only for dirty/live mirrors. Inside a `<GlassStage>` the
+      Tier 2 GPU scene (`gpuScene.ts`) paints the crop from a retained display list in the
+      lens context, so scrolling walks no DOM; anything it can't reproduce uses the Canvas 2D
+      scene painter, as before.
    3. Packed GPU Pass + Present: submit all dirty mirrors to `lensWebgl.ts`'s
       zero-resize quantized WebGL2 canvas with cached separable Gaussian
       `FrostCache`, then blit all updated sub-rects cleanly.
@@ -77,6 +81,8 @@ const MIRROR_ATTR = "data-lgw-mirror";
 const MIRROR_MODE_ATTR = "data-lgw-mirror-mode";
 const MAX_MIRROR_DPR = 2;
 const SETTLE_WINDOW_MS = 220;
+/** Mirror ticks without a scroll event before the GPU scene recaptures once. */
+const SCROLL_SETTLE_TICKS = 2;
 const CROP_PAD_CSS = 18;
 
 const mirrors = new Set<MirrorEntry>();
@@ -88,13 +94,17 @@ let resizeObserver: ResizeObserver | null = null;
 let unsubContextRestore: (() => void) | null = null;
 let lastObservedLayoutTick = 0;
 let sceneMutationEpoch = 0;
+/** Like `sceneMutationEpoch`, but scrolling doesn't bump it: the GPU scene recaptures on it. */
+let captureEpoch = 0;
+let tickFrame = 0;
 let lastDrawnFrameAt = -Infinity;
 let wasDrawingPrevTick = false;
 
-function scheduleTick(markDirty = false, clearSignatures = false) {
+function scheduleTick(markDirty = false, clearSignatures = false, recapture = true) {
   const now = typeof performance !== "undefined" ? performance.now() : 0;
   if (markDirty || clearSignatures) {
     sceneMutationEpoch += 1;
+    if (recapture || clearSignatures) captureEpoch += 1;
     for (const m of mirrors) {
       m.dirty = true;
       if (clearSignatures) m.lastKey = "";
@@ -112,6 +122,28 @@ export function notifyBackdropMirrorsDirty() {
 }
 
 const onWakeEvent = () => scheduleTick(true);
+let scrollSettlePending = false;
+let scrolledThisTick = false;
+let quietTicks = 0;
+let lastPointerX = Number.NaN;
+let lastPointerY = Number.NaN;
+// Scrolling moves the scene without changing it. Once it stops (counted in frames, not time,
+// so slow frames don't read as a stop), recapture once: hover states moved with the content,
+// and the mutation observer doesn't see everything.
+const onScrollEvent = () => {
+  scrollSettlePending = true;
+  scrolledThisTick = true;
+  scheduleTick(true, false, false);
+};
+// A touch pointer has no hover state. WebKit also sends a mouse pointermove after every scroll
+// frame while the mouse rests on the page; a pointer that hasn't moved changes nothing a scroll
+// doesn't, and the scroll settle recaptures it.
+const onPointerMove = (ev: PointerEvent) => {
+  const moved = ev.screenX !== lastPointerX || ev.screenY !== lastPointerY;
+  lastPointerX = ev.screenX;
+  lastPointerY = ev.screenY;
+  scheduleTick(true, false, moved && ev.pointerType !== "touch");
+};
 const onVisibilityChange = () => {
   if (typeof document !== "undefined" && !document.hidden) {
     // Force full repaint on resume (guards against iOS 18 WebKit Bug 267291 canvas blanking).
@@ -125,10 +157,10 @@ const onPageShow = (ev: PageTransitionEvent) => {
 function bindGlobalWatchers() {
   if (listenersBound || typeof window === "undefined") return;
   listenersBound = true;
-  window.addEventListener("scroll", onWakeEvent, { passive: true, capture: true });
+  window.addEventListener("scroll", onScrollEvent, { passive: true, capture: true });
   window.addEventListener("resize", onWakeEvent, { passive: true });
   window.addEventListener("pointerdown", onWakeEvent, { passive: true, capture: true });
-  window.addEventListener("pointermove", onWakeEvent, { passive: true, capture: true });
+  window.addEventListener("pointermove", onPointerMove, { passive: true, capture: true });
   window.addEventListener("pointerup", onWakeEvent, { passive: true, capture: true });
   window.addEventListener("pageshow", onPageShow);
   document.addEventListener("visibilitychange", onVisibilityChange);
@@ -136,6 +168,7 @@ function bindGlobalWatchers() {
 
   if (typeof MutationObserver !== "undefined") {
     mutObserver = new MutationObserver((records) => {
+      let changed = false;
       for (const r of records) {
         const target = r.target;
         if (
@@ -146,9 +179,16 @@ function bindGlobalWatchers() {
         ) {
           continue;
         }
+        // The GPU scene capture never reads `.lgw-chrome` (glass controls and their adaptive
+        // scrims, which restyle while the page scrolls), so changes there need no recapture.
+        if (target instanceof Element && target.closest(".lgw-chrome")) {
+          changed = true;
+          continue;
+        }
         scheduleTick(true);
         return;
       }
+      if (changed) scheduleTick(true, false, false);
     });
     mutObserver.observe(document.documentElement, {
       subtree: true,
@@ -166,13 +206,14 @@ function bindGlobalWatchers() {
 function unbindGlobalWatchers() {
   if (!listenersBound || typeof window === "undefined") return;
   listenersBound = false;
-  window.removeEventListener("scroll", onWakeEvent, true);
+  window.removeEventListener("scroll", onScrollEvent, true);
   window.removeEventListener("resize", onWakeEvent);
   window.removeEventListener("pointerdown", onWakeEvent, true);
-  window.removeEventListener("pointermove", onWakeEvent, true);
+  window.removeEventListener("pointermove", onPointerMove, true);
   window.removeEventListener("pointerup", onWakeEvent, true);
   window.removeEventListener("pageshow", onPageShow);
   document.removeEventListener("visibilitychange", onVisibilityChange);
+  scrollSettlePending = false;
   unsubContextRestore?.();
   unsubContextRestore = null;
   mutObserver?.disconnect();
@@ -222,6 +263,19 @@ interface PendingGpuItem {
 
 function tick(now: number) {
   raf = 0;
+  tickFrame += 1;
+  let settling = false;
+  if (scrollSettlePending) {
+    quietTicks = scrolledThisTick ? 0 : quietTicks + 1;
+    scrolledThisTick = false;
+    if (quietTicks >= SCROLL_SETTLE_TICKS) {
+      scrollSettlePending = false;
+      captureEpoch += 1;
+      for (const m of mirrors) m.dirty = true;
+    } else {
+      settling = true;
+    }
+  }
   if (typeof document !== "undefined" && document.hidden) {
     wasDrawingPrevTick = false;
     return;
@@ -323,37 +377,8 @@ function tick(now: number) {
       if (!m.ctx || !m.backingCtx) continue;
       try {
         const crop = paddedMirrorBox(glassBox, pad);
-        const painted = paintBackdropForGlass(
-          m.glass,
-          glassBox,
-          crop,
-          dpr,
-          m.backingCanvas,
-          m.backingCtx,
-          () => scheduleTick(true),
-        );
-        m.isLive = painted.isLive;
-        paintedCount += 1;
-
-        if (!painted.painted) {
-          updateState(m, false, false, null);
-          m.dirty = painted.hasPendingAsync;
-          if (painted.hasPendingAsync || now < m.settleUntil) keepRunning = true;
-          continue;
-        }
-
         const o = m.optics;
         const optKey = `${o.radius.toFixed(1)}|${o.bezel.toFixed(1)}|${o.thickness.toFixed(1)}|${o.ior.toFixed(3)}|${o.profile}|${o.strength.toFixed(3)}|${o.dispersion.toFixed(3)}|${o.blur.toFixed(2)}|${o.saturate.toFixed(2)}|${o.brightness.toFixed(2)}|${o.contrast.toFixed(2)}`;
-        const sourceSig = m.isLive ? "" : `${painted.sourceKey}|e:${sceneMutationEpoch}`;
-        const fullKey = `${painted.sourceKey}|${optKey}|${rectSig}|e:${sceneMutationEpoch}`;
-
-        if (!m.isLive && fullKey === m.lastKey && m.active) {
-          m.dirty = painted.hasPendingAsync;
-          telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2Skipped);
-          if (painted.hasPendingAsync || now < m.settleUntil) keepRunning = true;
-          continue;
-        }
-
         const params: LensRenderParams = {
           widthCss: w,
           heightCss: h,
@@ -374,6 +399,79 @@ function tick(now: number) {
           cropWidthCss: crop.width,
           cropHeightCss: crop.height,
         };
+
+        const gpu = renderer
+          ? prepareGpuSceneBackdrop({
+              mirrorId: m.id,
+              glass: m.glass,
+              glassBox,
+              crop,
+              dpr,
+              captureEpoch,
+              frame: tickFrame,
+              gl: renderer.gl,
+              onAsyncLoad: () => scheduleTick(true),
+            })
+          : null;
+        if (gpu) {
+          m.isLive = gpu.isLive;
+          const fullKey = `${gpu.sourceKey}|${optKey}|${rectSig}`;
+          if (!m.isLive && fullKey === m.lastKey && m.active) {
+            m.dirty = false;
+            telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2Skipped);
+            if (now < m.settleUntil) keepRunning = true;
+            continue;
+          }
+          const texture = gpu.paint();
+          if (texture) {
+            pendingGpu.push({
+              cand,
+              job: {
+                key: m.id,
+                backdrop: texture,
+                destCanvas: m.canvas,
+                destCtx: m.ctx,
+                params,
+                sourceSignature: m.isLive ? "" : gpu.sourceKey,
+              },
+              crop,
+              fullKey,
+              sourceKind: "scene",
+              hasPendingAsync: false,
+            });
+            continue;
+          }
+        }
+
+        const painted = paintBackdropForGlass(
+          m.glass,
+          glassBox,
+          crop,
+          dpr,
+          m.backingCanvas,
+          m.backingCtx,
+          () => scheduleTick(true),
+        );
+        m.isLive = painted.isLive;
+        paintedCount += 1;
+
+        if (!painted.painted) {
+          updateState(m, false, false, null);
+          m.dirty = painted.hasPendingAsync;
+          if (painted.hasPendingAsync || now < m.settleUntil) keepRunning = true;
+          continue;
+        }
+
+        const sourceSig = m.isLive ? "" : `${painted.sourceKey}|e:${sceneMutationEpoch}`;
+        const fullKey = `${painted.sourceKey}|${optKey}|${rectSig}|e:${sceneMutationEpoch}`;
+
+        if (!m.isLive && fullKey === m.lastKey && m.active) {
+          m.dirty = painted.hasPendingAsync;
+          telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2Skipped);
+          if (painted.hasPendingAsync || now < m.settleUntil) keepRunning = true;
+          continue;
+        }
+
         const item: PendingGpuItem = {
           cand,
           job: {
@@ -425,6 +523,22 @@ function tick(now: number) {
     const ctx = m.ctx;
     if (!ctx) continue;
     try {
+      if (item.job.backdrop !== m.backingCanvas && m.backingCtx) {
+        // A GPU scene backdrop the lens couldn't use: paint the Canvas 2D one to blit instead.
+        const painted = paintBackdropForGlass(
+          m.glass,
+          glassBox,
+          item.crop,
+          dpr,
+          m.backingCanvas,
+          m.backingCtx,
+          () => scheduleTick(true),
+        );
+        if (!painted.painted) {
+          updateState(m, false, false, null);
+          continue;
+        }
+      }
       const cw = Math.max(2, Math.round(w * dpr));
       const ch = Math.max(2, Math.round(h * dpr));
       if (m.canvas.width !== cw) m.canvas.width = cw;
@@ -463,6 +577,7 @@ function tick(now: number) {
 
   // Low-frequency warmup right after mount so async fonts/images settle cleanly.
   if (now - lastObservedLayoutTick < 400) keepRunning = true;
+  if (settling) keepRunning = true;
 
   if (keepRunning && mirrors.size > 0) {
     raf = requestAnimationFrame(tick);
@@ -528,6 +643,7 @@ function attachMirror(
       mirrors.delete(m);
       resizeObserver?.unobserve(glass);
       getSharedLensRenderer()?.releaseKey(m.id);
+      releaseGpuSceneMirror(m.id);
       glass.removeAttribute(MIRROR_ATTR);
       glass.removeAttribute(MIRROR_MODE_ATTR);
       wrap.remove();
