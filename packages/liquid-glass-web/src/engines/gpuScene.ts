@@ -14,7 +14,8 @@
  *
  * A mirror uses the Canvas 2D `scenePainter` instead when this path cannot reproduce what it
  * would: explicit `data-lgw-backdrop` media, glass inside its own scene, overlays stacked
- * between the scene and the glass, `mix-blend-mode`, or cross-origin pixels.
+ * between the scene and the glass, `mix-blend-mode`, or cross-origin pixels. It also does while
+ * the item shader compiles on first use, so the first frame that shows glass doesn't wait for it.
  */
 
 import type { Box } from "../core/backdrop.ts";
@@ -22,7 +23,7 @@ import { DisplayList } from "../core/displayList.ts";
 import { getGlassTelemetry, GLASS_TELEMETRY_COUNTER } from "../core/telemetry.ts";
 import { GpuAtlas } from "./gpu/atlas.ts";
 import { createTarget, deleteTarget, type GL, type Target } from "./gpu/gl.ts";
-import { ItemPainter } from "./gpu/itemPainter.ts";
+import { ItemPainter, startItemProgram } from "./gpu/itemPainter.ts";
 import { type CaptureOutcome, SceneCapture } from "./sceneCapture.ts";
 import { findExplicitBackdrop, findInterveningOverlays } from "./scenePainter.ts";
 
@@ -76,6 +77,10 @@ interface StageState {
 interface Host {
   readonly gl: GL;
   readonly atlas: GpuAtlas;
+  /** The item shader: not asked for yet, compiling in the background, or ready to use. */
+  program: "idle" | "compiling" | "ready";
+  /** Called when the compile finishes, so waiting mirrors redraw on the GPU scene. */
+  onCompiled: (() => void) | null;
 }
 
 let host: Host | null = null;
@@ -95,12 +100,62 @@ function ensureHost(gl: GL): Host | null {
   eligibility.clear();
   painted.clear();
   try {
-    host = { gl, atlas: new GpuAtlas(gl) };
+    host = { gl, atlas: new GpuAtlas(gl), program: "idle", onCompiled: null };
   } catch {
     host = null;
   }
   exposeStats();
   return host;
+}
+
+/**
+ * Whether the item program has compiled. Until then mirrors keep the Canvas 2D scene painter:
+ * compiling it, waiting for it and walking the whole scene inside the first frame that showed
+ * glass stalled that frame 642-773 ms in Firefox (395 ms before the GPU scene). Firefox has no
+ * KHR_parallel_shader_compile, but a fence polled between tasks costs ~0 ms there and signals
+ * when the compile is done (119-146 ms); then the link check waits 0 ms.
+ */
+function compiled(h: Host, onReady: () => void): boolean {
+  if (h.program === "ready") return true;
+  h.onCompiled = onReady;
+  if (h.program === "compiling") return false;
+  h.program = "compiling";
+  const done = () => {
+    h.program = "ready";
+    const ready = h.onCompiled;
+    h.onCompiled = null;
+    ready?.();
+  };
+  // Submit after this frame's copies: Firefox runs a context's GL commands one at a time on its
+  // GPU process, so a compile queued before them made this frame's copies wait for it.
+  setTimeout(() => {
+    if (host !== h || h.gl.isContextLost()) return;
+    let fence: WebGLSync | null = null;
+    try {
+      startItemProgram(h.gl);
+      fence = h.gl.fenceSync(h.gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      h.gl.flush();
+    } catch {
+      fence = null;
+    }
+    if (!fence) {
+      // Can't tell when it is done: let the stage wait for it, as before.
+      done();
+      return;
+    }
+    const sync = fence;
+    const poll = () => {
+      if (host !== h || h.gl.isContextLost()) return;
+      if (h.gl.getSyncParameter(sync, h.gl.SYNC_STATUS) !== h.gl.SIGNALED) {
+        setTimeout(poll, 16);
+        return;
+      }
+      h.gl.deleteSync(sync);
+      done();
+    };
+    setTimeout(poll, 16);
+  }, 0);
+  return false;
 }
 
 function eligible(req: GpuSceneRequest, scene: HTMLElement): boolean {
@@ -228,6 +283,7 @@ export function prepareGpuSceneBackdrop(req: GpuSceneRequest): GpuSceneBackdrop 
   if (!eligible(req, scene)) return null;
   const h = ensureHost(gl);
   if (!h) return null;
+  if (!compiled(h, req.onAsyncLoad)) return null;
   sweep(req.frame);
   const state = stageFor(h, stage, scene, req.onAsyncLoad);
   if (!state) return null;

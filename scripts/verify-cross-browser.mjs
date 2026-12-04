@@ -11,7 +11,8 @@
 //   7. Lab Ribbon (inline <svg>) — bends in WebKit & Firefox!
 //   8. Lab Plasma (live <canvas>) + moving-glass frame timing (< 65 ms vs 105 ms CPU SVG baseline)!
 //   9. Tier 2 GPU scene (Phase 2): G1 12 glass surfaces over a scrolling feed walk the DOM 0 times
-//      per scroll frame; G2 untouched controls copy nothing while one animates, and idle is 0;
+//      per scroll frame, and on a cold browser the first frame that paints glass waits on no
+//      GPU-scene shader compile or scene walk; G2 untouched controls copy nothing while one animates, and idle is 0;
 //      G3 the atlas stays within 32 MiB over a 200+ item scroll and text has no fringe; G5 stacking,
 //      sticky and nested scrollers match what the engine itself renders behind the glass.
 //  10. Phone taps on the tab bar (Chrome phone emulation at 60 fps; same motion code as iOS): a tap
@@ -874,6 +875,107 @@ async function verifyPhoneTaps() {
   );
 }
 
+// G1, first frame: on a cold browser (no compiled shaders), the first frame that paints Tier 2
+// glass must not also compile the GPU scene's shader and walk the whole scene. Phase 2 did both
+// in that frame: Firefox stalled it 642-773 ms, against 395 ms before. Counts waits, not wall
+// time, per animation frame: item-shader compile/link/status calls, `tier2.capture`, and
+// `tier2.copy` (Firefox's copy reads the GL canvas back, so it waits for any compile queued
+// before it; 19-36 ms in that frame without one).
+async function verifyFirstGlassFrame(engineName, browser) {
+  const page = await (await browser.newContext({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 })).newPage();
+  await page.addInitScript(() => {
+    let tel = null;
+    Object.defineProperty(window, "__lgwTelemetry", {
+      configurable: true,
+      get: () => tel,
+      set: (v) => {
+        tel = v;
+        v.setEnabled(true);
+      },
+    });
+    const GL = WebGL2RenderingContext.prototype;
+    const item = new WeakSet();
+    let itemMs = 0;
+    const origSource = GL.shaderSource;
+    GL.shaderSource = function (shader, src) {
+      if (src.includes("clipCoverage") || src.includes("aRect")) item.add(shader);
+      return origSource.call(this, shader, src);
+    };
+    const origAttach = GL.attachShader;
+    GL.attachShader = function (program, shader) {
+      if (item.has(shader)) item.add(program);
+      return origAttach.call(this, program, shader);
+    };
+    for (const name of ["compileShader", "linkProgram", "getShaderParameter", "getProgramParameter"]) {
+      const orig = GL[name];
+      GL[name] = function (target, ...rest) {
+        const t0 = performance.now();
+        try {
+          return orig.call(this, target, ...rest);
+        } finally {
+          if (item.has(target)) itemMs += performance.now() - t0;
+        }
+      };
+    }
+    window.__firstGlass = [];
+    const t0 = performance.now();
+    let last = 0;
+    let prev = {};
+    const grew = (snap, key) => (snap[key]?.count ?? 0) - (prev[key]?.count ?? 0);
+    const loop = () => {
+      const now = performance.now();
+      const snap = tel ? tel.snapshot() : {};
+      if (last) {
+        window.__firstGlass.push({
+          at: Math.round(last - t0),
+          gap: Math.round(now - last),
+          itemMs: +itemMs.toFixed(1),
+          captureMs: +((snap["tier2.capture"]?.ms ?? 0) - (prev["tier2.capture"]?.ms ?? 0)).toFixed(1),
+          copyMs: +((snap["tier2.copy"]?.ms ?? 0) - (prev["tier2.copy"]?.ms ?? 0)).toFixed(1),
+          tier2Frames: grew(snap, "tier2.frame"),
+          sceneDraws: grew(snap, "tier2.sceneDraw"),
+        });
+      }
+      itemMs = 0;
+      prev = snap;
+      last = now;
+      if (now - t0 < 4000) requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  });
+  await page.goto(`${base}/lab?backdrop=feed`, { waitUntil: "networkidle" });
+  await page.waitForTimeout(3500);
+  const frames = await page.evaluate(() => window.__firstGlass);
+  await browser.close();
+  const firstIndex = frames.findIndex((f) => f.tier2Frames > 0);
+  const first = frames[firstIndex];
+  const takeover = frames.find((f, i) => i >= firstIndex && f.sceneDraws > 0);
+  const longestAfter = Math.max(0, ...frames.slice(Math.max(0, firstIndex)).map((f) => f.gap));
+  const detail = first
+    ? JSON.stringify({
+        firstGlassAt: first.at,
+        firstGlassFrameMs: first.gap,
+        itemShaderMs: first.itemMs,
+        captureMs: first.captureMs,
+        copyMs: first.copyMs,
+        gpuSceneAfterMs: takeover ? takeover.at - first.at : null,
+        longestFrameFromFirstGlass: longestAfter,
+      })
+    : "no Tier 2 frame";
+  check(
+    engineName,
+    "G1: the first frame that paints glass waits on no GPU-scene setup (shader + capture + GL copies under 60 ms)",
+    Boolean(first) && first.itemMs + first.captureMs + first.copyMs < 60,
+    detail,
+  );
+  check(
+    engineName,
+    "G1: the GPU scene takes over within 1.5 s of the first glass frame",
+    Boolean(first && takeover) && takeover.at - first.at <= 1500,
+    detail,
+  );
+}
+
 async function verifyTier2Engine(engineName, browser) {
   const ctx = await browser.newContext({
     viewport: { width: 1280, height: 820 },
@@ -1127,6 +1229,7 @@ await verifyPhoneTaps();
 if (webkitPath) {
   console.log(`\nRunning WebKit (${webkitPath})...`);
   await verifyTier2Engine("webkit", await webkit.launch({ executablePath: webkitPath }));
+  await verifyFirstGlassFrame("webkit", await webkit.launch({ executablePath: webkitPath }));
 } else {
   console.log("Skipping WebKit (set WEBKIT_PATH to run).");
 }
@@ -1136,6 +1239,7 @@ await verifyTier2Engine(
   "firefox",
   await firefox.launch({ channel: process.env.FIREFOX_CHANNEL ?? "moz-firefox" }),
 );
+await verifyFirstGlassFrame("firefox", await firefox.launch({ channel: process.env.FIREFOX_CHANNEL ?? "moz-firefox" }));
 
 writeFileSync(path.join(out, "results.json"), JSON.stringify(results, null, 2));
 console.log(`\n${results.length - failures} passed, ${failures} failed. Output: ${out}`);

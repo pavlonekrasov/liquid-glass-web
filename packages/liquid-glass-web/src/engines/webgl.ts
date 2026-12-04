@@ -1,3 +1,8 @@
+/**
+ * Compile and link without asking for any status: a status query waits for the compile (Firefox
+ * compiles on its GPU process, ~100-180 ms per program cold). `checkedProgram` asks once, after
+ * the link, and reports the failing shader's log.
+ */
 function submitProgram(gl: WebGL2RenderingContext, vs: string, fs: string) {
   const shaders: WebGLShader[] = [];
   const make = (type: number, src: string) => {
@@ -5,11 +10,6 @@ function submitProgram(gl: WebGL2RenderingContext, vs: string, fs: string) {
     if (!shader) throw new Error("Failed to allocate WebGL2 shader");
     gl.shaderSource(shader, src);
     gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      const log = gl.getShaderInfoLog(shader) ?? "shader compile error";
-      gl.deleteShader(shader);
-      throw new Error(log);
-    }
     shaders.push(shader);
     return shader;
   };
@@ -47,8 +47,20 @@ export function createProgram(
   vs: string,
   fs: string,
 ): WebGLProgramHandle {
+  return startProgram(gl, vs, fs).finish();
+}
+
+/** Start compiling now; `finish()` waits for whatever is left of the compile, then checks it. */
+export function startProgram(
+  gl: WebGL2RenderingContext,
+  vs: string,
+  fs: string,
+): { finish: () => WebGLProgramHandle } {
   const { p, shaders } = submitProgram(gl, vs, fs);
-  return checkedProgram(gl, p, shaders);
+  let handle: WebGLProgramHandle | null = null;
+  return {
+    finish: () => (handle ??= checkedProgram(gl, p, shaders)),
+  };
 }
 
 export function createTexture(

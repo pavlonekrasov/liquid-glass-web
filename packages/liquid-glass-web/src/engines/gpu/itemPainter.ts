@@ -11,7 +11,7 @@
  */
 
 import { type DisplayList, INSTANCE_FLOATS, type Run } from "../../core/displayList.ts";
-import { createProgram, type WebGLProgramHandle } from "../webgl.ts";
+import { startProgram, type WebGLProgramHandle } from "../webgl.ts";
 import type { GpuAtlas } from "./atlas.ts";
 import { DataTexture, type GL, type Target } from "./gl.ts";
 
@@ -211,16 +211,25 @@ export interface PaintView {
   readonly clear: readonly [number, number, number, number];
 }
 
-/** One compiled item program per context, shared by every stage's painter. */
-const programs = new WeakMap<GL, WebGLProgramHandle>();
+/** One item program per context, shared by every stage's painter. */
+const programs = new WeakMap<GL, { finish: () => WebGLProgramHandle }>();
+
+function pendingItemProgram(gl: GL): { finish: () => WebGLProgramHandle } {
+  let pending = programs.get(gl);
+  if (!pending) {
+    pending = startProgram(gl, ITEMS_VERTEX, ITEMS_FRAGMENT);
+    programs.set(gl, pending);
+  }
+  return pending;
+}
+
+/** Start compiling the item program for this context without waiting for it. */
+export function startItemProgram(gl: GL): void {
+  pendingItemProgram(gl);
+}
 
 function itemProgram(gl: GL): WebGLProgramHandle {
-  let program = programs.get(gl);
-  if (!program) {
-    program = createProgram(gl, ITEMS_VERTEX, ITEMS_FRAGMENT);
-    programs.set(gl, program);
-  }
-  return program;
+  return pendingItemProgram(gl).finish();
 }
 
 export class ItemPainter {
