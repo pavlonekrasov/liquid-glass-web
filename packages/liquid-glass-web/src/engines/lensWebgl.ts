@@ -30,6 +30,11 @@ import { FrostCache } from "./frostCache.ts";
 import type { GpuBackdropTexture } from "./gpuScene.ts";
 import { createProgram, type WebGLProgramHandle } from "./webgl.ts";
 
+/** A slot copy slower than this (ms, averaged over a batch) means the engine reads the GL canvas back per copy. */
+const SLOW_SLOT_COPY_MS = 1;
+/** Batches in a row that must be slow before switching to one staging readback per batch. */
+const SLOW_COPY_BATCHES = 3;
+
 export interface LensRenderParams {
   readonly widthCss: number;
   readonly heightCss: number;
@@ -456,6 +461,14 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
     return unionProg;
   };
 
+  // Firefox re-reads the whole GL canvas on every drawImage from it (~3.9 ms per slot copy,
+  // ~65 ms for 12 surfaces); WebKit copies on the GPU (~0.01 ms). After a few batches that
+  // average over SLOW_SLOT_COPY_MS per copy, read the canvas back once per batch into a 2D
+  // staging canvas and copy the slots from there (~5 ms for 12 surfaces).
+  let stagingCanvas: HTMLCanvasElement | null = null;
+  let stagingCtx: CanvasRenderingContext2D | null = null;
+  let slowCopyBatches = 0;
+
   const getFrostCache = (): FrostCache | null => {
     if (!frostCache && vao && fallbackTex && !gl.isContextLost()) {
       try {
@@ -704,6 +717,19 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
 
       // Stage 3: Copy each packed surface out to its destination canvas in one batched loop.
       const copyT0 = telemetry.enabled ? performance.now() : 0;
+      let copySource: HTMLCanvasElement = glCanvas;
+      if (stagingCanvas && stagingCtx) {
+        if (stagingCanvas.width !== glCanvas.width || stagingCanvas.height !== glCanvas.height) {
+          stagingCanvas.width = glCanvas.width;
+          stagingCanvas.height = glCanvas.height;
+        }
+        stagingCtx.clearRect(0, 0, packed.width, packed.height);
+        stagingCtx.drawImage(glCanvas, 0, 0, packed.width, packed.height, 0, 0, packed.width, packed.height);
+        copySource = stagingCanvas;
+      }
+      const judgeCopies = !stagingCtx && prepared.length >= 3;
+      const judgeT0 = judgeCopies ? performance.now() : 0;
+      let copies = 0;
       for (let i = 0; i < prepared.length; i++) {
         const p = prepared[i];
         const slot = packed.slots[i];
@@ -714,8 +740,18 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
           destCanvas.height = slot.h;
         }
         destCtx.clearRect(0, 0, slot.w, slot.h);
-        destCtx.drawImage(glCanvas, slot.x, slot.y, slot.w, slot.h, 0, 0, slot.w, slot.h);
+        destCtx.drawImage(copySource, slot.x, slot.y, slot.w, slot.h, 0, 0, slot.w, slot.h);
+        copies += 1;
         outcomes[p.jobIndex] = "ok";
+      }
+      if (judgeCopies && copies >= 3) {
+        const perCopyMs = (performance.now() - judgeT0) / copies;
+        slowCopyBatches = perCopyMs > SLOW_SLOT_COPY_MS ? slowCopyBatches + 1 : 0;
+        if (slowCopyBatches >= SLOW_COPY_BATCHES) {
+          stagingCanvas = document.createElement("canvas");
+          stagingCtx = stagingCanvas.getContext("2d");
+          if (!stagingCtx) stagingCanvas = null;
+        }
       }
       if (telemetry.enabled) {
         telemetry.tick(

@@ -368,13 +368,20 @@ async function verifyGpuScene(engineName, page) {
     short.walks === 0 && short.settleWalks <= 1 && short.painterWalks === 0 && short.sceneDraws > 0,
     JSON.stringify({ ...short, stats: undefined }),
   );
-  // Phase 2 replaced the per-mirror scene repaint; copying each surface out of the GL canvas
-  // (Phase 1's blit) moves off the main thread in Phase 3, so it's reported, not gated, here.
+  // Phase 2 replaced the per-mirror scene repaint with a GPU scene draw.
   check(
     engineName,
     "G1: scene work (walks + GPU scene draw) under 2 ms per scroll frame",
     short.sceneMsPerFrame < 2,
     `scene=${short.sceneMsPerFrame} glass=${short.glassMsPerFrame} copy=${short.copyMsPerFrame} ms/frame, p50=${short.p50} p95=${short.p95}`,
+  );
+  // Firefox re-reads the whole GL canvas on every slot copy (~3.9 ms each, ~46-65 ms per frame
+  // for 12 surfaces); WebKit copies on the GPU (~0.01 ms). Either way the copy must stay small.
+  check(
+    engineName,
+    "G1: copying 12 surfaces out of the GL canvas stays under 10 ms per scroll frame",
+    short.copyMsPerFrame < 10,
+    `copy=${short.copyMsPerFrame} glass=${short.glassMsPerFrame} ms/frame`,
   );
 
   // G2: idle is idle, and one control moving touches no other.
