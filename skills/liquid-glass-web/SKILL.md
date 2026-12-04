@@ -149,7 +149,7 @@ The shipped components (`GlassTabBar`, `GlassOrb`, `GlassButton`, `GlassSwitch`,
 
 - **Touch illumination & press yield:** Pressing illuminates glass at the pointer on every optical tier, gently compresses the surface, and yields elastically toward small drags (`GlassSurface`, `GlassOrb`, `GlassButton`), scaled by size so wide bars stay steady.
 - **Velocity stretch, momentum & interruption:** Dragging or flicking `GlassTabBar`, `GlassSwitch`, and `GlassSlider` stretches along the travel axis, projects flick velocity on release, rubber-bands softly past track edges, and carries live velocity when interrupted mid-flight.
-- **Restraint & accessibility:** Keyboard navigation stays crisp with no bounce or lifted lens, and `prefers-reduced-motion` switches to instant/calm transitions automatically. Tune motion through the `motion` prop instead of wrapping glass in competing CSS `transform` transitions.
+- **Restraint & accessibility:** Keyboard navigation stays crisp with no bounce or lifted lens, and `prefers-reduced-motion` switches to calm transitions automatically: no bounce, lift or stretch, while selections still slide on a spring that doesn't overshoot. Tune motion through the `motion` prop instead of wrapping glass in competing CSS `transform` transitions.
 
 ## Grouping for `smin` Liquid Meniscus Fusion
 

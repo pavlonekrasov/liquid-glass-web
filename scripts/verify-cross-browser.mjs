@@ -14,6 +14,10 @@
 //      per scroll frame; G2 untouched controls copy nothing while one animates, and idle is 0;
 //      G3 the atlas stays within 32 MiB over a 200+ item scroll and text has no fringe; G5 stacking,
 //      sticky and nested scrollers match what the engine itself renders behind the glass.
+//  10. Phone taps on the tab bar (Chrome phone emulation at 60 fps; same motion code as iOS): a tap
+//      whose finger drifts 6 px glides instead of teleporting, and Reduce Motion still moves the
+//      pill on a critically damped spring, with no loupe, lift or stretch. A drag that starts away
+//      from the pill glides to the finger, then tracks it exactly.
 //
 // Usage:
 //   BASE_URL=http://127.0.0.1:3012 WEBKIT_PATH=... node scripts/verify-cross-browser.mjs
@@ -710,6 +714,159 @@ async function verifyChrome() {
   );
 }
 
+// Taps one tab with a synthetic finger (pointerType "touch") that drifts `drift` px between
+// down and up, and records the selection pill on every frame until it settles. With `holdMs`
+// the finger stays down and still that long, then reports how far the pill sits from it.
+async function recordPhoneTabTap(page, drift, holdMs = 0) {
+  await page.locator(".lgw-tabbar").first().scrollIntoViewIfNeeded();
+  await waitFrames(page, 10);
+  return page.evaluate(async ({ drift, holdMs }) => {
+    const bar = document.querySelector(".lgw-tabbar");
+    const loupe = bar.closest(".lgw-tabbar-wrap")?.querySelector(".lgw-loupe");
+    const tabs = [...bar.querySelectorAll(".lgw-tabbar__track > .lgw-tab")];
+    const thumb = bar.querySelector(".lgw-tabbar__thumb");
+    const active = tabs.findIndex((t) => t.classList.contains("is-active"));
+    const target = active <= 1 ? active + 2 : active - 2; // always two tabs of travel
+    const pose = () => {
+      const m = /translate3d\((-?[\d.]+)px[^)]*\)\s*scale\((-?[\d.]+),\s*(-?[\d.]+)\)/.exec(thumb.style.transform);
+      return { x: m ? +m[1] : NaN, sx: m ? +m[2] : NaN, sy: m ? +m[3] : NaN, loupe: +(loupe?.style.opacity || 0) };
+    };
+    const frames = [];
+    let recording = true;
+    const loop = () => {
+      frames.push(pose());
+      if (recording) requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+    const frame = () => new Promise((r) => requestAnimationFrame(r));
+    await frame();
+    const r = tabs[target].getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    const ev = (type, cx, buttons) =>
+      new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        pointerId: 21,
+        pointerType: "touch",
+        isPrimary: true,
+        clientX: cx,
+        clientY: y,
+        button: 0,
+        buttons,
+      });
+    tabs[target].dispatchEvent(ev("pointerdown", x, 1));
+    await frame();
+    if (drift) {
+      tabs[target].dispatchEvent(ev("pointermove", x + drift / 2, 1));
+      await frame();
+      tabs[target].dispatchEvent(ev("pointermove", x + drift, 1));
+      await frame();
+    }
+    let heldGap = null;
+    if (holdMs) {
+      await new Promise((done) => setTimeout(done, holdMs));
+      const t = thumb.getBoundingClientRect();
+      heldGap = +Math.abs(t.left + t.width / 2 - (x + drift)).toFixed(2);
+    }
+    tabs[target].dispatchEvent(ev("pointerup", x + drift, 0));
+    tabs[target].click();
+    await new Promise((done) => setTimeout(done, 1200));
+    recording = false;
+    let maxStep = 0;
+    let movingFrames = 0;
+    for (let i = 1; i < frames.length; i++) {
+      const d = Math.abs(frames[i].x - frames[i - 1].x);
+      if (d > 0.05) movingFrames++;
+      maxStep = Math.max(maxStep, d);
+    }
+    const xs = frames.map((f) => f.x);
+    return {
+      selected: tabs[target].classList.contains("is-active"),
+      heldGap,
+      travel: +(Math.max(...xs) - Math.min(...xs)).toFixed(1),
+      maxStep: +maxStep.toFixed(1),
+      // Share of the whole trip covered by the single biggest frame: ~1 for a teleport.
+      jumpShare: +(maxStep / Math.max(1, Math.max(...xs) - Math.min(...xs))).toFixed(3),
+      movingFrames,
+      peakLoupe: Math.max(...frames.map((f) => f.loupe)),
+      maxScaleOff: +Math.max(...frames.map((f) => Math.max(Math.abs(f.sx - 1), Math.abs(f.sy - 1)))).toFixed(3),
+    };
+  }, { drift, holdMs });
+}
+
+async function verifyPhoneTaps() {
+  const browser = await chromium.launch({ channel: process.env.CHANNEL || "chrome", headless: true });
+  const phone = async (reducedMotion) => {
+    const ctx = await browser.newContext({
+      viewport: { width: 393, height: 852 },
+      deviceScaleFactor: 3,
+      hasTouch: true,
+      isMobile: true,
+      reducedMotion,
+    });
+    const page = await ctx.newPage();
+    await page.goto(`${base}/`, { waitUntil: "networkidle" });
+    await waitFrames(page, 30);
+    return page;
+  };
+
+  // A teleport covers ~all of the trip in one frame (jumpShare ~1); the spring's biggest frame is ~0.11.
+  const normal = await phone("no-preference");
+  const clean = await recordPhoneTabTap(normal, 0);
+  const drifted = await recordPhoneTabTap(normal, 6);
+  // Past the 10 px touch slop the touch becomes a drag that starts two tabs away from the pill.
+  const dragged = await recordPhoneTabTap(normal, 14, 600);
+  const reducedPage = await phone("reduce");
+  const reduced = await recordPhoneTabTap(reducedPage, 0);
+  const reducedDrag = await recordPhoneTabTap(reducedPage, 14, 600);
+  await browser.close();
+
+  check(
+    "chrome-phone",
+    "Plain tap still flies with the lifted loupe",
+    clean.selected && clean.peakLoupe > 0.3 && clean.jumpShare <= 0.35,
+    JSON.stringify(clean),
+  );
+  check(
+    "chrome-phone",
+    "Tap whose finger drifts 6 px glides to the tab instead of teleporting (biggest frame <= 35% of the trip)",
+    drifted.selected && drifted.jumpShare <= 0.35,
+    JSON.stringify(drifted),
+  );
+  check(
+    "chrome-phone",
+    "Drag that starts two tabs away glides to the finger (biggest frame <= 35% of the trip)",
+    dragged.selected && dragged.jumpShare <= 0.35,
+    JSON.stringify(dragged),
+  );
+  check(
+    "chrome-phone",
+    "A finger held still mid-drag has the pill caught up under it (<= 1 px)",
+    dragged.heldGap !== null && dragged.heldGap <= 1 && reducedDrag.heldGap !== null && reducedDrag.heldGap <= 1,
+    `normal=${dragged.heldGap} reduced=${reducedDrag.heldGap}`,
+  );
+  check(
+    "chrome-phone",
+    "Reduce Motion drag start glides too (biggest frame <= 35% of the trip)",
+    reducedDrag.selected && reducedDrag.jumpShare <= 0.35,
+    JSON.stringify(reducedDrag),
+  );
+  check(
+    "chrome-phone",
+    "Reduce Motion still moves the pill (>= 10 frames, biggest frame <= 35% of the trip)",
+    reduced.selected && reduced.movingFrames >= 10 && reduced.jumpShare <= 0.35,
+    JSON.stringify(reduced),
+  );
+  check(
+    "chrome-phone",
+    "Reduce Motion shows no loupe, lift or stretch (scale stays 1)",
+    reduced.peakLoupe === 0 && reduced.maxScaleOff <= 0.002,
+    JSON.stringify(reduced),
+  );
+}
+
 async function verifyTier2Engine(engineName, browser) {
   const ctx = await browser.newContext({
     viewport: { width: 1280, height: 820 },
@@ -958,6 +1115,7 @@ async function verifyTier2Engine(engineName, browser) {
 }
 
 await verifyChrome();
+await verifyPhoneTaps();
 
 if (webkitPath) {
   console.log(`\nRunning WebKit (${webkitPath})...`);

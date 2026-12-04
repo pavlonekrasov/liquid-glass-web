@@ -387,6 +387,32 @@ export function GlassSwitch({
       return;
     }
 
+    if (transitionMode === "reduced") {
+      // Reduce Motion: no lift or stretch, but the thumb and fill still move on the
+      // critically damped snappy spring instead of jumping.
+      live.current.vx = 0;
+      live.current.lift = 0;
+      live.current.stretchX = 1;
+      live.current.stretchY = 1;
+      anims.current = [
+        animate(startCx, targetCx, {
+          ...springs.snappy,
+          onUpdate: (v) => {
+            live.current.cx = v;
+            live.current.fill = clamp01((v - OFF_CX) / TRAVEL_X);
+            paint();
+          },
+          onComplete: () => {
+            live.current.cx = targetCx;
+            live.current.fill = targetFill;
+            paint();
+          },
+        }),
+      ];
+      paint();
+      return;
+    }
+
     if (pressed) {
       anims.current = [
         animate(startLift, 1, {

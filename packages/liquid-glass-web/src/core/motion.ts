@@ -22,7 +22,7 @@ export interface GlassDeformationProfile {
 }
 
 export type InteractionSource = "pointer" | "keyboard" | "programmatic";
-export type GlassTransitionMode = "instant" | "snappy-no-loupe" | "full-liquid";
+export type GlassTransitionMode = "instant" | "reduced" | "snappy-no-loupe" | "full-liquid";
 
 /** SwiftUI-aligned Liquid Glass spring characters. */
 export type GlassMotionPreset = "snappy" | "smooth" | "bouncy";
@@ -206,12 +206,16 @@ export function tapFlightBell(progress: number, exponent = 0.85): number {
   return Math.pow(Math.sin(Math.PI * p), exp);
 }
 
-/** Motion policy for prefers-reduced-motion and keyboard input. */
+/**
+ * Motion policy for prefers-reduced-motion and keyboard input. Reduce Motion gets "reduced",
+ * not "instant": the HIG asks to tighten springs and drop bounce, zoom and depth, not to delete
+ * the transition. Lift, press and stretch snap; position still moves on the critically damped spring.
+ */
 export function resolveGlassTransitionMode(
   source: InteractionSource,
   reducedMotion: boolean,
 ): GlassTransitionMode {
-  if (reducedMotion) return "instant";
+  if (reducedMotion) return "reduced";
   if (source === "keyboard") return "snappy-no-loupe";
   return "full-liquid";
 }

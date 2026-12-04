@@ -86,6 +86,10 @@ export interface GlassTabBarProps extends GlassMaterialProps {
 const TAP_LOUPE_PEAK_NEAR = 0.62;
 const TAP_LOUPE_PEAK_FAR = 0.78;
 const HANDOFF_HI = 0.34;
+/* How far a finger may drift before a tap becomes a drag: UIKit's long press allows 10 pt
+   (UILongPressGestureRecognizer.allowableMovement). A mouse keeps the 4 px threshold. */
+const TOUCH_SLOP_PX = 10;
+const MOUSE_SLOP_PX = 4;
 const HANDOFF_LO = 0.02;
 const CUTOUT_W = 960;
 const CUTOUT_H = 200;
@@ -428,6 +432,8 @@ export function GlassTabBar({
     pointerId: -1,
     startX: 0,
     grabOffsetX: 0,
+    /** Gap between pill and finger when a drag starts; springs to 0 so the pill glides to the finger. */
+    catchUpX: 0,
     moved: false,
     lastX: 0,
     lastTime: 0,
@@ -779,6 +785,35 @@ export function GlassTabBar({
         return;
       }
 
+      if (transitionMode === "reduced") {
+        // Reduce Motion: lift, press, stretch and lean snap as before, but the pill still
+        // slides on the critically damped snappy spring, so a selection reads as a move.
+        live.current.vx = 0;
+        live.current.barLeanX = 0;
+        live.current.lift = targetLift;
+        live.current.stretchX = 1;
+        live.current.stretchY = 1;
+        live.current.pressGain = targetPress;
+        anims.current = [
+          animate(live.current.cx, targetCx, {
+            ...springs.snappy,
+            onUpdate: (v) => {
+              live.current.cx = v;
+              paintIndicators();
+            },
+          }),
+          animate(live.current.w, targetW, {
+            ...springs.snappy,
+            onUpdate: (v) => {
+              live.current.w = v;
+              paintIndicators();
+            },
+          }),
+        ];
+        paintIndicators();
+        return;
+      }
+
       const incomingVelocity =
         Math.abs(releaseVelocity) > 40
           ? releaseVelocity
@@ -1046,6 +1081,7 @@ export function GlassTabBar({
       startX: e.clientX,
       grabOffsetX:
         live.current.lift > 0.25 && Math.abs(deltaFromLoupe) <= 64 ? deltaFromLoupe : 0,
+      catchUpX: 0,
       moved: false,
       lastX: e.clientX,
       lastTime: performance.now(),
@@ -1100,6 +1136,43 @@ export function GlassTabBar({
     };
   };
 
+  // Puts the lifted pill at the finger, plus whatever catch-up gap is still closing.
+  const placeScrubPill = (clientX: number): boolean => {
+    const s = scrubRef.current;
+    const wrap = wrapRef.current;
+    if (!wrap) return false;
+    const rawCx = clientX - wrap.getBoundingClientRect().left + s.grabOffsetX + s.catchUpX;
+
+    const firstM = measureTab(0);
+    const lastM = measureTab(items.length - 1);
+    if (!firstM || !lastM) return false;
+
+    const overshoot =
+      rawCx < firstM.cx ? rawCx - firstM.cx : rawCx > lastM.cx ? rawCx - lastM.cx : 0;
+    const clampedCx =
+      rawCx < firstM.cx
+        ? firstM.cx + rubberband(rawCx - firstM.cx, GLASS_PHYSICS.tabRubberbandDim)
+        : rawCx > lastM.cx
+          ? lastM.cx + rubberband(rawCx - lastM.cx, GLASS_PHYSICS.tabRubberbandDim)
+          : rawCx;
+
+    const nearest = nearestTabIndex(clampedCx);
+    const nearestM = measureTab(nearest);
+    if (!nearestM) return false;
+    s.targetIdx = nearest;
+    setPreviewTab(nearest);
+
+    live.current.cx = clampedCx;
+    live.current.barLeanX =
+      overshoot !== 0 && !stage.reducedMotion && config.interactive && config.motion.elasticity > 0
+        ? rubberband(overshoot, 3.5 * Math.min(1.15, config.motion.elasticity), 0.18)
+        : 0;
+    live.current.w = nearestM.w;
+    live.current.h = nearestM.h;
+    live.current.trackLeft = nearestM.trackLeft;
+    return true;
+  };
+
   const onTrackPointerMove = (e: PointerEvent<HTMLDivElement>) => {
     const s = scrubRef.current;
     if (!s.active || s.pointerId !== e.pointerId) return;
@@ -1111,7 +1184,7 @@ export function GlassTabBar({
     live.current.touchY = e.clientY;
 
     const dx = e.clientX - s.startX;
-    if (!s.moved && Math.abs(dx) > 4) {
+    if (!s.moved && Math.abs(dx) > (e.pointerType === "mouse" ? MOUSE_SLOP_PX : TOUCH_SLOP_PX)) {
       s.moved = true;
       setScrubbing(true);
       try {
@@ -1142,30 +1215,25 @@ export function GlassTabBar({
         live.current.lift = 1.0;
         live.current.pressGain = stage.reducedMotion ? 1.0 : pillDeform.pressOpticalGain;
       }
+      // Start from where the pill is and close the gap to the finger on the critically damped
+      // spring instead of jumping there; once closed, the pill tracks the finger exactly.
+      const gap = live.current.cx - (e.clientX - wrap.getBoundingClientRect().left + s.grabOffsetX);
+      if (Math.abs(gap) > 0.5) {
+        s.catchUpX = gap;
+        anims.current.push(
+          animate(gap, 0, {
+            ...config.motion.springs.snappy,
+            onUpdate: (v) => {
+              s.catchUpX = v;
+              if (s.active && s.moved && placeScrubPill(s.lastX)) paintIndicators();
+            },
+          }),
+        );
+      }
     }
     if (!s.moved) return;
 
-    const wrapRect = wrap.getBoundingClientRect();
-    const rawCx = e.clientX - wrapRect.left + s.grabOffsetX;
-
-    const firstM = measureTab(0);
-    const lastM = measureTab(items.length - 1);
-    if (!firstM || !lastM) return;
-
-    const overshoot =
-      rawCx < firstM.cx ? rawCx - firstM.cx : rawCx > lastM.cx ? rawCx - lastM.cx : 0;
-    const clampedCx =
-      rawCx < firstM.cx
-        ? firstM.cx + rubberband(rawCx - firstM.cx, GLASS_PHYSICS.tabRubberbandDim)
-        : rawCx > lastM.cx
-          ? lastM.cx + rubberband(rawCx - lastM.cx, GLASS_PHYSICS.tabRubberbandDim)
-          : rawCx;
-
-    const nearest = nearestTabIndex(clampedCx);
-    const nearestM = measureTab(nearest);
-    if (!nearestM) return;
-    s.targetIdx = nearest;
-    setPreviewTab(nearest);
+    if (!placeScrubPill(e.clientX)) return;
 
     const now = performance.now();
     const dt = Math.max(8, now - s.lastTime);
@@ -1179,14 +1247,6 @@ export function GlassTabBar({
     s.lastX = e.clientX;
     s.lastTime = now;
 
-    live.current.cx = clampedCx;
-    live.current.barLeanX =
-      overshoot !== 0 && !stage.reducedMotion && config.interactive && config.motion.elasticity > 0
-        ? rubberband(overshoot, 3.5 * Math.min(1.15, config.motion.elasticity), 0.18)
-        : 0;
-    live.current.w = nearestM.w;
-    live.current.h = nearestM.h;
-    live.current.trackLeft = nearestM.trackLeft;
     live.current.stretchX = 1 + stretch;
     live.current.stretchY = 1 - stretch * pillDeform.crossAxisRatio;
     paintIndicators();
@@ -1199,11 +1259,13 @@ export function GlassTabBar({
     scrubCleanupRef.current = null;
     const wasMoved = s.moved;
     const vx = wasMoved ? s.vxPxPerSec : 0;
-    const projectedCx = live.current.cx + (wasMoved ? projectMomentum(vx) : 0);
+    // Choose by the finger, not the pill: a quick flick may end before the pill catches up.
+    const projectedCx = live.current.cx - s.catchUpX + (wasMoved ? projectMomentum(vx) : 0);
     const chosen = wasMoved ? nearestTabIndex(projectedCx) : s.targetIdx;
 
     s.active = false;
     s.moved = false;
+    s.catchUpX = 0;
     s.vxPxPerSec = 0;
     releaseVelocityRef.current = vx;
     setBarPressed(false);

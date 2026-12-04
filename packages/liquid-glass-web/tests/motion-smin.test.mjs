@@ -84,7 +84,9 @@ test("size-proportional liquid deformation, rubberband, momentum, and tapFlightB
   assert.equal(tapFlightBell(1), 0);
   near(tapFlightBell(0.5), 1.0, 1e-6, "tapFlightBell peak");
 
-  assert.equal(resolveGlassTransitionMode("pointer", true), "instant");
+  // Reduce Motion replaces motion instead of deleting it (HIG: tighten springs, no bounce or depth).
+  assert.equal(resolveGlassTransitionMode("pointer", true), "reduced");
+  assert.equal(resolveGlassTransitionMode("keyboard", true), "reduced");
   assert.equal(resolveGlassTransitionMode("keyboard", false), "snappy-no-loupe");
   assert.equal(resolveGlassTransitionMode("pointer", false), "full-liquid");
 });
