@@ -15,7 +15,8 @@
  * A mirror uses the Canvas 2D `scenePainter` instead when this path cannot reproduce what it
  * would: explicit `data-lgw-backdrop` media, glass inside its own scene, overlays stacked
  * between the scene and the glass, `mix-blend-mode`, or cross-origin pixels. It also does while
- * the item shader compiles on first use, so the first frame that shows glass doesn't wait for it.
+ * the item shader compiles on first use, so the first frame that shows glass doesn't wait for it,
+ * and while a stage's first capture is still being spread over the tasks between frames.
  */
 
 import type { Box } from "../core/backdrop.ts";
@@ -54,6 +55,8 @@ export interface GpuSceneRequest {
   readonly frame: number;
   readonly gl: GL | null;
   readonly onAsyncLoad: () => void;
+  /** Redraw the mirrors without a recapture: a stage's first capture finished between frames. */
+  readonly onReady: () => void;
 }
 
 interface StageState {
@@ -72,6 +75,10 @@ interface StageState {
   offsets: Float32Array;
   offsetsSig: string;
   liveFrame: number;
+  /** The first capture is running between frames (see `warmed`). */
+  warming: boolean;
+  /** The newest request for this stage, for the first capture's scale, epoch and callback. */
+  request: GpuSceneRequest;
 }
 
 interface Host {
@@ -177,7 +184,7 @@ function eligible(req: GpuSceneRequest, scene: HTMLElement): boolean {
   return ok;
 }
 
-function stageFor(h: Host, stage: HTMLElement, scene: HTMLElement, onAsyncLoad: () => void): StageState | null {
+function stageFor(h: Host, stage: HTMLElement, scene: HTMLElement, req: GpuSceneRequest): StageState | null {
   const existing = stages.get(stage);
   if (existing && existing.scene === scene) return existing;
   if (existing) disposeStage(existing);
@@ -194,7 +201,7 @@ function stageFor(h: Host, stage: HTMLElement, scene: HTMLElement, onAsyncLoad: 
       stage,
       scene,
       list,
-      capture: new SceneCapture(stage, scene, h.atlas, list, onAsyncLoad),
+      capture: new SceneCapture(stage, scene, h.atlas, list, req.onAsyncLoad),
       painter,
       epoch: -1,
       scale: 0,
@@ -205,6 +212,8 @@ function stageFor(h: Host, stage: HTMLElement, scene: HTMLElement, onAsyncLoad: 
       offsets: new Float32Array(4),
       offsetsSig: "",
       liveFrame: 0,
+      warming: false,
+      request: req,
     };
     stages.set(stage, state);
     return state;
@@ -219,6 +228,69 @@ function disposeStage(state: StageState): void {
     state.capture.dispose();
     state.painter.dispose();
   }
+}
+
+/** Most ms one task of a stage's first capture spends drawing bitmaps. */
+const WARM_SLICE_MS = 8;
+
+/**
+ * Run `step` between frames, with a time budget in ms: in idle time where the browser has
+ * `requestIdleCallback` (with a 250 ms timeout, as Glass-HQ/liquid-glass (MIT) schedules its
+ * capture in `packages/liquid-glass/src/capture/index.ts`), else in a task right after the next
+ * frame. Safari has no idle callback; Glass-HQ's 50 ms timer there, one per slice, put the
+ * switch-over 1.3-1.75 s after the first glass frame in WebKit.
+ */
+function betweenFrames(step: (budgetMs: number) => void): void {
+  if (typeof requestIdleCallback === "function") {
+    requestIdleCallback((deadline) => step(Math.min(WARM_SLICE_MS, Math.max(2, deadline.timeRemaining()))), {
+      timeout: 250,
+    });
+  } else {
+    requestAnimationFrame(() => setTimeout(() => step(WARM_SLICE_MS), 0));
+  }
+}
+
+/**
+ * Whether the stage has been captured. Its first capture rasterises every bitmap (~40 text,
+ * gradient and icon bitmaps on /lab): run in the frame that switched over, it took 129-215 ms
+ * in Firefox. So it runs between frames instead: one task walks the scene (new bitmaps are
+ * queued), then tasks draw and upload them for a few ms each. Mirrors keep the scene painter
+ * meanwhile and switch over, without another walk, once the queue is empty.
+ */
+function warmed(state: StageState, req: GpuSceneRequest): boolean {
+  if (state.outcome) return true;
+  state.request = req;
+  if (state.warming) return false;
+  state.warming = true;
+  let walked: { outcome: CaptureOutcome; epoch: number; scale: number; deltas: Float32Array } | null = null;
+  const step = (budgetMs: number) => {
+    if (stages.get(state.stage) !== state) return; // disposed, or a new context started over
+    if (!host || host.gl.isContextLost()) {
+      state.warming = false; // let the next request try again
+      return;
+    }
+    const latest = state.request;
+    let outcome: CaptureOutcome;
+    if (!walked) {
+      outcome = state.capture.capture(latest.dpr, true);
+      walked = { outcome, epoch: latest.captureEpoch, scale: latest.dpr, deltas: state.capture.scrollDeltas() };
+    } else {
+      const unsupported = state.capture.drain(budgetMs);
+      outcome = unsupported ? { ...walked.outcome, supported: false, reason: unsupported, items: 0 } : walked.outcome;
+    }
+    if (outcome.supported && state.capture.queued > 0) {
+      betweenFrames(step);
+      return;
+    }
+    state.outcome = outcome;
+    state.epoch = walked.epoch;
+    state.scale = walked.scale;
+    state.deltasAtCapture = walked.deltas;
+    state.warming = false;
+    latest.onReady();
+  };
+  betweenFrames(step);
+  return false;
 }
 
 /** Largest distance any scroller moved between two delta snapshots of the same capture. */
@@ -285,8 +357,8 @@ export function prepareGpuSceneBackdrop(req: GpuSceneRequest): GpuSceneBackdrop 
   if (!h) return null;
   if (!compiled(h, req.onAsyncLoad)) return null;
   sweep(req.frame);
-  const state = stageFor(h, stage, scene, req.onAsyncLoad);
-  if (!state) return null;
+  const state = stageFor(h, stage, scene, req);
+  if (!state || !warmed(state, req)) return null;
   const outcome = advance(state, req);
   // Nothing drawn: the scene painter decides, as it does when it paints no layer.
   if (!outcome?.supported || outcome.items === 0) return null;

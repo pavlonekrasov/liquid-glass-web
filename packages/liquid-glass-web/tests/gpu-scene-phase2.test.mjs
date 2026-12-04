@@ -443,3 +443,42 @@ test("SceneCapture hands a stage to the scene painter when this capture alone ov
   assert.equal(capture.place("c", 10, 10, {}, undefined), null);
   assert.equal(capture.unsupported, "atlas-full");
 });
+
+test("SceneCapture's deferred capture keeps new bitmaps out of the atlas until drained, one budget at a time", async () => {
+  const { SceneCapture } = await import("../src/engines/sceneCapture.ts");
+  const { DisplayList } = await import("../src/core/displayList.ts");
+  const atlas = new FullAtlas(8);
+  const capture = new SceneCapture({}, {}, atlas, new DisplayList(), () => {});
+  capture.stamp = 1;
+  capture.defer = true;
+  const a = capture.upload("a", 10, 10, {});
+  const b = capture.upload("b", 10, 10, {});
+  capture.defer = false;
+  assert.ok(a && b && a.id !== b.id, "the display list gets bitmap ids during the walk");
+  assert.equal(atlas.placed.size, 0, "nothing uploaded during the walk");
+  assert.equal(capture.queued, 2);
+  assert.ok(a.provisional, "an undrawn bitmap is redone by any capture that comes first");
+  assert.equal(capture.drain(0), "");
+  assert.equal(atlas.placed.size, 1, "a spent budget still draws one bitmap");
+  assert.equal(capture.drain(1000), "");
+  assert.equal(capture.queued, 0);
+  assert.deepEqual([...atlas.placed], [a.id, b.id]);
+  assert.ok(!a.provisional && !b.provisional);
+});
+
+test("SceneCapture hands a stage to the scene painter when a drain overflows the atlas", async () => {
+  const { SceneCapture } = await import("../src/engines/sceneCapture.ts");
+  const { DisplayList } = await import("../src/core/displayList.ts");
+  const atlas = new FullAtlas(1);
+  const capture = new SceneCapture({}, {}, atlas, new DisplayList(), () => {});
+  capture.stamp = 1;
+  capture.needsReset = false;
+  capture.defer = true;
+  capture.upload("a", 10, 10, {});
+  capture.upload("b", 10, 10, {});
+  capture.defer = false;
+  assert.equal(capture.drain(1000), "atlas-full");
+  assert.equal(capture.queued, 0, "the rest of the queue is dropped");
+  assert.equal(capture.unsupported, "", "the next capture starts clean");
+  assert.equal(capture.needsReset, true, "and rebuilds the display list");
+});

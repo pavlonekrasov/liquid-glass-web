@@ -12,7 +12,8 @@
 //   8. Lab Plasma (live <canvas>) + moving-glass frame timing (< 65 ms vs 105 ms CPU SVG baseline)!
 //   9. Tier 2 GPU scene (Phase 2): G1 12 glass surfaces over a scrolling feed walk the DOM 0 times
 //      per scroll frame, and on a cold browser the first frame that paints glass waits on no
-//      GPU-scene shader compile or scene walk; G2 untouched controls copy nothing while one animates, and idle is 0;
+//      GPU-scene shader compile or scene walk, and no later frame spends 50 ms on that setup before
+//      the GPU scene takes over (within 1.5 s); G2 untouched controls copy nothing while one animates, and idle is 0;
 //      G3 the atlas stays within 32 MiB over a 200+ item scroll and text has no fringe; G5 stacking,
 //      sticky and nested scrollers match what the engine itself renders behind the glass.
 //  10. Phone taps on the tab bar (Chrome phone emulation at 60 fps; same motion code as iOS): a tap
@@ -880,7 +881,8 @@ async function verifyPhoneTaps() {
 // in that frame: Firefox stalled it 642-773 ms, against 395 ms before. Counts waits, not wall
 // time, per animation frame: item-shader compile/link/status calls, `tier2.capture`, and
 // `tier2.copy` (Firefox's copy reads the GL canvas back, so it waits for any compile queued
-// before it; 19-36 ms in that frame without one).
+// before it; 19-36 ms in that frame without one). The first capture (one walk, then ~40 text,
+// gradient and SVG bitmaps) took 129-215 ms in one frame in Firefox; it is spread over frames.
 async function verifyFirstGlassFrame(engineName, browser) {
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 })).newPage();
   await page.addInitScript(() => {
@@ -951,6 +953,9 @@ async function verifyFirstGlassFrame(engineName, browser) {
   const first = frames[firstIndex];
   const takeover = frames.find((f, i) => i >= firstIndex && f.sceneDraws > 0);
   const longestAfter = Math.max(0, ...frames.slice(Math.max(0, firstIndex)).map((f) => f.gap));
+  // Until the GPU scene takes over, the setup (shader calls + capture work) is spread over frames.
+  const setupFrames = takeover ? frames.slice(firstIndex, frames.indexOf(takeover) + 1) : [];
+  const worstSetupMs = Math.max(0, ...setupFrames.map((f) => +(f.itemMs + f.captureMs).toFixed(1)));
   const detail = first
     ? JSON.stringify({
         firstGlassAt: first.at,
@@ -959,6 +964,7 @@ async function verifyFirstGlassFrame(engineName, browser) {
         captureMs: first.captureMs,
         copyMs: first.copyMs,
         gpuSceneAfterMs: takeover ? takeover.at - first.at : null,
+        worstSetupFrameMs: worstSetupMs,
         longestFrameFromFirstGlass: longestAfter,
       })
     : "no Tier 2 frame";
@@ -966,6 +972,12 @@ async function verifyFirstGlassFrame(engineName, browser) {
     engineName,
     "G1: the first frame that paints glass waits on no GPU-scene setup (shader + capture + GL copies under 60 ms)",
     Boolean(first) && first.itemMs + first.captureMs + first.copyMs < 60,
+    detail,
+  );
+  check(
+    engineName,
+    "G1: until the GPU scene takes over, no frame spends over 50 ms on its setup (shader + capture)",
+    Boolean(takeover) && worstSetupMs < 50,
     detail,
   );
   check(

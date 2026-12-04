@@ -22,6 +22,11 @@
  * Glass-HQ's culling window). Bitmaps are content-keyed, so a recapture re-rasterises only text,
  * gradients or images whose content changed.
  *
+ * A stage's first capture rasterises every bitmap at once (129-215 ms in Firefox). Called with
+ * `defer`, a capture only walks: new bitmaps are queued (text measured now, drawn later) and
+ * `drain` draws and uploads them in slices, as Glass-HQ's `putAsync` produces bitmaps after the
+ * walk (`capture/bitmaps.ts`); the stage shows the display list once the queue is empty.
+ *
  * Not supported here (the mirror falls back to scenePainter for the stage): `mix-blend-mode`
  * other than normal, and pixels the page cannot read (cross-origin media without CORS).
  */
@@ -49,11 +54,12 @@ import {
   drawnMediaBox,
   getInlineSvgImage,
   isMediaLive,
+  drawTextRuns,
   isMirrorSource,
+  measureTextNodes,
   type MirrorSource,
   mediaSize,
   paintBackgroundLayer,
-  paintTextNodes,
 } from "./scenePainter.ts";
 
 type Draft = SceneItem extends infer T ? (T extends unknown ? Omit<T, "order"> & { order: number } : never) : never;
@@ -106,6 +112,17 @@ interface Resource {
   used: number;
   /** Rasterised while something it draws was still loading: redo on the next capture. */
   provisional: boolean;
+}
+
+/** Draws a bitmap into the cleared scratch canvas; returns whether something it draws is still loading. */
+type Draw = (ctx: CanvasRenderingContext2D) => boolean;
+
+/** A bitmap a deferred capture placed in the display list but hasn't drawn yet. */
+interface Queued {
+  readonly key: string;
+  readonly resource: Resource;
+  readonly draw: Draw | null;
+  readonly source: AtlasSource | null;
 }
 
 interface LiveSource {
@@ -217,6 +234,8 @@ export class SceneCapture {
   private readonly resources = new Map<string, Resource>();
   private nextBitmapId = 1;
   private live: LiveSource[] = [];
+  private queue: Queued[] = [];
+  private defer = false;
   private readonly pendingLoads = new WeakSet<HTMLImageElement>();
   private needsReset = true;
   /** Bumped when a placed bitmap is redrawn in place (a load finished, a video frame). */
@@ -244,12 +263,17 @@ export class SceneCapture {
     this.onAsyncLoad = onAsyncLoad;
   }
 
-  /** Walk the scene and bring the display list and atlas up to date. */
-  capture(scale: number): CaptureOutcome {
+  /**
+   * Walk the scene and bring the display list and atlas up to date. With `defer`, bitmaps that
+   * need drawing are queued for `drain` instead (see the header).
+   */
+  capture(scale: number, defer = false): CaptureOutcome {
     const telemetry = getGlassTelemetry();
     const t0 = telemetry.enabled ? performance.now() : 0;
     this.stamp += 1;
     this.scale = scale;
+    // What an earlier deferred capture left undrawn stays provisional: this walk redoes it.
+    this.queue = [];
     if (this.blocker) {
       // A page that blends stays on the scene painter: don't walk it again on every event.
       const el = this.blocker;
@@ -269,6 +293,7 @@ export class SceneCapture {
     this.unsupported = "";
     this.sticky = false;
     this.live = [];
+    this.defer = defer;
 
     const rootScroller = this.rootScroller();
     const rootFrame: Frame = { scroller: rootScroller, clip: 0 };
@@ -287,9 +312,11 @@ export class SceneCapture {
       ),
     );
 
+    this.defer = false;
     if (this.unsupported) {
       // Keep what the display list still references; the next supported capture starts over.
       this.needsReset = true;
+      this.queue = [];
       if (telemetry.enabled) telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2Capture, performance.now() - t0);
       return { supported: false, reason: this.unsupported, live: false, sticky: false, floor, items: 0 };
     }
@@ -347,6 +374,41 @@ export class SceneCapture {
     return out;
   }
 
+  /** Bitmaps a deferred capture has yet to draw. */
+  get queued(): number {
+    return this.queue.length;
+  }
+
+  /**
+   * Draw and upload queued bitmaps for about `budgetMs` (at least one). Returns why the stage
+   * needs the scene painter after all (atlas full, cross-origin pixels), or "".
+   */
+  drain(budgetMs: number): string {
+    const telemetry = getGlassTelemetry();
+    const t0 = performance.now();
+    let unsupported = "";
+    while (this.queue.length > 0) {
+      const job = this.queue.shift() as Queued;
+      let pending = false;
+      const source = job.draw
+        ? this.rasterize(job.resource.width, job.resource.height, (ctx) => {
+            pending = (job.draw as Draw)(ctx);
+          })
+        : job.source;
+      if (source && !this.place(job.key, job.resource.width, job.resource.height, source, job.resource)) {
+        unsupported = this.unsupported;
+        this.unsupported = "";
+        this.queue = [];
+        this.needsReset = true;
+        break;
+      }
+      job.resource.provisional = pending || !source;
+      if (performance.now() - t0 >= budgetMs) break;
+    }
+    if (telemetry.enabled) telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2Capture, performance.now() - t0);
+    return unsupported;
+  }
+
   /** Upload this frame of every playing video and canvas in the scene. Returns whether any. */
   refreshLive(): boolean {
     let any = false;
@@ -371,6 +433,7 @@ export class SceneCapture {
   reset(): void {
     this.resources.clear();
     this.live = [];
+    this.queue = [];
     this.sentClips.clear();
     this.sentScrollers = "";
     this.needsReset = true;
@@ -380,6 +443,7 @@ export class SceneCapture {
     for (const resource of this.resources.values()) this.atlas.release(resource.id);
     this.resources.clear();
     this.live = [];
+    this.queue = [];
   }
 
   // -------------------------------------------------------------------------------------------
@@ -679,7 +743,7 @@ export class SceneCapture {
       const bw = Math.max(1, Math.round(c.width * s));
       const bh = Math.max(1, Math.round(c.height * s));
       const key = `bg|${layerKey}|${box.width.toFixed(2)}x${box.height.toFixed(2)}|${c.x},${c.y}|${bw}x${bh}`;
-      const resource = this.bitmap(key, bw, bh, (ctx) => {
+      const resource = this.bitmap(key, bw, bh, () => (ctx) => {
         let pending = false;
         ctx.setTransform(bw / c.width, 0, 0, bh / c.height, 0, 0);
         for (let l = layers.length - 1; l >= 0; l -= 1) {
@@ -736,7 +800,7 @@ export class SceneCapture {
       ? `live|${this.nodeId(el)}|${bw}x${bh}`
       : `img|${(el as HTMLImageElement).currentSrc || (el as HTMLImageElement).src}|${mw}x${mh}|${bw}x${bh}`;
     const resource = scaled
-      ? this.bitmap(resourceKey, bw, bh, (ctx) => {
+      ? this.bitmap(resourceKey, bw, bh, () => (ctx) => {
           ctx.drawImage(el, 0, 0, bw, bh);
           return false;
         })
@@ -779,7 +843,7 @@ export class SceneCapture {
     const s = bitmapScale(box.width, box.height, this.scale, ATLAS_MAX_BITMAP);
     const bw = Math.max(1, Math.round(box.width * s));
     const bh = Math.max(1, Math.round(box.height * s));
-    const resource = this.bitmap(`svg|${this.objectId(entry.img)}|${bw}x${bh}`, bw, bh, (ctx) => {
+    const resource = this.bitmap(`svg|${this.objectId(entry.img)}|${bw}x${bh}`, bw, bh, () => (ctx) => {
       ctx.drawImage(entry.img, 0, 0, bw, bh);
       return false;
     });
@@ -838,10 +902,14 @@ export class SceneCapture {
     const bh = Math.max(1, Math.round(area.height * s));
     const font = `${cs.fontStyle}|${cs.fontWeight}|${cs.fontSize}|${cs.fontFamily}|${cs.letterSpacing}|${cs.color}`;
     const key = `text|${text}|${font}|${(x1 - x0).toFixed(2)}x${(y1 - y0).toFixed(2)}|${lines}|${bw}x${bh}`;
-    const resource = this.bitmap(key, bw, bh, (ctx) => {
-      ctx.setTransform(bw / area.width, 0, 0, bh / area.height, 0, 0);
-      paintTextNodes(ctx, el, cs, area);
-      return false;
+    const resource = this.bitmap(key, bw, bh, () => {
+      // Read where the text sits now: a queued bitmap is drawn after the page may have scrolled.
+      const runs = measureTextNodes(el, cs, area);
+      return (ctx) => {
+        ctx.setTransform(bw / area.width, 0, 0, bh / area.height, 0, 0);
+        if (runs) drawTextRuns(ctx, runs);
+        return false;
+      };
     });
     if (!resource) return;
     const itemKey = this.nodeId(el) * PARTS + PART_TEXT;
@@ -859,18 +927,18 @@ export class SceneCapture {
     });
   }
 
-  /** A content-keyed atlas bitmap, rasterised by `draw` only when the key is new. */
-  private bitmap(
-    key: string,
-    width: number,
-    height: number,
-    draw: (ctx: CanvasRenderingContext2D) => boolean,
-  ): Resource | null {
+  /**
+   * A content-keyed atlas bitmap, rasterised only when the key is new: `prepare` runs during the
+   * walk and returns the draw, which runs now or, in a deferred capture, from `drain`.
+   */
+  private bitmap(key: string, width: number, height: number, prepare: () => Draw): Resource | null {
     const existing = this.resources.get(key);
     if (existing && !existing.provisional) {
       existing.used = this.stamp;
       return existing;
     }
+    const draw = prepare();
+    if (this.defer) return this.enqueue(key, width, height, existing, draw, null);
     let pending = false;
     const canvas = this.rasterize(width, height, (ctx) => {
       pending = draw(ctx);
@@ -888,7 +956,25 @@ export class SceneCapture {
       existing.used = this.stamp;
       return existing;
     }
+    if (this.defer) return this.enqueue(key, width, height, existing, null, source);
     return this.place(key, width, height, source, existing);
+  }
+
+  /** Reserve a bitmap id for the display list now; `drain` draws and places it. */
+  private enqueue(
+    key: string,
+    width: number,
+    height: number,
+    existing: Resource | undefined,
+    draw: Draw | null,
+    source: AtlasSource | null,
+  ): Resource {
+    const resource: Resource = existing ?? { id: this.nextBitmapId++, width, height, used: this.stamp, provisional: true };
+    resource.used = this.stamp;
+    resource.provisional = true;
+    this.resources.set(key, resource);
+    this.queue.push({ key, resource, draw, source });
+    return resource;
   }
 
   private place(

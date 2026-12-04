@@ -411,6 +411,7 @@ function tick(now: number) {
               frame: tickFrame,
               gl: renderer.gl,
               onAsyncLoad: () => scheduleTick(true),
+              onReady: () => scheduleTick(true, false, false),
             })
           : null;
         if (gpu) {

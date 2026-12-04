@@ -499,6 +499,23 @@ export function paintTextNodes(
   cs: CSSStyleDeclaration,
   crop: Box,
 ) {
+  const runs = measureTextNodes(el, cs, crop);
+  if (runs) drawTextRuns(ctx, runs);
+}
+
+/** Where `paintTextNodes` puts each piece of text, read from layout now (crop-relative CSS px). */
+export interface TextRuns {
+  readonly fill: string;
+  readonly font: string;
+  readonly letterSpacing: string;
+  readonly runs: readonly (readonly [text: string, x: number, y: number])[];
+}
+
+/**
+ * The layout half of `paintTextNodes`: the element's direct text nodes, line by line (or word by
+ * word when they wrap), as they sit now. The GPU scene measures at walk time and draws later.
+ */
+export function measureTextNodes(el: Element, cs: CSSStyleDeclaration, crop: Box): TextRuns | null {
   let hasText = false;
   for (let n = el.firstChild; n; n = n.nextSibling) {
     if (n.nodeType === 3 && n.textContent && n.textContent.trim().length > 0) {
@@ -506,20 +523,13 @@ export function paintTextNodes(
       break;
     }
   }
-  if (!hasText) return;
+  if (!hasText) return null;
 
   const parsedColor = parseCssColor(cs.color);
-  if (!parsedColor || parsedColor.alpha <= 0.01) return;
+  if (!parsedColor || parsedColor.alpha <= 0.01) return null;
 
-  ctx.save();
-  ctx.fillStyle = toCanvasRgba(parsedColor);
   const fontSize = px(cs.fontSize) || 16;
-  ctx.font = `${cs.fontStyle || "normal"} ${cs.fontWeight || "400"} ${fontSize}px ${cs.fontFamily || "sans-serif"}`;
-  ctx.textBaseline = "top";
-  if ("letterSpacing" in ctx && cs.letterSpacing && cs.letterSpacing !== "normal") {
-    (ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = cs.letterSpacing;
-  }
-
+  const runs: [string, number, number][] = [];
   const range = document.createRange();
   for (let n = el.firstChild; n; n = n.nextSibling) {
     if (n.nodeType !== 3) continue;
@@ -532,7 +542,7 @@ export function paintTextNodes(
         const r = rects[0];
         if (boxesIntersect(toBox(r), crop)) {
           const linePad = Math.max(0, (r.height - fontSize) * 0.5);
-          ctx.fillText(text.trim(), r.left - crop.x, r.top - crop.y + linePad);
+          runs.push([text.trim(), r.left - crop.x, r.top - crop.y + linePad]);
         }
       } else if (rects.length > 1) {
         // Multi-line text: paint word-by-word for exact wrapped layout behind glass
@@ -548,7 +558,7 @@ export function paintTextNodes(
           const wr = range.getBoundingClientRect();
           if (boxesIntersect(toBox(wr), crop)) {
             const linePad = Math.max(0, (wr.height - fontSize) * 0.5);
-            ctx.fillText(word, wr.left - crop.x, wr.top - crop.y + linePad);
+            runs.push([word, wr.left - crop.x, wr.top - crop.y + linePad]);
           }
         }
       }
@@ -556,6 +566,24 @@ export function paintTextNodes(
       // Ignore detached text nodes mid-reconciliation
     }
   }
+  return {
+    fill: toCanvasRgba(parsedColor),
+    font: `${cs.fontStyle || "normal"} ${cs.fontWeight || "400"} ${fontSize}px ${cs.fontFamily || "sans-serif"}`,
+    letterSpacing: cs.letterSpacing && cs.letterSpacing !== "normal" ? cs.letterSpacing : "",
+    runs,
+  };
+}
+
+/** The drawing half of `paintTextNodes`: no layout reads. */
+export function drawTextRuns(ctx: CanvasRenderingContext2D, text: TextRuns): void {
+  ctx.save();
+  ctx.fillStyle = text.fill;
+  ctx.font = text.font;
+  ctx.textBaseline = "top";
+  if ("letterSpacing" in ctx && text.letterSpacing) {
+    (ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = text.letterSpacing;
+  }
+  for (const [value, x, y] of text.runs) ctx.fillText(value, x, y);
   ctx.restore();
 }
 
