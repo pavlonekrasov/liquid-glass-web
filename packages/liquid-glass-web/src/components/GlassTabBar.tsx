@@ -49,7 +49,12 @@ import {
   type GlassMaterialProps,
 } from "../core/presets.ts";
 import { notifyBackdropMirrorsDirty } from "../engines/backdropMirror.ts";
-import { sampleBackdropBehind } from "../engines/backdropSampler.ts";
+import { createLegibilitySchedule } from "../core/legibilitySchedule.ts";
+import {
+  backdropSamplePoints,
+  sampleBackdropBehind,
+  type MeteredBackdrop,
+} from "../engines/backdropSampler.ts";
 import { paintTouchGlow } from "../engines/touchGlow.ts";
 import { useLiquidGlass, type LiquidGlassDiagnostics } from "../engines/useLiquidGlass.ts";
 import { useGlassContainer, useGlassStage } from "../primitives/context.tsx";
@@ -239,15 +244,28 @@ export function GlassTabBar({
     };
   }, [config.foreground]);
 
-  const { reportLegibility, layoutVersion: stageLayoutVersion, requestChromePaint } = stage;
+  const {
+    reportLegibility,
+    layoutVersion: stageLayoutVersion,
+    requestChromePaint,
+    hicBridge,
+  } = stage;
 
-  // Legibility sampler, skipped while scrubbing or animating
-  const runLegibilitySample = useCallback(() => {
-    if (flyingRef.current) return;
+  // Legibility sampler, skipped while scrubbing or animating. `at` is when the sample read the
+  // backdrop. Returns when a confirming sample is due if a new text colour is waiting on the dwell.
+  const runLegibilitySample = useCallback((
+    metered?: MeteredBackdrop,
+    at: number = performance.now(),
+  ): number | null => {
+    if (flyingRef.current) return null;
     const barEl = pillRef.current;
-    if (!barEl) return;
-    const { polaritySamples, contrastSamples } = sampleBackdropBehind(barEl, wrapRef.current);
-    if (contrastSamples.length === 0) return;
+    if (!barEl) return null;
+    const { polaritySamples, contrastSamples } = sampleBackdropBehind(
+      barEl,
+      wrapRef.current,
+      metered,
+    );
+    if (contrastSamples.length === 0) return null;
 
     const baseTintRgb: SRGB = [config.tintColor.r, config.tintColor.g, config.tintColor.b];
     const prevPol = polarityStateRef.current.committed ?? config.foreground;
@@ -260,14 +278,18 @@ export function GlassTabBar({
     });
 
     let nextRes = solved;
+    let confirmAt: number | null = null;
     if (config.adaptiveContrast) {
       const obs = stabilizePolarity(
         polarityStateRef.current,
         solved.polarity,
-        performance.now(),
+        at,
         DEFAULT_POLARITY_DWELL_MS,
       );
       polarityStateRef.current = obs.state;
+      if (obs.state.candidateSince !== null) {
+        confirmAt = obs.state.candidateSince + DEFAULT_POLARITY_DWELL_MS;
+      }
       const committed = obs.state.committed ?? prevPol;
       if (committed !== solved.polarity) {
         nextRes = solveAdaptiveLegibility(contrastSamples, {
@@ -288,6 +310,7 @@ export function GlassTabBar({
         : nextRes,
     );
     reportLegibility(nextRes);
+    return confirmAt;
   }, [
     config.adaptiveContrast,
     config.foreground,
@@ -296,16 +319,30 @@ export function GlassTabBar({
     reportLegibility,
   ]);
 
+  // Samples at most every 120 ms, once more after the last scroll event, and at the end of the
+  // polarity dwell when a new text colour is waiting on it.
   useEffect(() => {
     if (scrubbing) return;
-    let raf = 0;
-    const schedule = () => {
-      if (raf) return;
-      raf = requestAnimationFrame(() => {
-        raf = 0;
-        runLegibilitySample();
+    let live = true;
+    const legibilitySchedule = createLegibilitySchedule((done, at) => {
+      const confirm = (due: number | null) => {
+        if (due !== null) legibilitySchedule.confirmAt(due);
+      };
+      const barEl = pillRef.current;
+      const points = hicBridge && barEl ? backdropSamplePoints(barEl) : [];
+      if (!hicBridge || points.length === 0) {
+        confirm(runLegibilitySample(undefined, at));
+        done();
+        return;
+      }
+      // Tier 0: the scene texture already holds what is behind the bar; meter it without a stall.
+      // The colours are the scene at `at`, when the readback was asked for.
+      hicBridge.meter(points, (colors) => {
+        if (live) confirm(runLegibilitySample(colors ? { points, colors } : undefined, at));
+        done();
       });
-    };
+    });
+    const { request: schedule, dispose } = legibilitySchedule;
     schedule();
     const scrollHost =
       pillRef.current
@@ -317,13 +354,14 @@ export function GlassTabBar({
     window.addEventListener("resize", schedule, { passive: true });
     const interval = window.setInterval(schedule, 420);
     return () => {
-      cancelAnimationFrame(raf);
+      live = false;
+      dispose();
       window.removeEventListener("scroll", schedule);
       scrollHost?.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", schedule);
       window.clearInterval(interval);
     };
-  }, [runLegibilitySample, size, useHic, scrubbing, stageLayoutVersion]);
+  }, [runLegibilitySample, size, hicBridge, scrubbing, stageLayoutVersion]);
 
   const hicDiagnostics = useMemo<{
     bar: LiquidGlassDiagnostics;

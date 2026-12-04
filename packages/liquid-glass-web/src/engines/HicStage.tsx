@@ -1,16 +1,26 @@
 "use client";
 
 import { useEffect, useRef, type ReactNode } from "react";
+import type { SRGB } from "../core/color.ts";
 import {
   FRAG_HIC_BAR,
   FRAG_HIC_LOUPE,
+  FRAG_HIC_METER,
+  HIC_METER_WIDTH,
   MAX_HIC_LOUPES,
   MAX_HIC_SURFACES,
   VERT_FULL,
 } from "../core/hicShaders.ts";
 import type { ResolvedGlassConfig } from "../core/presets.ts";
 import { getGlassTelemetry, GLASS_TELEMETRY_COUNTER } from "../core/telemetry.ts";
-import type { HicGlassBridge, HicSurfaceKind } from "./hicBridge.ts";
+import {
+  sceneTexelAt,
+  type HicGlassBridge,
+  type HicMeter,
+  type HicMeterColors,
+  type HicPoint,
+  type HicSurfaceKind,
+} from "./hicBridge.ts";
 import { createProgram, createTexture, type WebGLProgramHandle } from "./webgl.ts";
 
 /** Chrome 157+ HTML-in-Canvas experimental DOM extensions (runtime-guarded). */
@@ -52,6 +62,9 @@ export interface HicStageProps {
   sceneChildren: ReactNode;
   chromeChildren: ReactNode;
 }
+
+/** Meter readbacks in flight at once (Glass-HQ measure.ts uses 3 pixel-pack buffers). */
+const METER_BUFFERS = 3;
 
 function surfaceKindCode(kind: HicSurfaceKind): number {
   if (kind === "glass") return 1;
@@ -143,6 +156,14 @@ export function HicStage({
       return;
     }
 
+    // The legibility meter is optional: without it the tab bar reads canvases back as before.
+    let meterProg: WebGLProgramHandle | null = null;
+    try {
+      meterProg = createProgram(gl, VERT_FULL, FRAG_HIC_METER);
+    } catch {
+      meterProg = null;
+    }
+
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
 
@@ -213,9 +234,48 @@ export function HicStage({
     let fallbackTriggered = false;
     const probePx = new Uint8Array(4);
 
+    // Legibility meter, adapted from Glass-HQ/liquid-glass (MIT),
+    // packages/liquid-glass/src/render/measure.ts: copy the scene texels under the requested points
+    // into one row, read the row into a pixel-pack buffer, fence it, and collect it on a later frame
+    // once the fence has signalled. The main thread never waits on the GPU, where reading a canvas
+    // under the tab bar back cost 12-14 ms per sample.
+    interface MeterRequest {
+      points: readonly HicPoint[];
+      done: (colors: HicMeterColors | null) => void;
+    }
+    interface MeterReadback {
+      buf: WebGLBuffer;
+      sync: WebGLSync;
+      batch: { req: MeterRequest; at: number }[];
+    }
+    const meterTex = createTexture(gl, HIC_METER_WIDTH, 1, { ...texOpts, filter: gl.NEAREST });
+    const meterFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, meterFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, meterTex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const meterTexels = new Int32Array(HIC_METER_WIDTH * 2);
+    const meterPx = new Uint8Array(HIC_METER_WIDTH * 4);
+    const meterFree: WebGLBuffer[] = [];
+    const meterQueue: MeterRequest[] = [];
+    const meterInFlight: MeterReadback[] = [];
+    let meterRaf = 0;
+
+    /** Answers every waiting request with null, so the tab bar falls back to its own reads. */
+    const abandonMeter = () => {
+      const waiting = [...meterQueue, ...meterInFlight.flatMap((r) => r.batch.map((b) => b.req))];
+      for (const r of meterInFlight) {
+        gl.deleteSync(r.sync);
+        meterFree.push(r.buf);
+      }
+      meterQueue.length = 0;
+      meterInFlight.length = 0;
+      for (const req of waiting) req.done(null);
+    };
+
     const triggerFallback = () => {
       if (fallbackTriggered) return;
       fallbackTriggered = true;
+      abandonMeter();
       onFallbackRef.current();
     };
 
@@ -531,7 +591,114 @@ export function HicStage({
       }
     };
 
-    const unbind = bridge.bind(scheduleDraw, requestPaint);
+    /** Draws the queued points into the meter row and starts its readback. */
+    const flushMeter = () => {
+      if (!meterProg || !meterFbo || !uploadedOnce || meterQueue.length === 0) return;
+      if (meterInFlight.length >= METER_BUFFERS) return;
+      const canvasRect = rawCanvas.getBoundingClientRect();
+      const batch: MeterReadback["batch"] = [];
+      let n = 0;
+      while (meterQueue.length > 0 && n + meterQueue[0].points.length <= HIC_METER_WIDTH) {
+        const req = meterQueue.shift() as MeterRequest;
+        batch.push({ req, at: n });
+        for (const [x, y] of req.points) {
+          const [tx, ty] = sceneTexelAt(
+            x - canvasRect.left,
+            y - canvasRect.top,
+            vw,
+            vh,
+            sceneTexW,
+            sceneTexH,
+          );
+          meterTexels[n * 2] = tx;
+          meterTexels[n * 2 + 1] = ty;
+          n += 1;
+        }
+      }
+      let buf = meterFree.pop() ?? null;
+      if (!buf) {
+        buf = gl.createBuffer();
+        if (buf) {
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buf);
+          gl.bufferData(gl.PIXEL_PACK_BUFFER, HIC_METER_WIDTH * 4, gl.STREAM_READ);
+        }
+      }
+      if (!buf) {
+        for (const b of batch) b.req.done(null);
+        return;
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, meterFbo);
+      gl.viewport(0, 0, HIC_METER_WIDTH, 1);
+      gl.useProgram(meterProg.p);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, sceneTex);
+      gl.uniform1i(meterProg.u("uSceneTex"), 0);
+      gl.uniform2iv(meterProg.u("uTexel"), meterTexels);
+      gl.uniform1i(meterProg.u("uCount"), n);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buf);
+      gl.readPixels(0, 0, HIC_METER_WIDTH, 1, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      if (!sync) {
+        meterFree.push(buf);
+        for (const b of batch) b.req.done(null);
+        return;
+      }
+      meterInFlight.push({ buf, sync, batch });
+    };
+
+    /** Hands back every readback whose fence has signalled, oldest first, without waiting. */
+    const collectMeter = () => {
+      while (meterInFlight.length > 0) {
+        const r = meterInFlight[0];
+        if (gl.getSyncParameter(r.sync, gl.SYNC_STATUS) !== gl.SIGNALED) return;
+        meterInFlight.shift();
+        gl.deleteSync(r.sync);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, r.buf);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, meterPx);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        meterFree.push(r.buf);
+        for (const { req, at } of r.batch) {
+          req.done(
+            req.points.map((_, k) => {
+              const o = (at + k) * 4;
+              return meterPx[o + 3] > 20
+                ? ([meterPx[o], meterPx[o + 1], meterPx[o + 2]] as SRGB)
+                : null;
+            }),
+          );
+        }
+      }
+    };
+
+    const meterTick = () => {
+      meterRaf = 0;
+      if (gl.isContextLost() || fallbackTriggered) {
+        abandonMeter();
+        return;
+      }
+      collectMeter();
+      flushMeter();
+      if (meterQueue.length > 0 || meterInFlight.length > 0) {
+        meterRaf = requestAnimationFrame(meterTick);
+      }
+    };
+
+    const meter: HicMeter = (points, done) => {
+      if (!meterProg || gl.isContextLost() || fallbackTriggered || points.length > HIC_METER_WIDTH) {
+        done(null);
+        return;
+      }
+      meterQueue.push({ points, done });
+      // The scene texture is current: start the readback now, collect it next frame.
+      flushMeter();
+      if (!meterRaf) meterRaf = requestAnimationFrame(meterTick);
+    };
+
+    const unbind = bridge.bind(scheduleDraw, requestPaint, meter);
 
     const resize = () => {
       const m = measureCanvas();
@@ -671,6 +838,12 @@ export function HicStage({
       unbind();
       cancelAnimationFrame(drawRaf);
       cancelAnimationFrame(retryRaf);
+      cancelAnimationFrame(meterRaf);
+      abandonMeter();
+      for (const buf of meterFree) gl.deleteBuffer(buf);
+      gl.deleteFramebuffer(meterFbo);
+      gl.deleteTexture(meterTex);
+      if (meterProg) gl.deleteProgram(meterProg.p);
       window.clearTimeout(watchdog);
       ro.disconnect();
       window.removeEventListener("resize", resize);

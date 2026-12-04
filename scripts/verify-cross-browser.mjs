@@ -20,6 +20,11 @@
 //      whose finger drifts 6 px glides instead of teleporting, and Reduce Motion still moves the
 //      pill on a critically damped spring, with no loupe, lift or stretch. A drag that starts away
 //      from the pill glides to the finger, then tracks it exactly.
+//  11. Legibility sampling (Phase 3): while the feed scrolls, the tab bar samples what is behind it
+//      at most every 120 ms (Glass-HQ READBACK_GAP_MS) and once more after the scroll stops (Chrome
+//      Tier 0, WebKit, Firefox). Chrome Tier 0 reads a live <canvas> under the bar through its
+//      scene texture with 0 synchronous readbacks, and picks the same text colour and contrast as
+//      Tier 1 on the daylight feed (top and stripes).
 //
 // Usage:
 //   BASE_URL=http://127.0.0.1:3012 WEBKIT_PATH=... node scripts/verify-cross-browser.mjs
@@ -988,6 +993,240 @@ async function verifyFirstGlassFrame(engineName, browser) {
   );
 }
 
+// Legibility over a live <canvas> (Phase 3, Tier 0 meter). The tab bar's sampler drew each
+// canvas pixel under the bar into a 1x1 canvas and read it back: a synchronous readback per
+// point, 10 per sample. Over the plasma in Chrome Tier 0 (a 2560x1640 canvas at DPR 2) that was
+// 11-18 ms per sample, every 420 ms. Counts those 1x1 reads for 1.5 s and reads the outcome.
+async function measureCanvasLegibility(page) {
+  return page.evaluate(async () => {
+    const proto = CanvasRenderingContext2D.prototype;
+    const tiny = (ctx) => ctx.canvas && ctx.canvas.width === 1 && ctx.canvas.height === 1;
+    let readbacks = 0;
+    let readbackMs = 0;
+    const origDraw = proto.drawImage;
+    const origRead = proto.getImageData;
+    const timed = (orig, count) =>
+      function (...args) {
+        if (!tiny(this)) return orig.apply(this, args);
+        const t0 = performance.now();
+        try {
+          return orig.apply(this, args);
+        } finally {
+          if (count) readbacks += 1;
+          readbackMs += performance.now() - t0;
+        }
+      };
+    proto.drawImage = timed(origDraw, true);
+    proto.getImageData = timed(origRead, false);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    proto.drawImage = origDraw;
+    proto.getImageData = origRead;
+    const stage = document.querySelector("[data-lgw-tier]");
+    const root = document.querySelector("[data-lab-contrast]");
+    return {
+      readbacks,
+      readbackMs: +readbackMs.toFixed(1),
+      fg: stage?.getAttribute("data-fg") ?? null,
+      contrast: Number.parseFloat(root?.getAttribute("data-lab-contrast") ?? "0"),
+    };
+  });
+}
+
+// Legibility samples while the feed scrolls (Phase 3). The tab bar used to hit-test its 10 points
+// (and read back any canvas under them) on every scroll frame: 1-3.8 ms per frame in Tier 2.
+// Glass-HQ/liquid-glass (MIT) spaces its backdrop readings 120 ms apart
+// (packages/liquid-glass/src/render/measure.ts, READBACK_GAP_MS). A sample starts when it reads the
+// backdrop: in Tier 2 its burst of elementsFromPoint calls at the bar's 10 grid points, in Tier 0
+// the meter's readback (its fence; the hit tests follow when the colours come back). Scrolls 40
+// frames of 6 px, then rests 700 ms.
+async function recordScrollSampling(page) {
+  return page.evaluate(async () => {
+    const r = document.querySelector(".lgw-tabbar").getBoundingClientRect();
+    const pts = [];
+    for (const rf of [0.28, 0.72]) {
+      for (let c = 0; c < 5; c++) {
+        pts.push([
+          Math.min(innerWidth - 2, Math.max(2, r.left + ((c + 0.5) / 5) * r.width)),
+          Math.min(innerHeight - 2, Math.max(2, r.top + r.height * rf)),
+        ]);
+      }
+    }
+    // The sampler walks the grid in order, so a call at the first point starts a sample.
+    const near = ([px, py], x, y) => Math.abs(px - x) < 0.5 && Math.abs(py - y) < 0.5;
+    const samples = [];
+    const orig = Document.prototype.elementsFromPoint;
+    Document.prototype.elementsFromPoint = function (x, y) {
+      if (!pts.some((p) => near(p, x, y))) return orig.call(this, x, y);
+      const t = performance.now();
+      try {
+        return orig.call(this, x, y);
+      } finally {
+        if (near(pts[0], x, y) || samples.length === 0) samples.push([t, performance.now()]);
+        else samples[samples.length - 1][1] = performance.now();
+      }
+    };
+    const tier0 = document.querySelector("[data-lgw-tier]")?.getAttribute("data-lgw-tier") === "html-in-canvas";
+    const readbacks = [];
+    const origFence = WebGL2RenderingContext.prototype.fenceSync;
+    if (tier0) {
+      WebGL2RenderingContext.prototype.fenceSync = function (...args) {
+        readbacks.push(performance.now());
+        return origFence.apply(this, args);
+      };
+    }
+    const scroller =
+      document.scrollingElement.scrollHeight > innerHeight
+        ? window
+        : document.querySelector('[data-lgw-scroll-container="true"]');
+    const scrolls = [];
+    const onScroll = () => scrolls.push(performance.now());
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    const frame = () => new Promise((res) => requestAnimationFrame(() => res(performance.now())));
+    const frames = [await frame()];
+    for (let i = 0; i < 40; i++) {
+      scroller.scrollBy({ top: 6, behavior: "instant" });
+      frames.push(await frame());
+    }
+    await new Promise((res) => setTimeout(res, 700));
+    scroller.removeEventListener("scroll", onScroll);
+    Document.prototype.elementsFromPoint = orig;
+    WebGL2RenderingContext.prototype.fenceSync = origFence;
+
+    const first = scrolls[0] ?? Infinity;
+    const lastScroll = scrolls[scrolls.length - 1] ?? Infinity;
+    const starts = tier0 ? readbacks : samples.map(([t]) => t);
+    const gaps = [];
+    for (let i = 1; i < starts.length; i++) {
+      if (starts[i] >= first && starts[i] <= lastScroll) gaps.push(starts[i] - starts[i - 1]);
+    }
+    const trailing = starts.find((t) => t > lastScroll);
+    const intervals = frames.slice(1).map((t, i) => t - frames[i]).sort((a, b) => a - b);
+    const during = samples.filter(([t]) => t >= first && t <= lastScroll);
+    return {
+      scrolls: scrolls.length,
+      samplesDuringScroll: starts.filter((t) => t >= first && t <= lastScroll).length,
+      minGap: gaps.length ? +Math.min(...gaps).toFixed(1) : null,
+      trailingDelay: trailing ? +(trailing - lastScroll).toFixed(1) : null,
+      frameMs: +intervals[Math.floor(intervals.length / 2)].toFixed(1),
+      hitTestMsPerFrame: +(during.reduce((a, [s, e]) => a + e - s, 0) / (frames.length - 1)).toFixed(2),
+    };
+  });
+}
+
+function checkScrollSampling(engine, s) {
+  const detail = JSON.stringify(s);
+  check(
+    engine,
+    "Scroll: legibility samples at least 120 ms apart while the feed scrolls",
+    s.scrolls >= 20 && s.samplesDuringScroll >= 1 && (s.minGap === null || s.minGap >= 119),
+    detail,
+  );
+  check(
+    engine,
+    "Scroll: one more sample after the scroll stops, within 120 ms + 3 frames",
+    s.trailingDelay !== null && s.trailingDelay <= 120 + 3 * s.frameMs,
+    detail,
+  );
+}
+
+// The daylight feed's text colour and contrast readout, read as verify-firefox reads them: at the
+// top once the text is dark, then 620 px down over the stripes.
+async function readDaylightFeed(page, engineParam, tier) {
+  await page.goto(`${base}/lab?backdrop=feed${engineParam}`, { waitUntil: "networkidle" });
+  return page.evaluate(async (wantTier) => {
+    const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+    const stage = () => document.querySelector("[data-lgw-tier]");
+    const t0 = performance.now();
+    while (
+      (stage()?.getAttribute("data-lgw-tier") !== wantTier || stage()?.getAttribute("data-fg") !== "dark") &&
+      performance.now() - t0 < 20000
+    ) {
+      await sleep(50);
+    }
+    await sleep(1000);
+    const read = () => ({
+      tier: stage()?.getAttribute("data-lgw-tier"),
+      fg: stage()?.getAttribute("data-fg"),
+      contrast: document.querySelector("[data-lab-contrast]")?.getAttribute("data-lab-contrast"),
+    });
+    const top = read();
+    const scroller =
+      document.scrollingElement.scrollHeight > innerHeight
+        ? window
+        : document.querySelector('[data-lgw-scroll-container="true"]');
+    scroller.scrollTo(0, 620);
+    await sleep(1100);
+    return { top, stripes: read() };
+  }, tier);
+}
+
+async function verifyTier0Legibility() {
+  const browser = await chromium.launch({ channel: process.env.CHANNEL || "chrome", headless: true });
+  const page = await (
+    await browser.newContext({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 })
+  ).newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error" && !m.text().includes("ERR_NAME_NOT_RESOLVED")) errors.push(m.text());
+  });
+
+  await page.goto(`${base}/lab?backdrop=plasma&paused=1`, { waitUntil: "networkidle" });
+  // Headless Chrome's software GL takes ~8 s to bring Tier 0 up.
+  const tier = await page.evaluate(async () => {
+    const t0 = performance.now();
+    const read = () => document.querySelector("[data-lgw-tier]")?.getAttribute("data-lgw-tier");
+    while (read() !== "html-in-canvas" && performance.now() - t0 < 20000) {
+      await new Promise((res) => setTimeout(res, 100));
+    }
+    return read();
+  });
+  if (tier !== "html-in-canvas") {
+    console.log(`SKIP [chrome-tier0] Tier 0 legibility: this Chrome runs ${tier}, not html-in-canvas`);
+    await browser.close();
+    return;
+  }
+  await hideLabControls(page);
+  await page.waitForTimeout(1500);
+  const legibility = await measureCanvasLegibility(page);
+  check(
+    "chrome-tier0",
+    "Legibility over a live <canvas>: 0 synchronous pixel readbacks in 1.5 s, light text, contrast >= 4.5",
+    legibility.readbacks === 0 && legibility.fg === "light" && legibility.contrast >= 4.5,
+    JSON.stringify(legibility),
+  );
+
+  const tier0 = await readDaylightFeed(page, "", "html-in-canvas");
+  const tier1 = await readDaylightFeed(page, "&engine=svg-backdrop", "svg-backdrop");
+  const same = (a, b) => a.fg === b.fg && a.contrast === b.contrast;
+  check(
+    "chrome-tier0",
+    "Daylight feed: Tier 0 picks Tier 1's text colour and contrast at the top and over the stripes (>= 4.5)",
+    tier0.top.tier === "html-in-canvas" &&
+      same(tier0.top, tier1.top) &&
+      same(tier0.stripes, tier1.stripes) &&
+      Number.parseFloat(tier0.stripes.contrast) >= 4.5,
+    JSON.stringify({ tier0, tier1 }),
+  );
+
+  await page.goto(`${base}/lab?backdrop=feed&paused=1`, { waitUntil: "networkidle" });
+  await page.evaluate(async () => {
+    const t0 = performance.now();
+    while (
+      document.querySelector("[data-lgw-tier]")?.getAttribute("data-lgw-tier") !== "html-in-canvas" &&
+      performance.now() - t0 < 20000
+    ) {
+      await new Promise((res) => setTimeout(res, 100));
+    }
+  });
+  await hideLabControls(page);
+  await page.waitForTimeout(1200);
+  checkScrollSampling("chrome-tier0", await recordScrollSampling(page));
+
+  check("chrome-tier0", "Zero console or page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
+  await browser.close();
+}
+
 async function verifyTier2Engine(engineName, browser) {
   const ctx = await browser.newContext({
     viewport: { width: 1280, height: 820 },
@@ -1229,6 +1468,12 @@ async function verifyTier2Engine(engineName, browser) {
     `frames=${timing.frames} glResizes=${timing.glResizes}`,
   );
 
+  await page.goto(`${base}/lab?backdrop=feed&paused=1`, { waitUntil: "networkidle" });
+  await hideLabControls(page);
+  await waitFrames(page, 24);
+  await page.waitForTimeout(1200);
+  checkScrollSampling(engineName, await recordScrollSampling(page));
+
   await verifyGpuScene(engineName, page);
 
   check(engineName, "Zero console or page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
@@ -1236,6 +1481,7 @@ async function verifyTier2Engine(engineName, browser) {
 }
 
 await verifyChrome();
+await verifyTier0Legibility();
 await verifyPhoneTaps();
 
 if (webkitPath) {

@@ -55,6 +55,26 @@ void main() {
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }`;
 
+/**
+ * Legibility meter: texel i of a one-row target copies the scene texel under sample point i, so the
+ * tab bar reads what is behind it from the scene texture Tier 0 already holds. Adapted from
+ * Glass-HQ/liquid-glass (MIT), packages/liquid-glass/src/render/measure.ts, whose shader writes
+ * one texel per surface; this one keeps raw colours for the existing legibility solver.
+ */
+export const HIC_METER_WIDTH = 64;
+
+export const FRAG_HIC_METER = /* glsl */ `#version 300 es
+precision highp float;
+precision highp int;
+uniform sampler2D uSceneTex;
+uniform ivec2 uTexel[${HIC_METER_WIDTH}];
+uniform int uCount;
+out vec4 outColor;
+void main() {
+  int i = int(gl_FragCoord.x);
+  outColor = i < uCount ? texelFetch(uSceneTex, uTexel[i], 0) : vec4(0.0);
+}`;
+
 const GLSL_BAND_INV_L2 = HIC_SPECTRAL_BANDS.map((b) => (1 / (b.um * b.um)).toFixed(5)).join(", ");
 const GLSL_BAND_WEIGHTS = HIC_SPECTRAL_BANDS.map(
   (b) => `vec3(${b.r.toFixed(2)}, ${b.g.toFixed(2)}, ${b.b.toFixed(2)})`,
