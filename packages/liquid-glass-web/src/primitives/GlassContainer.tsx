@@ -169,9 +169,12 @@ export function GlassContainer({
     );
   }, []);
 
+  const useGpuUnionMirror = stage.tier === "svg-content";
+
   // Latest values live in a ref so the 120Hz paint loop never rebinds callbacks
   const stageLiveRef = useRef({
     config: stage.config,
+    tier: stage.tier,
     effectiveFg: stage.effectiveFg,
     legibility: stage.legibility,
     reducedMotion: stage.reducedMotion,
@@ -180,6 +183,7 @@ export function GlassContainer({
   useLayoutEffect(() => {
     stageLiveRef.current = {
       config: stage.config,
+      tier: stage.tier,
       effectiveFg: stage.effectiveFg,
       legibility: stage.legibility,
       reducedMotion: stage.reducedMotion,
@@ -427,7 +431,8 @@ export function GlassContainer({
       const mirrorCanvas = getLiveUnionMirrorCanvas();
       const containerEl = containerRef.current;
       if (!mirrorCanvas || !containerEl) return;
-      if (detectChromiumSvgBackdrop()) {
+      const forceGpuMirror = stageLiveRef.current.tier === "svg-content";
+      if (!forceGpuMirror && detectChromiumSvgBackdrop()) {
         mirrorCanvas.hidden = true;
         return;
       }
@@ -437,7 +442,11 @@ export function GlassContainer({
         return;
       }
       if (!unionMirrorAttachedRef.current) {
-        unionMirrorAttachedRef.current = attachUnionBackdropSurface(unionSurfaceId, mirrorCanvas);
+        unionMirrorAttachedRef.current = attachUnionBackdropSurface(
+          unionSurfaceId,
+          mirrorCanvas,
+          forceGpuMirror,
+        );
         if (!unionMirrorAttachedRef.current) {
           mirrorCanvas.hidden = true;
           return;
@@ -479,6 +488,7 @@ export function GlassContainer({
           const live = getLiveUnionMirrorCanvas();
           if (live && lastRenderedRef.current) live.hidden = !ok;
         },
+        forceGpuMirror,
       );
     },
     [buildOpticsSpec, getLiveUnionMirrorCanvas, safeMergeRadius, unionSurfaceId],
@@ -490,7 +500,7 @@ export function GlassContainer({
    */
   const updateMotionDisplacement = useCallback(
     (w: number, h: number, caps: readonly UnionCapsule[]) => {
-      if (!detectChromiumSvgBackdrop()) {
+      if (stageLiveRef.current.tier === "svg-content" || !detectChromiumSvgBackdrop()) {
         applyBackdropCss(false);
         paintUnionBackdropMirror(w, h, caps);
         dispModeRef.current = "none";
@@ -604,7 +614,7 @@ export function GlassContainer({
     // Ensure full-DPR surface reflects latest optics/config
     paintUnionSurface(snap.w, snap.h, snap.caps);
 
-    if (!detectChromiumSvgBackdrop()) {
+    if (stageLiveRef.current.tier === "svg-content" || !detectChromiumSvgBackdrop()) {
       applyBackdropCss(false);
       paintUnionBackdropMirror(snap.w, snap.h, snap.caps);
       dispModeRef.current = "none";
@@ -849,7 +859,7 @@ export function GlassContainer({
     window.addEventListener("resize", syncUnion);
     const onScroll = () => {
       const snap = lastRenderedRef.current;
-      if (snap && !detectChromiumSvgBackdrop()) {
+      if (snap && (stageLiveRef.current.tier === "svg-content" || !detectChromiumSvgBackdrop())) {
         paintUnionBackdropMirror(snap.w, snap.h, snap.caps);
       }
     };
@@ -857,10 +867,10 @@ export function GlassContainer({
     // Repaint union mirror when worker becomes ready, falls back to local, or resumes from background.
     const unsubReset = onUnionRenderHostReset(() => {
       const snap = lastRenderedRef.current;
-      if (snap && !detectChromiumSvgBackdrop()) {
+      if (snap && (stageLiveRef.current.tier === "svg-content" || !detectChromiumSvgBackdrop())) {
         paintUnionBackdropMirror(snap.w, snap.h, snap.caps);
       }
-    });
+    }, useGpuUnionMirror);
     return () => {
       cancelAnimationFrame(raf);
       ro?.disconnect();
@@ -868,7 +878,7 @@ export function GlassContainer({
       window.removeEventListener("scroll", onScroll, true);
       unsubReset();
     };
-  }, [enableCssUnion, paintUnionBackdropMirror, syncUnion, stage.layoutVersion]);
+  }, [enableCssUnion, paintUnionBackdropMirror, syncUnion, stage.layoutVersion, useGpuUnionMirror]);
 
   // Rebake only when optical or accessibility properties change (motion preset/spring changes need zero re-bakes)
   const opticalKey = `${stage.config.variant}|${stage.config.profile}|${stage.config.bezel}|${stage.config.thickness}|${stage.config.ior}|${stage.config.minJacobian}|${stage.config.strength}|${stage.config.blur}|${stage.config.saturate}|${stage.config.brightness}|${stage.config.contrast}|${stage.config.tintColor.r},${stage.config.tintColor.g},${stage.config.tintColor.b}|${stage.config.tintAlpha}|${stage.config.rimAlphaMin}|${stage.config.lightAngleDeg}|${stage.config.lightLift}|${stage.config.lightExponent}|${stage.config.backBounce}|${stage.config.highlightColor.r},${stage.config.highlightColor.g},${stage.config.highlightColor.b},${stage.config.highlightColor.a}|${stage.config.shadeColor.r},${stage.config.shadeColor.g},${stage.config.shadeColor.b},${stage.config.shadeColor.a}|${stage.config.edgeRingAlpha}|${stage.config.edgeRingLight}|${stage.config.shadowAlpha}|${stage.reducedMotion}|${stage.capabilities.moreContrast}`;
@@ -909,7 +919,7 @@ export function GlassContainer({
       filterNodeRef.current?.filter.remove();
       filterNodeRef.current = null;
       if (unionMirrorAttachedRef.current) {
-        detachUnionBackdropSurface(unionSurfaceId);
+        detachUnionBackdropSurface(unionSurfaceId, true);
         unionMirrorAttachedRef.current = false;
       }
       webglRef.current?.destroy();

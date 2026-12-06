@@ -642,11 +642,15 @@ export function useLiquidGlass(
     ],
   );
 
-  // Safari, every iOS browser, and Firefox: bend the scene / marked backdrop behind glass via GPU WebGL2.
+  const forceTier2 = config.engine === "svg-content" || config.engine === "gpu-scene";
+
+  // Safari, every iOS browser, Firefox — and Chromium/Electron when explicitly opting into
+  // `engine="gpu-scene"` / `"svg-content"` — bend the scene/backdrop behind glass via GPU WebGL2.
   const mirrorState = useBackdropMirror(
     elRef,
     enabled && !frostOnly && mirrorBackdrop && activeStrength > 0,
     mirrorOptics,
+    forceTier2,
   );
   const mirrorNeedsSvg = mirrorState.active && mirrorState.needsSvgFilter;
 
@@ -797,8 +801,8 @@ export function useLiquidGlass(
     // Tier 1 (Chromium backdrop): pure-grey 2-pass X/Y maps (Display-P3 invariant, Rule W7).
     // Tier 2 Gecko: 5 spectral bands on content/SVG-fallback.
     // Tier 2 WebKit (`boxUnits`): cap at 1 tap (2 axis passes, Rule W5) so CPU SVG filters stay fast;
-    // primary backdrop bending on WebKit & Gecko runs on GPU WebGL2 (~0.77ms/frame) with 0 SVG passes.
-    const useBackdropUrl = !frostOnly && !contentPath && isChromium;
+    // primary backdrop bending on WebKit, Gecko, and opt-in `gpu-scene` runs on GPU WebGL2 with 0 SVG passes.
+    const useBackdropUrl = !frostOnly && !contentPath && isChromium && !forceTier2;
     const useContentFilter = !frostOnly && (contentPath || mirrorNeedsSvg);
     const dispersionMode: DispersionMode =
       !boxUnits && useContentFilter && activeDispersion > 0.01 ? "spectral5" : "single";
@@ -1026,6 +1030,7 @@ export function useLiquidGlass(
     filterId,
     enabled,
     contentPath,
+    forceTier2,
     mirrorState.active,
     mirrorNeedsSvg,
     frostOnly,

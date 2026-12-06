@@ -155,7 +155,9 @@ export function GlassSlider({
   const useHic = Boolean(stage.hicBridge);
   const frostOnly = stage.tier === "frost" || baseConfig.engine === "frost";
   const useContentPath =
-    !useHic && !frostOnly && (stage.tier === "svg-content" || baseConfig.engine === "svg-content");
+    !useHic &&
+    !frostOnly &&
+    (stage.tier === "svg-content" || baseConfig.engine === "svg-content" || baseConfig.engine === "gpu-scene");
 
   const deform = useMemo(
     () => glassDeformationForSize(THUMB_W, THUMB_H, baseConfig.pressCompression),

@@ -16,6 +16,7 @@ import {
   type LensRenderParams,
 } from "./lensWebgl.ts";
 import { prepareGpuSceneBackdrop, releaseGpuSceneMirror } from "./gpuScene.ts";
+import { pauseProMotionActivity, pulseProMotionActivity } from "./proMotion.ts";
 import type { HostLensJob, RenderHost } from "./renderHost.ts";
 import { getRenderHost } from "./workerHost.ts";
 import { paintBackdropForGlass } from "./scenePainter.ts";
@@ -152,11 +153,14 @@ const notifyUnionRecovery = () => {
   for (const listener of unionRecoveryListeners) listener();
 };
 const onVisibilityChange = () => {
-  if (typeof document !== "undefined" && !document.hidden) {
-    // Force full repaint on resume (guards against iOS 18 WebKit Bug 267291 canvas blanking).
-    scheduleTick(true, true);
-    notifyUnionRecovery();
+  if (typeof document === "undefined") return;
+  if (document.hidden) {
+    pauseProMotionActivity();
+    return;
   }
+  // Force full repaint on resume (guards against iOS 18 WebKit Bug 267291 canvas blanking).
+  scheduleTick(true, true);
+  notifyUnionRecovery();
 };
 const onPageShow = (ev: PageTransitionEvent) => {
   if (ev.persisted) {
@@ -235,6 +239,7 @@ function unbindGlobalWatchers() {
   mutObserver = null;
   resizeObserver?.disconnect();
   resizeObserver = null;
+  pauseProMotionActivity();
 }
 
 function updateState(
@@ -642,6 +647,13 @@ function tick(now: number) {
   if (settling) keepRunning = true;
 
   if (keepRunning && mirrors.size > 0) {
+    if (drewAny || gpuSubmitted) {
+      pulseProMotionActivity(() => {
+        if (mirrors.size === 0 || (typeof document !== "undefined" && document.hidden)) return;
+        if (getRenderHost().busy()) return;
+        tick(typeof performance !== "undefined" ? performance.now() : Date.now());
+      });
+    }
     raf = requestAnimationFrame(tick);
   }
 }
@@ -721,20 +733,27 @@ function attachMirror(
 }
 
 /** Registers a `GlassContainer` union mirror canvas on the active Tier 2 `RenderHost`. */
-export function attachUnionBackdropSurface(surfaceId: string, canvas: HTMLCanvasElement): boolean {
-  if (detectChromiumSvgBackdrop()) return false;
+export function attachUnionBackdropSurface(
+  surfaceId: string,
+  canvas: HTMLCanvasElement,
+  allowOnChromium = false,
+): boolean {
+  if (!allowOnChromium && detectChromiumSvgBackdrop()) return false;
   return getRenderHost().attachSurface(surfaceId, canvas);
 }
 
 /** Detaches a `GlassContainer` union mirror canvas and frees its pooled GPU textures. */
-export function detachUnionBackdropSurface(surfaceId: string): void {
-  if (detectChromiumSvgBackdrop()) return;
+export function detachUnionBackdropSurface(surfaceId: string, allowOnChromium = false): void {
+  if (!allowOnChromium && detectChromiumSvgBackdrop()) return;
   getRenderHost().detachSurface(surfaceId);
 }
 
 /** Subscribes a `GlassContainer` to render-host ready/fallback/reset and visibility recovery. */
-export function onUnionRenderHostReset(listener: () => void): () => void {
-  if (detectChromiumSvgBackdrop()) return () => {};
+export function onUnionRenderHostReset(
+  listener: () => void,
+  allowOnChromium = false,
+): () => void {
+  if (!allowOnChromium && detectChromiumSvgBackdrop()) return () => {};
   unionRecoveryListeners.add(listener);
   const unsubHost = getRenderHost().onReset(listener);
   return () => {
@@ -759,8 +778,9 @@ export function renderUnionCapsulesBackdropMirror(
   optics: BackdropMirrorOptics,
   onAsyncLoad: () => void,
   onOutcome?: (ok: boolean) => void,
+  allowOnChromium = false,
 ): boolean {
-  if (detectChromiumSvgBackdrop() || capsules.length === 0) {
+  if ((!allowOnChromium && detectChromiumSvgBackdrop()) || capsules.length === 0) {
     onOutcome?.(false);
     return false;
   }
@@ -918,6 +938,7 @@ export function useBackdropMirror(
   elRef: RefObject<HTMLElement | null>,
   eligible: boolean,
   optics: BackdropMirrorOptics,
+  allowOnChromium = false,
 ): BackdropMirrorState {
   const [state, setState] = useState<BackdropMirrorState>({
     active: false,
@@ -929,7 +950,7 @@ export function useBackdropMirror(
 
   useEffect(() => {
     const el = elRef.current;
-    if (!el || !eligible || detectChromiumSvgBackdrop()) return;
+    if (!el || !eligible || (!allowOnChromium && detectChromiumSvgBackdrop())) return;
     const handle = attachMirror(el, opticsRef.current, setState);
     handleRef.current = handle;
     return () => {
@@ -937,7 +958,7 @@ export function useBackdropMirror(
       handleRef.current = null;
       setState({ active: false, needsSvgFilter: false });
     };
-  }, [elRef, eligible]);
+  }, [elRef, eligible, allowOnChromium]);
 
   useEffect(() => {
     handleRef.current?.updateOptics(optics);

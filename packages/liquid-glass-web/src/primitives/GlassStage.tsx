@@ -25,6 +25,7 @@ import {
 } from "../engines/capabilities.ts";
 import { createHicGlassBridge } from "../engines/hicBridge.ts";
 import { HicStage } from "../engines/HicStage.tsx";
+import { acquireProMotion120Hz } from "../engines/proMotion.ts";
 import { GlassStageContext, type GlassStageContextValue } from "./context.tsx";
 
 const CHROME_SLOT_SYMBOL = Symbol.for("liquid-glass-web.GlassStage.Chrome");
@@ -60,6 +61,11 @@ export interface GlassStageProps extends GlassMaterialProps {
   layoutVersion?: number;
   /** Fixed full-viewport stage (default true) or in-flow. */
   fullscreen?: boolean;
+  /**
+   * Opt-in iOS / iPadOS ProMotion 120 Hz pacing while glass moves or scrolls (default false).
+   * Ignored off iOS WebKit and under `prefers-reduced-motion: reduce`, and auto-sleeps at rest.
+   */
+  proMotion120Hz?: boolean;
   className?: string;
   sceneClassName?: string;
   chromeClassName?: string;
@@ -86,6 +92,7 @@ function GlassStageRoot({
   sceneKey,
   layoutVersion = 0,
   fullscreen = true,
+  proMotion120Hz = false,
   className,
   sceneClassName,
   chromeClassName,
@@ -202,6 +209,11 @@ function GlassStageRoot({
   useEffect(() => {
     onTierChange?.(tier);
   }, [tier, onTierChange]);
+
+  useEffect(() => {
+    if (!proMotion120Hz || capabilities.reducedMotion || tier !== "svg-content") return;
+    return acquireProMotion120Hz();
+  }, [proMotion120Hz, capabilities.reducedMotion, tier]);
 
   const handleFallbackNeeded = useCallback(() => {
     setHicFailed(true);

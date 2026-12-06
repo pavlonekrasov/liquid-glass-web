@@ -89,10 +89,12 @@ export interface BatchLensJob {
 }
 
 const SHRINK_HYSTERESIS_FRAMES = 60;
-// Fine monochrome blur (<= 2.2 px, no dispersion) runs as a 9-tap inline 3x3 Gaussian
-// inside the single glass pass (0 FBO switches); heavier frost (> 2.2 px) or dispersed
-// frosted glass uses the cached separable Gaussian FrostCache (5 final-pass taps).
-const INLINE_BLUR_MAX_CSS = 2.2;
+// Sub-pixel frost (<= 0.45 px, monochrome) stays below Nyquist in a 9-tap inline 3x3
+// Gaussian (0 FBO switches). Every visible frost preset ("clear" 0.8 px, "regular" 1.4 px,
+// "tinted" 6.0 px+) and any dispersed frosted glass runs through the cached separable
+// Gaussian FrostCache — eliminating 3x3 double-edge ghosting on sharp grids/bars while
+// keeping the final refraction pass at 1 bilinear fetch per spectral band.
+const INLINE_BLUR_MAX_CSS = 0.45;
 
 function shouldUseFrostCache(blurCss: number, dispersion: number): boolean {
   if (blurCss <= 0.08) return false;

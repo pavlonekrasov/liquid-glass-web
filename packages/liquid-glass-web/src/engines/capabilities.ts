@@ -108,7 +108,7 @@ export function resolveEngineTier(
   const canBackdrop = capabilities.chromiumSvgBackdrop;
 
   if (preference === "frost") return "frost";
-  if (preference === "svg-content") return "svg-content";
+  if (preference === "svg-content" || preference === "gpu-scene") return "svg-content";
   if (preference === "svg-backdrop") return canBackdrop ? "svg-backdrop" : "svg-content";
   if (preference === "html-in-canvas") {
     if (canHic) return "html-in-canvas";

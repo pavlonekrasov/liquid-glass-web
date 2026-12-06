@@ -17,6 +17,11 @@ import {
   bakePolySminOpticsForCapsules,
   resolveGlassConfig,
 } from "../dist/core/index.js";
+import {
+  getProMotionStatus,
+  isIosWebKit,
+  resolveEngineTier,
+} from "../dist/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const srcDir = path.resolve(__dirname, "../src");
@@ -190,5 +195,56 @@ test("Phase 3 Dual-Host Worker & 8-shape contracts hold across source files", ()
   assert.match(unionGlSrc, /uCaps\[MAX_CAPS\]/, "unionWebgl FRAG_UNION_OPTICS must support 8 capsules");
   assert.match(containerSrc, /MAX_UNION_CAPSULES/, "GlassContainer must support up to MAX_UNION_CAPSULES shapes");
   assert.match(containerSrc, /renderUnionCapsulesBackdropMirror/, "GlassContainer must route Tier 2 union through RenderHost");
+
+  // 5. Async worker completions must not clobber newer dirty flags, and visible frost presets use FrostCache
+  assert.match(mirrorSrc, /if \(!isWorker\)/, "backdropMirror must not overwrite m.dirty in async worker done callback");
+  const inlineBlurMatch = lensSrc.match(/INLINE_BLUR_MAX_CSS\s*=\s*([\d.]+)/);
+  assert.ok(inlineBlurMatch && Number(inlineBlurMatch[1]) <= 0.5, "INLINE_BLUR_MAX_CSS must stay <= 0.5 so regular/clear frost uses FrostCache without 3x3 ghosting");
+  const frostSrc = readFileSync(path.join(srcDir, "engines/frostCache.ts"), "utf8");
+  assert.match(frostSrc, /const cellPxX = srcW \/ width;/, "FrostCache must map UV 1:1 with 0.00 px fractional crop drift");
+});
+
+test("engine='gpu-scene' resolves to Tier 2 GPU scene and respects accessibility overrides", () => {
+  const chromiumCaps = {
+    htmlInCanvasWebGL: true,
+    chromiumSvgBackdrop: true,
+    reducedMotion: false,
+    reducedTransparency: false,
+    moreContrast: false,
+    forcedColors: false,
+  };
+  assert.equal(resolveEngineTier("gpu-scene", chromiumCaps), "svg-content");
+  assert.equal(resolveEngineTier("auto", chromiumCaps), "html-in-canvas");
+  assert.equal(
+    resolveEngineTier("gpu-scene", { ...chromiumCaps, reducedTransparency: true }),
+    "frost",
+  );
+  assert.equal(
+    resolveEngineTier("gpu-scene", { ...chromiumCaps, forcedColors: true }),
+    "frost",
+  );
+});
+
+test("Phase 4 opt-in ProMotion 120 Hz detector & default-off status", () => {
+  assert.equal(
+    isIosWebKit("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", 5),
+    true,
+  );
+  assert.equal(
+    isIosWebKit("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", 5),
+    true,
+  );
+  assert.equal(
+    isIosWebKit("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", 0),
+    false,
+  );
+  assert.equal(
+    isIosWebKit("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0", 0),
+    false,
+  );
+  const status = getProMotionStatus();
+  assert.equal(status.enabled, false);
+  assert.equal(status.boosting, false);
+  assert.equal(status.pulses, 0);
 });
 

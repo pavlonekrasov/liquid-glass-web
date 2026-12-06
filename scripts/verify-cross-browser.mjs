@@ -755,6 +755,35 @@ async function verifyChrome() {
         .locator('[data-lgw-container="fusion-bench"]')
         .first()
         .screenshot({ path: path.join(out, "chrome-tier1-fusion5.png") });
+
+      // Explicit `engine="gpu-scene"` opt-in on Chromium: activates Tier 2 WebGL2 GPU scene + Worker.
+      await page.goto(`${base}/lab?engine=gpu-scene&backdrop=grid&paused=1`, {
+        waitUntil: "networkidle",
+      });
+      await hideLabControls(page);
+      await waitFrames(page, 24);
+      await page.waitForTimeout(450);
+      const gpuSceneOptIn = await page.evaluate(() => ({
+        tier: document.querySelector("[data-lgw-tier]")?.getAttribute("data-lgw-tier"),
+        barMirror: document.querySelector(".lgw-tabbar")?.getAttribute("data-lgw-mirror"),
+        barMode: document.querySelector(".lgw-tabbar")?.getAttribute("data-lgw-mirror-mode"),
+        hostKind: window.__lgwRenderHost?.kind() ?? null,
+        hostStatus: window.__lgwRenderHost?.status() ?? null,
+      }));
+      check(
+        "chrome-srgb",
+        'Explicit engine="gpu-scene" runs Tier 2 WebGL2 GPU scene + inline worker on Chromium',
+        gpuSceneOptIn.tier === "svg-content" &&
+          gpuSceneOptIn.barMirror === "scene" &&
+          gpuSceneOptIn.barMode === "webgl" &&
+          gpuSceneOptIn.hostKind === "worker" &&
+          gpuSceneOptIn.hostStatus === "ready",
+        JSON.stringify(gpuSceneOptIn),
+      );
+      await page
+        .locator(".lgw-container")
+        .first()
+        .screenshot({ path: path.join(out, "chrome-gpu-scene-grid.png") });
     }
 
     await browser.close();
@@ -1635,6 +1664,87 @@ async function verifyTier2Engine(engineName, browser) {
       fbBarMode === "webgl" &&
       fbErrors.length === 0,
     JSON.stringify({ ...fbMeta, fbBarMode, fbErrors }),
+  );
+
+  // G4: Simulated iOS 16 (no transferControlToOffscreen), visibilitychange resume (WebKit Bug 267291),
+  // and WebGL2 context loss/restore recovery.
+  const g4Ctx = await browser.newContext({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 });
+  const g4Page = await g4Ctx.newPage();
+  const g4Errors = [];
+  g4Page.on("pageerror", (e) => g4Errors.push(e.message));
+  await g4Page.addInitScript(() => {
+    delete HTMLCanvasElement.prototype.transferControlToOffscreen;
+    window.__lgwCapturedGl = [];
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, attrs) {
+      const ctx = origGetContext.call(this, type, attrs);
+      if (type === "webgl2" && ctx) window.__lgwCapturedGl.push(ctx);
+      return ctx;
+    };
+  });
+  await g4Page.goto(`${base}/lab?backdrop=grid&paused=1`, { waitUntil: "networkidle" });
+  await waitFrames(g4Page, 24);
+  await g4Page.waitForTimeout(450);
+  const g4 = await g4Page.evaluate(async () => {
+    const waitF = (n) =>
+      new Promise((res) => {
+        let left = n;
+        const step = () => (--left <= 0 ? res() : requestAnimationFrame(step));
+        requestAnimationFrame(step);
+      });
+    const hostKind = window.__lgwRenderHost?.kind() ?? null;
+    const hostStatus = window.__lgwRenderHost?.status() ?? null;
+    const initialMode = document.querySelector(".lgw-tabbar")?.getAttribute("data-lgw-mirror-mode");
+
+    // 1. visibilitychange hidden -> visible must trigger a clean repaint
+    const tel = window.__lgwTelemetry;
+    tel?.setEnabled(true);
+    tel?.reset();
+    let hiddenVal = true;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hiddenVal });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitF(3);
+    hiddenVal = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitF(10);
+    const resumeFrames = tel?.snapshot()?.["tier2.frame"]?.count ?? 0;
+
+    // 2. WEBGL_lose_context -> restoreContext must recreate context and repaint mirrors
+    tel?.reset();
+    const gl = (window.__lgwCapturedGl ?? []).find((c) => c && !c.isContextLost());
+    const loseExt = gl?.getExtension("WEBGL_lose_context") ?? null;
+    let contextLostTested = false;
+    if (loseExt) {
+      contextLostTested = true;
+      loseExt.loseContext();
+      await waitF(4);
+      loseExt.restoreContext();
+      await waitF(16);
+    }
+    const restoreFrames = tel?.snapshot()?.["tier2.frame"]?.count ?? 0;
+    const restoredMode = document.querySelector(".lgw-tabbar")?.getAttribute("data-lgw-mirror-mode");
+    tel?.setEnabled(false);
+    return {
+      hostKind,
+      hostStatus,
+      initialMode,
+      resumeFrames,
+      contextLostTested,
+      restoreFrames,
+      restoredMode,
+    };
+  });
+  await g4Ctx.close();
+  check(
+    engineName,
+    "G4: simulated iOS 16 fallback + visibilitychange & WebGL context-restore recovery",
+    g4.hostKind === "local" &&
+      g4.hostStatus === "unsupported" &&
+      g4.initialMode === "webgl" &&
+      g4.resumeFrames > 0 &&
+      (!g4.contextLostTested || (g4.restoreFrames > 0 && g4.restoredMode === "webgl")) &&
+      g4Errors.length === 0,
+    JSON.stringify({ ...g4, g4Errors }),
   );
 
   check(engineName, "Zero console or page errors", errors.length === 0, errors.slice(0, 3).join(" | "));

@@ -235,11 +235,15 @@ export class FrostCache {
       return { texture: entry.blurred.texture, cacheHit: true };
     }
 
-    const cellPxX = (cell * srcW) / cropWidthCss;
-    const cellPxY = (cell * srcH) / cropHeightCss;
+    // Map `frostTex` [0..1] UV range 1:1 onto `sourceTex` [0..srcW, 0..srcH] with 0.00 px
+    // fractional-crop drift, and convert CSS sigma directly into frost-texel units per axis.
+    const cellPxX = srcW / width;
+    const cellPxY = srcH / height;
     const downTaps = Math.min(8, Math.max(1, Math.ceil(Math.max(cellPxX, cellPxY) / 2)));
-    const sigmaCells = Math.max(0.05, sigma / cell);
-    const blurTaps = Math.min(MAX_BLUR_TAPS, Math.max(1, Math.ceil((2.5 * sigma) / cell)));
+    const sigmaX = Math.max(0.05, (sigma * width) / cropWidthCss);
+    const sigmaY = Math.max(0.05, (sigma * height) / cropHeightCss);
+    const tapsX = Math.min(MAX_BLUR_TAPS, Math.max(1, Math.ceil(2.5 * sigmaX)));
+    const tapsY = Math.min(MAX_BLUR_TAPS, Math.max(1, Math.ceil(2.5 * sigmaY)));
 
     gl.disable(gl.BLEND);
     gl.disable(gl.SCISSOR_TEST);
@@ -263,8 +267,8 @@ export class FrostCache {
     // Pass 2: horizontal separable Gaussian
     gl.useProgram(this.blurProg.p);
     gl.uniform1i(this.blurProg.u("uSource"), 0);
-    gl.uniform1f(this.blurProg.u("uSigma"), sigmaCells);
-    gl.uniform1i(this.blurProg.u("uTaps"), blurTaps);
+    gl.uniform1f(this.blurProg.u("uSigma"), sigmaX);
+    gl.uniform1i(this.blurProg.u("uTaps"), tapsX);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, entry.across.framebuffer);
     gl.bindTexture(gl.TEXTURE_2D, entry.down.texture);
@@ -274,6 +278,8 @@ export class FrostCache {
     // Pass 3: vertical separable Gaussian
     gl.bindFramebuffer(gl.FRAMEBUFFER, entry.blurred.framebuffer);
     gl.bindTexture(gl.TEXTURE_2D, entry.across.texture);
+    gl.uniform1f(this.blurProg.u("uSigma"), sigmaY);
+    gl.uniform1i(this.blurProg.u("uTaps"), tapsY);
     gl.uniform2i(this.blurProg.u("uAxis"), 0, 1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 

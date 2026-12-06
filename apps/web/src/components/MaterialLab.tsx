@@ -212,6 +212,7 @@ export function MaterialLab() {
             { value: "html-in-canvas", label: "HTML in canvas" },
             { value: "svg-backdrop", label: "SVG backdrop" },
             { value: "svg-content", label: "Content path" },
+            { value: "gpu-scene", label: "GPU scene (WebGL2)" },
             { value: "frost", label: "Frost" },
           ],
           default: "auto",
@@ -271,6 +272,7 @@ export function MaterialLab() {
       qEngine === "html-in-canvas" ||
       qEngine === "svg-backdrop" ||
       qEngine === "svg-content" ||
+      qEngine === "gpu-scene" ||
       qEngine === "frost"
     ) {
       ctrl.setValue("Engine.engine", qEngine);

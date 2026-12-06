@@ -210,7 +210,7 @@ export function GlassTabBar({
     !useHic &&
     !frostOnly &&
     isRefractingLoupe &&
-    (stage.tier === "svg-content" || config.engine === "svg-content");
+    (stage.tier === "svg-content" || config.engine === "svg-content" || config.engine === "gpu-scene");
 
   const pillDeform = useMemo(
     () => glassDeformationForSize(84, 50, config.pressCompression),
