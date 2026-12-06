@@ -26,7 +26,12 @@ import type { CompactionPlan, Placement } from "./gpu/atlasPlanner.ts";
 import type { PaintView } from "./gpu/itemPainter.ts";
 import type { AtlasPagesPort, SceneBackdropRef, SceneGpuPort, StageSync } from "./gpu/sceneGpu.ts";
 import type { LensBackdropSource, LensRenderOutcome, LensRenderParams } from "./lensWebgl.ts";
-import { type HostLensJob, LocalRenderHost, type RenderHost } from "./renderHost.ts";
+import {
+  type HostLensJob,
+  LocalRenderHost,
+  type RenderHost,
+  type SurfaceAttachOptions,
+} from "./renderHost.ts";
 import type { FromWorker, ToWorker, WorkerLensJob, WorkerStageSync } from "./worker/protocol.ts";
 import RENDER_WORKER_SOURCE from "./worker/renderWorker.ts?worker-source";
 
@@ -308,7 +313,7 @@ export class WorkerRenderHost implements RenderHost {
     return this.scenePort;
   }
 
-  attachSurface(id: string, canvas: HTMLCanvasElement): boolean {
+  attachSurface(id: string, canvas: HTMLCanvasElement, options?: SurfaceAttachOptions): boolean {
     if (this.state === "failed" || typeof canvas.transferControlToOffscreen !== "function") return false;
     let offscreen: OffscreenCanvas;
     try {
@@ -316,7 +321,11 @@ export class WorkerRenderHost implements RenderHost {
     } catch {
       return false;
     }
-    this.send(() => ({ message: { type: "attach", id, canvas: offscreen }, transfer: [offscreen] }));
+    const desynchronized = Boolean(options?.desynchronized);
+    this.send(() => ({
+      message: { type: "attach", id, canvas: offscreen, ...(desynchronized ? { desynchronized: true } : {}) },
+      transfer: [offscreen],
+    }));
     return true;
   }
 
@@ -582,6 +591,7 @@ export class WorkerRenderHost implements RenderHost {
 class SwitchingHost implements RenderHost {
   private current: RenderHost;
   private readonly canvases = new Map<string, HTMLCanvasElement>();
+  private readonly surfaceOptions = new Map<string, SurfaceAttachOptions>();
   private readonly listeners = new Set<() => void>();
   private readonly drawCounts = new Map<string, number>();
   private unsubscribe: () => void;
@@ -639,13 +649,16 @@ class SwitchingHost implements RenderHost {
     return this.current.scene();
   }
 
-  attachSurface(id: string, canvas: HTMLCanvasElement): boolean {
+  attachSurface(id: string, canvas: HTMLCanvasElement, options?: SurfaceAttachOptions): boolean {
     this.canvases.set(id, canvas);
-    return this.current.attachSurface(id, canvas);
+    if (options) this.surfaceOptions.set(id, options);
+    else this.surfaceOptions.delete(id);
+    return this.current.attachSurface(id, canvas, options);
   }
 
   detachSurface(id: string): void {
     this.canvases.delete(id);
+    this.surfaceOptions.delete(id);
     this.current.detachSurface(id);
   }
 
@@ -722,7 +735,7 @@ class SwitchingHost implements RenderHost {
       fresh.height = 1;
       old.replaceWith(fresh);
       this.canvases.set(id, fresh);
-      local.attachSurface(id, fresh);
+      local.attachSurface(id, fresh, this.surfaceOptions.get(id));
     }
     this.notify();
   }

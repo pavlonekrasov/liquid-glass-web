@@ -36,6 +36,7 @@ import {
   renderUnionCapsulesBackdropMirror,
 } from "../engines/backdropMirror.ts";
 import { detectChromiumSvgBackdrop } from "../engines/capabilities.ts";
+import { onProMotionMidpoint } from "../engines/proMotion.ts";
 import { createUnionWebGLRenderer, type UnionWebGLRenderer } from "../engines/unionWebgl.ts";
 import { GlassContainerContext, useGlassStage } from "./context.tsx";
 
@@ -871,12 +872,20 @@ export function GlassContainer({
         paintUnionBackdropMirror(snap.w, snap.h, snap.caps);
       }
     }, useGpuUnionMirror);
+    // Phase 4 opt-in ProMotion: keep fused unions aligned on 120 Hz midpoint ticks during motion.
+    const unsubMidpoint = onProMotionMidpoint(() => {
+      const snap = lastRenderedRef.current;
+      if (snap && (stageLiveRef.current.tier === "svg-content" || !detectChromiumSvgBackdrop())) {
+        syncUnion();
+      }
+    });
     return () => {
       cancelAnimationFrame(raf);
       ro?.disconnect();
       window.removeEventListener("resize", syncUnion);
       window.removeEventListener("scroll", onScroll, true);
       unsubReset();
+      unsubMidpoint();
     };
   }, [enableCssUnion, paintUnionBackdropMirror, syncUnion, stage.layoutVersion, useGpuUnionMirror]);
 

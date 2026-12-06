@@ -16,7 +16,13 @@ import {
   type LensRenderParams,
 } from "./lensWebgl.ts";
 import { prepareGpuSceneBackdrop, releaseGpuSceneMirror } from "./gpuScene.ts";
-import { pauseProMotionActivity, pulseProMotionActivity } from "./proMotion.ts";
+import {
+  pauseProMotionActivity,
+  pulseProMotionActivity,
+  recordProMotionRaf,
+  recordProMotionWork,
+  wantsDesynchronizedSurface,
+} from "./proMotion.ts";
 import type { HostLensJob, RenderHost } from "./renderHost.ts";
 import { getRenderHost } from "./workerHost.ts";
 import { paintBackdropForGlass } from "./scenePainter.ts";
@@ -282,10 +288,18 @@ interface PendingGpuItem {
 }
 
 function tick(now: number) {
-  raf = 0;
+  runTick(now, false);
+}
+
+function runTick(now: number, isMidpoint: boolean) {
+  const workT0 = typeof performance !== "undefined" ? performance.now() : now;
+  if (!isMidpoint) {
+    raf = 0;
+    recordProMotionRaf(now);
+  }
   tickFrame += 1;
   let settling = false;
-  if (scrollSettlePending) {
+  if (!isMidpoint && scrollSettlePending) {
     quietTicks = scrolledThisTick ? 0 : quietTicks + 1;
     scrolledThisTick = false;
     if (quietTicks >= SCROLL_SETTLE_TICKS) {
@@ -311,7 +325,7 @@ function tick(now: number) {
   }
   // Backpressure: at most MAX_IN_FLIGHT worker frames outstanding; retry on the next rAF.
   if (host.busy()) {
-    if (mirrors.size > 0 && typeof requestAnimationFrame !== "undefined") {
+    if (!isMidpoint && mirrors.size > 0 && typeof requestAnimationFrame !== "undefined") {
       raf = requestAnimationFrame(tick);
     }
     return;
@@ -642,16 +656,20 @@ function tick(now: number) {
   }
   wasDrawingPrevTick = drewAny || gpuSubmitted;
 
+  if (typeof performance !== "undefined") {
+    recordProMotionWork(performance.now() - workT0);
+  }
+
   // Low-frequency warmup right after mount so async fonts/images settle cleanly.
   if (now - lastObservedLayoutTick < 400) keepRunning = true;
   if (settling) keepRunning = true;
 
-  if (keepRunning && mirrors.size > 0) {
+  if (!isMidpoint && keepRunning && mirrors.size > 0) {
     if (drewAny || gpuSubmitted) {
-      pulseProMotionActivity(() => {
+      pulseProMotionActivity(now, (actualAt) => {
         if (mirrors.size === 0 || (typeof document !== "undefined" && document.hidden)) return;
         if (getRenderHost().busy()) return;
-        tick(typeof performance !== "undefined" ? performance.now() : Date.now());
+        runTick(actualAt, true);
       });
     }
     raf = requestAnimationFrame(tick);
@@ -687,7 +705,9 @@ function attachMirror(
     id,
     glass,
     wrap,
-    surface: getRenderHost().attachSurface(id, canvas),
+    surface: getRenderHost().attachSurface(id, canvas, {
+      desynchronized: wantsDesynchronizedSurface(),
+    }),
     backingCanvas,
     backingCtx: backingCanvas.getContext("2d"),
     onState,
@@ -739,7 +759,9 @@ export function attachUnionBackdropSurface(
   allowOnChromium = false,
 ): boolean {
   if (!allowOnChromium && detectChromiumSvgBackdrop()) return false;
-  return getRenderHost().attachSurface(surfaceId, canvas);
+  return getRenderHost().attachSurface(surfaceId, canvas, {
+    desynchronized: wantsDesynchronizedSurface(),
+  });
 }
 
 /** Detaches a `GlassContainer` union mirror canvas and frees its pooled GPU textures. */

@@ -6,4 +6,10 @@ export * from "./backdropSampler.ts";
 export * from "./backdropMirror.ts";
 export * from "./useLiquidGlass.ts";
 export * from "./useGlassTelemetry.ts";
-export { isIosWebKit, getProMotionStatus, type ProMotionStatus } from "./proMotion.ts";
+export {
+  createProMotionController,
+  getProMotionStatus,
+  isIosWebKit,
+  type ProMotionController,
+  type ProMotionStatus,
+} from "./proMotion.ts";

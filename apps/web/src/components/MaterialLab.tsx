@@ -217,6 +217,7 @@ export function MaterialLab() {
           ],
           default: "auto",
         },
+        "proMotion 120Hz": false,
       },
     },
     {
@@ -266,6 +267,7 @@ export function MaterialLab() {
     const qTint = params.get("tint");
     const qTintFormat = params.get("tintFormat");
     const qMotion = params.get("motion");
+    const qProMotion = params.get("proMotion");
 
     if (
       qEngine === "auto" ||
@@ -316,6 +318,9 @@ export function MaterialLab() {
     }
     if (qMotion === "snappy" || qMotion === "smooth" || qMotion === "bouncy") {
       ctrl.setValue("Motion.feel", qMotion);
+    }
+    if (qProMotion === "1" || qProMotion === "true") {
+      ctrl.setValue("Engine.proMotion 120Hz", true);
     }
   }, [ctrl]);
 
@@ -562,6 +567,7 @@ export function MaterialLab() {
     >
       <GlassStage
         engine={enginePref}
+        proMotion120Hz={d.Engine["proMotion 120Hz"]}
         variant={variant}
         shapeProfile={profile}
         refraction={d.Optics.refraction}

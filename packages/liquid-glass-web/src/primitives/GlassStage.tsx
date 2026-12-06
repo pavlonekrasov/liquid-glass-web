@@ -211,7 +211,11 @@ function GlassStageRoot({
   }, [tier, onTierChange]);
 
   useEffect(() => {
-    if (!proMotion120Hz || capabilities.reducedMotion || tier !== "svg-content") return;
+    const prefersReduced =
+      capabilities.reducedMotion ||
+      (typeof window !== "undefined" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    if (!proMotion120Hz || prefersReduced || tier !== "svg-content") return;
     return acquireProMotion120Hz();
   }, [proMotion120Hz, capabilities.reducedMotion, tier]);
 

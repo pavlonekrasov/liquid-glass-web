@@ -1747,6 +1747,101 @@ async function verifyTier2Engine(engineName, browser) {
     JSON.stringify({ ...g4, g4Errors }),
   );
 
+  // Phase 4: opt-in iOS ProMotion 120 Hz pacer (active during scroll on iOS UA, auto-sleeps at rest,
+  // stays dormant under prefers-reduced-motion: reduce).
+  const pmCtx = await browser.newContext({
+    viewport: { width: 414, height: 844 },
+    deviceScaleFactor: 2,
+    userAgent:
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1",
+  });
+  const pmPage = await pmCtx.newPage();
+  const pmErrors = [];
+  pmPage.on("pageerror", (e) => pmErrors.push(e.message));
+  await pmPage.goto(`${base}/lab?backdrop=feed&proMotion=1`, { waitUntil: "networkidle" });
+  await waitFrames(pmPage, 24);
+  await pmPage.waitForTimeout(500);
+  const pm = await pmPage.evaluate(async () => {
+    const read = () => window.__lgwProMotion?.() ?? null;
+    const atRestBefore = read();
+    for (let i = 0; i < 18; i++) {
+      window.scrollTo({ top: window.scrollY + 14, behavior: "instant" });
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+    const duringScroll = read();
+    const boostEl = document.querySelector("[data-lgw-promotion-boost]");
+    const boostA11y = boostEl
+      ? {
+          ariaHidden: boostEl.getAttribute("aria-hidden"),
+          pointerEvents: getComputedStyle(boostEl).pointerEvents,
+        }
+      : null;
+    await new Promise((r) => setTimeout(r, 500));
+    const atRestAfter = read();
+    return { atRestBefore, duringScroll, boostA11y, atRestAfter };
+  });
+  await pmCtx.close();
+
+  const pmReducedCtx = await browser.newContext({
+    viewport: { width: 414, height: 844 },
+    deviceScaleFactor: 2,
+    reducedMotion: "reduce",
+    userAgent:
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1",
+  });
+  const pmReducedPage = await pmReducedCtx.newPage();
+  // Unpatched system moz-firefox ignores Playwright's reducedMotion context option; shim matchMedia
+  // when the engine doesn't report reduced motion so we genuinely test the library's Reduced Motion guard.
+  await pmReducedPage.addInitScript(() => {
+    const orig = window.matchMedia.bind(window);
+    if (orig("(prefers-reduced-motion: reduce)").matches) return;
+    window.matchMedia = (query) => {
+      const res = orig(query);
+      if (query.includes("prefers-reduced-motion") && query.includes("reduce")) {
+        return new Proxy(res, {
+          get(target, prop) {
+            if (prop === "matches") return true;
+            const v = Reflect.get(target, prop, target);
+            return typeof v === "function" ? v.bind(target) : v;
+          },
+        });
+      }
+      return res;
+    };
+  });
+  await pmReducedPage.goto(`${base}/lab?backdrop=feed&proMotion=1`, { waitUntil: "networkidle" });
+  await waitFrames(pmReducedPage, 12);
+  const pmReduced = await pmReducedPage.evaluate(() => ({
+    mqReduced: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    status: window.__lgwProMotion?.() ?? null,
+    hasBoostEl: Boolean(document.querySelector("[data-lgw-promotion-boost]")),
+  }));
+  await pmReducedCtx.close();
+
+  check(
+    engineName,
+    "Phase 4: opt-in proMotion120Hz pulses & paces during iOS scroll, auto-sleeps at rest, and stays off under Reduce Motion",
+    Boolean(pm.duringScroll?.enabled) &&
+      Boolean(pm.duringScroll?.iosWebKit) &&
+      Boolean(pm.duringScroll?.desynchronized) &&
+      Boolean(pm.duringScroll?.boosting) &&
+      (pm.duringScroll?.pulses ?? 0) >= 1 &&
+      pm.boostA11y?.ariaHidden === "true" &&
+      pm.boostA11y?.pointerEvents === "none" &&
+      pm.atRestAfter?.boosting === false &&
+      pmReduced.mqReduced === true &&
+      pmReduced.hasBoostEl === false &&
+      !pmReduced.status?.enabled &&
+      pmErrors.length === 0,
+    JSON.stringify({
+      during: pm.duringScroll,
+      afterRestBoosting: pm.atRestAfter?.boosting,
+      boostA11y: pm.boostA11y,
+      reduced: pmReduced,
+      pmErrors,
+    }),
+  );
+
   check(engineName, "Zero console or page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await browser.close();
 }

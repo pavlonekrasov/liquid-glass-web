@@ -44,6 +44,8 @@ export const GLASS_TELEMETRY_COUNTER = {
   tier2SceneDraw: "tier2.sceneDraw",
   /** Tier 2 GPU scene: bitmaps rasterised and uploaded to the atlas. */
   tier2AtlasUpload: "tier2.atlasUpload",
+  /** Phase 4 opt-in ProMotion: midpoint frames paced between 60 Hz iOS rAF ticks. */
+  tier2ProMotionMidpoint: "tier2.proMotionMidpoint",
   frameGap: "frame.gap",
 } as const;
 

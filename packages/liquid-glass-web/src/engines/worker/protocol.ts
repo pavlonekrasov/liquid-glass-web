@@ -29,7 +29,12 @@ export interface WorkerStageSync {
 
 export type ToWorker =
   | { readonly type: "start" }
-  | { readonly type: "attach"; readonly id: string; readonly canvas: OffscreenCanvas }
+  | {
+      readonly type: "attach";
+      readonly id: string;
+      readonly canvas: OffscreenCanvas;
+      readonly desynchronized?: boolean;
+    }
   | { readonly type: "detach"; readonly id: string }
   | { readonly type: "clear"; readonly id: string }
   | {

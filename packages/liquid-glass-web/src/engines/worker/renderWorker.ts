@@ -69,7 +69,11 @@ function handle(message: ToWorker): void {
       start();
       return;
     case "attach":
-      host.attachSurface(message.id, message.canvas);
+      host.attachSurface(
+        message.id,
+        message.canvas,
+        message.desynchronized ? { desynchronized: true } : undefined,
+      );
       return;
     case "detach":
       host.detachSurface(message.id);

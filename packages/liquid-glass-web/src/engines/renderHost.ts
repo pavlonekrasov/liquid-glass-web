@@ -36,6 +36,11 @@ export interface HostLensJob {
   readonly sourceSignature: string;
 }
 
+export interface SurfaceAttachOptions {
+  /** Low-latency direct-present 2D context (opted in by `<GlassStage proMotion120Hz>` on iOS). */
+  readonly desynchronized?: boolean;
+}
+
 export interface RenderHost {
   readonly kind: "local" | "worker";
   /** Still starting: draw nothing yet (mirrors stay as they are), and ask again next frame. */
@@ -49,7 +54,7 @@ export interface RenderHost {
   /** The GPU scene's GL side in the current context, or null without one. */
   scene(): SceneGpuPort | null;
   /** Take over a mirror's canvas. False if it has no 2D context. */
-  attachSurface(id: string, canvas: HTMLCanvasElement): boolean;
+  attachSurface(id: string, canvas: HTMLCanvasElement, options?: SurfaceAttachOptions): boolean;
   /** Forget a mirror's canvas and free its pooled backdrop texture and frost. */
   detachSurface(id: string): void;
   clearSurface(id: string): void;
@@ -119,8 +124,16 @@ export class LocalRenderHost implements RenderHost {
     return this.sceneGpu;
   }
 
-  attachSurface(id: string, canvas: LensSurfaceCanvas): boolean {
-    const ctx = canvas.getContext("2d") as LensSurfaceContext | null;
+  attachSurface(id: string, canvas: LensSurfaceCanvas, options?: SurfaceAttachOptions): boolean {
+    let ctx: LensSurfaceContext | null = null;
+    if (options?.desynchronized) {
+      try {
+        ctx = canvas.getContext("2d", { desynchronized: true }) as LensSurfaceContext | null;
+      } catch {
+        ctx = null;
+      }
+    }
+    ctx ??= canvas.getContext("2d") as LensSurfaceContext | null;
     if (!ctx) return false;
     this.surfaces.set(id, { canvas, ctx });
     return true;
