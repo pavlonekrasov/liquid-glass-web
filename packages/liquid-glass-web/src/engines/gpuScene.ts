@@ -23,11 +23,11 @@ import type { Box } from "../core/backdrop.ts";
 import { DisplayList } from "../core/displayList.ts";
 import { getGlassTelemetry, GLASS_TELEMETRY_COUNTER } from "../core/telemetry.ts";
 import { GpuAtlas } from "./gpu/atlas.ts";
-import { createTarget, deleteTarget, type GL, type Target } from "./gpu/gl.ts";
-import { ItemPainter, startItemProgram } from "./gpu/itemPainter.ts";
+import type { SceneBackdropRef, SceneGpuPort } from "./gpu/sceneGpu.ts";
 import { type CaptureOutcome, SceneCapture } from "./sceneCapture.ts";
 import { findExplicitBackdrop, findInterveningOverlays } from "./scenePainter.ts";
 
+/** A backdrop texture in the lens context (what the lens renderer samples for a GPU-scene mirror). */
 export interface GpuBackdropTexture {
   readonly texture: WebGLTexture;
   readonly width: number;
@@ -39,7 +39,7 @@ export interface GpuSceneBackdrop {
   readonly sourceKey: string;
   readonly isLive: boolean;
   /** Paint the crop into this mirror's backdrop texture. */
-  paint(): GpuBackdropTexture | null;
+  paint(): SceneBackdropRef | null;
 }
 
 export interface GpuSceneRequest {
@@ -53,7 +53,8 @@ export interface GpuSceneRequest {
   readonly captureEpoch: number;
   /** The mirror tick's frame number: per-stage work runs once per frame. */
   readonly frame: number;
-  readonly gl: GL | null;
+  /** The render host's GPU scene side (`RenderHost.scene`), asked for once the mirror is eligible. */
+  readonly gpu: () => SceneGpuPort | null;
   readonly onAsyncLoad: () => void;
   /** Redraw the mirrors without a recapture: a stage's first capture finished between frames. */
   readonly onReady: () => void;
@@ -65,13 +66,14 @@ interface StageState {
   readonly scene: HTMLElement;
   readonly list: DisplayList;
   readonly capture: SceneCapture;
-  readonly painter: ItemPainter;
   epoch: number;
   scale: number;
   outcome: CaptureOutcome | null;
   deltasAtCapture: Float32Array;
   frame: number;
   syncedFrame: number;
+  /** The display list's clip version last sent to the GPU side. */
+  clipVersion: number;
   offsets: Float32Array;
   offsetsSig: string;
   liveFrame: number;
@@ -82,87 +84,31 @@ interface StageState {
 }
 
 interface Host {
-  readonly gl: GL;
+  readonly gpu: SceneGpuPort;
   readonly atlas: GpuAtlas;
-  /** The item shader: not asked for yet, compiling in the background, or ready to use. */
-  program: "idle" | "compiling" | "ready";
-  /** Called when the compile finishes, so waiting mirrors redraw on the GPU scene. */
-  onCompiled: (() => void) | null;
 }
 
 let host: Host | null = null;
 const stages = new Map<HTMLElement, StageState>();
-const targets = new Map<string, Target>();
 const eligibility = new Map<string, { epoch: number; ok: boolean }>();
 /** Each painted mirror's glass and padded crop, for `readGpuSceneBackdrop`. */
 const painted = new Map<string, { glass: HTMLElement; crop: Box }>();
 let nextStageId = 1;
 let sweptFrame = -1;
 
-function ensureHost(gl: GL): Host | null {
-  if (host && host.gl === gl) return host;
+function ensureHost(gpu: SceneGpuPort): Host | null {
+  if (host && host.gpu === gpu) return host;
   // First use, or a new context after a loss: everything made on the old one is gone.
   stages.clear();
-  targets.clear();
   eligibility.clear();
   painted.clear();
   try {
-    host = { gl, atlas: new GpuAtlas(gl), program: "idle", onCompiled: null };
+    host = { gpu, atlas: new GpuAtlas(gpu.maxTexture, gpu.pages) };
   } catch {
     host = null;
   }
   exposeStats();
   return host;
-}
-
-/**
- * Whether the item program has compiled. Until then mirrors keep the Canvas 2D scene painter:
- * compiling it, waiting for it and walking the whole scene inside the first frame that showed
- * glass stalled that frame 642-773 ms in Firefox (395 ms before the GPU scene). Firefox has no
- * KHR_parallel_shader_compile, but a fence polled between tasks costs ~0 ms there and signals
- * when the compile is done (119-146 ms); then the link check waits 0 ms.
- */
-function compiled(h: Host, onReady: () => void): boolean {
-  if (h.program === "ready") return true;
-  h.onCompiled = onReady;
-  if (h.program === "compiling") return false;
-  h.program = "compiling";
-  const done = () => {
-    h.program = "ready";
-    const ready = h.onCompiled;
-    h.onCompiled = null;
-    ready?.();
-  };
-  // Submit after this frame's copies: Firefox runs a context's GL commands one at a time on its
-  // GPU process, so a compile queued before them made this frame's copies wait for it.
-  setTimeout(() => {
-    if (host !== h || h.gl.isContextLost()) return;
-    let fence: WebGLSync | null = null;
-    try {
-      startItemProgram(h.gl);
-      fence = h.gl.fenceSync(h.gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      h.gl.flush();
-    } catch {
-      fence = null;
-    }
-    if (!fence) {
-      // Can't tell when it is done: let the stage wait for it, as before.
-      done();
-      return;
-    }
-    const sync = fence;
-    const poll = () => {
-      if (host !== h || h.gl.isContextLost()) return;
-      if (h.gl.getSyncParameter(sync, h.gl.SYNC_STATUS) !== h.gl.SIGNALED) {
-        setTimeout(poll, 16);
-        return;
-      }
-      h.gl.deleteSync(sync);
-      done();
-    };
-    setTimeout(poll, 16);
-  }, 0);
-  return false;
 }
 
 function eligible(req: GpuSceneRequest, scene: HTMLElement): boolean {
@@ -190,25 +136,21 @@ function stageFor(h: Host, stage: HTMLElement, scene: HTMLElement, req: GpuScene
   if (existing) disposeStage(existing);
   try {
     const list = new DisplayList();
-    const painter = new ItemPainter(h.gl);
-    const warmTarget = createTarget(h.gl, 2, 2);
-    if (warmTarget) {
-      painter.warm(warmTarget);
-      deleteTarget(h.gl, warmTarget);
-    }
+    const id = nextStageId++;
+    if (!h.gpu.createStage(id)) return null;
     const state: StageState = {
-      id: nextStageId++,
+      id,
       stage,
       scene,
       list,
       capture: new SceneCapture(stage, scene, h.atlas, list, req.onAsyncLoad),
-      painter,
       epoch: -1,
       scale: 0,
       outcome: null,
       deltasAtCapture: new Float32Array(0),
       frame: -1,
       syncedFrame: -1,
+      clipVersion: -1,
       offsets: new Float32Array(4),
       offsetsSig: "",
       liveFrame: 0,
@@ -224,9 +166,9 @@ function stageFor(h: Host, stage: HTMLElement, scene: HTMLElement, req: GpuScene
 
 function disposeStage(state: StageState): void {
   stages.delete(state.stage);
-  if (host && !host.gl.isContextLost()) {
+  if (host && !host.gpu.isLost()) {
     state.capture.dispose();
-    state.painter.dispose();
+    host.gpu.disposeStage(state.id);
   }
 }
 
@@ -265,7 +207,7 @@ function warmed(state: StageState, req: GpuSceneRequest): boolean {
   let walked: { outcome: CaptureOutcome; epoch: number; scale: number; deltas: Float32Array } | null = null;
   const step = (budgetMs: number) => {
     if (stages.get(state.stage) !== state) return; // disposed, or a new context started over
-    if (!host || host.gl.isContextLost()) {
+    if (!host || host.gpu.isLost()) {
       state.warming = false; // let the next request try again
       return;
     }
@@ -347,15 +289,15 @@ function sweep(frame: number): void {
  * Canvas 2D scene painter (see the header for when).
  */
 export function prepareGpuSceneBackdrop(req: GpuSceneRequest): GpuSceneBackdrop | null {
-  const gl = req.gl;
-  if (!gl || gl.isContextLost()) return null;
   const stage = req.glass.closest<HTMLElement>(".lgw-stage");
   const scene = stage?.querySelector<HTMLElement>(":scope > .lgw-scene") ?? null;
   if (!stage || !scene) return null;
   if (!eligible(req, scene)) return null;
-  const h = ensureHost(gl);
+  const gpu = req.gpu();
+  if (!gpu || gpu.isLost()) return null;
+  const h = ensureHost(gpu);
   if (!h) return null;
-  if (!compiled(h, req.onAsyncLoad)) return null;
+  if (!gpu.compiled(req.onAsyncLoad)) return null;
   sweep(req.frame);
   const state = stageFor(h, stage, scene, req);
   if (!state || !warmed(state, req)) return null;
@@ -376,38 +318,32 @@ export function prepareGpuSceneBackdrop(req: GpuSceneRequest): GpuSceneBackdrop 
     sourceKey,
     isLive: outcome.live,
     paint() {
-      if (gl.isContextLost()) return null;
+      if (gpu.isLost()) return null;
       const telemetry = getGlassTelemetry();
       const t0 = telemetry.enabled ? performance.now() : 0;
       if (state.syncedFrame !== req.frame) {
-        state.painter.sync(state.list, h.atlas);
-        state.painter.setScroll(state.offsets);
+        const { data, runs, rebuilt } = state.list.instances(h.atlas);
+        const clipsMoved = rebuilt || state.list.clipVersion !== state.clipVersion;
+        const clips = clipsMoved ? state.list.clipData() : null;
+        gpu.syncStage(state.id, {
+          instances: rebuilt ? { data, runs } : null,
+          clips: clips ? { data: clips.data, count: clips.count } : null,
+          offsets: state.offsets,
+        });
+        if (clipsMoved) state.clipVersion = state.list.clipVersion;
         state.syncedFrame = req.frame;
       }
-      let target = targets.get(req.mirrorId);
-      if (!target || target.width !== pw || target.height !== ph) {
-        deleteTarget(gl, target);
-        target = createTarget(gl, pw, ph) ?? undefined;
-        if (!target) {
-          targets.delete(req.mirrorId);
-          return null;
-        }
-        targets.set(req.mirrorId, target);
-      }
-      state.painter.paint(
-        target,
-        {
-          originX: -crop.x,
-          originY: -crop.y,
-          scaleX: pw / Math.max(1e-6, crop.width),
-          scaleY: ph / Math.max(1e-6, crop.height),
-          clear: outcome.floor,
-        },
-        h.atlas,
-      );
+      const backdrop = gpu.paint(req.mirrorId, state.id, pw, ph, {
+        originX: -crop.x,
+        originY: -crop.y,
+        scaleX: pw / Math.max(1e-6, crop.width),
+        scaleY: ph / Math.max(1e-6, crop.height),
+        clear: outcome.floor,
+      });
+      if (!backdrop) return null;
       if (telemetry.enabled) telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2SceneDraw, performance.now() - t0);
       painted.set(req.mirrorId, { glass: req.glass, crop });
-      return { texture: target.texture, width: pw, height: ph };
+      return backdrop;
     },
   };
 }
@@ -416,9 +352,7 @@ export function prepareGpuSceneBackdrop(req: GpuSceneRequest): GpuSceneBackdrop 
 export function releaseGpuSceneMirror(mirrorId: string): void {
   eligibility.delete(mirrorId);
   painted.delete(mirrorId);
-  const target = targets.get(mirrorId);
-  targets.delete(mirrorId);
-  if (target && host && !host.gl.isContextLost()) deleteTarget(host.gl, target);
+  if (host && !host.gpu.isLost()) host.gpu.release(mirrorId);
 }
 
 export interface GpuSceneStats {
@@ -431,37 +365,55 @@ export interface GpuSceneStats {
   readonly mirrors: number;
 }
 
+function encodePremulBackdrop(target: {
+  width: number;
+  height: number;
+  pixels: Uint8Array<ArrayBuffer>;
+}): string | null {
+  const { pixels } = target;
+  // Texel row 0 is the CSS top; the target holds premultiplied color.
+  for (let i = 0; i < pixels.length; i += 4) {
+    const a = pixels[i + 3];
+    if (a > 0 && a < 255) {
+      pixels[i] = Math.min(255, Math.round((pixels[i] * 255) / a));
+      pixels[i + 1] = Math.min(255, Math.round((pixels[i + 1] * 255) / a));
+      pixels[i + 2] = Math.min(255, Math.round((pixels[i + 2] * 255) / a));
+    }
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = target.width;
+  canvas.height = target.height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels.buffer), target.width, target.height), 0, 0);
+  return canvas.toDataURL("image/png");
+}
+
 /**
  * What the GPU scene last painted behind `glass`: its padded crop (viewport CSS px) and the
  * backdrop as a PNG data URL, before any refraction. For the verification gates only.
  */
 export function readGpuSceneBackdrop(glass: Element): { crop: Box; url: string } | null {
-  if (!host || host.gl.isContextLost() || typeof document === "undefined") return null;
+  if (!host || host.gpu.isLost() || typeof document === "undefined") return null;
   for (const [mirrorId, entry] of painted) {
     if (entry.glass !== glass) continue;
-    const target = targets.get(mirrorId);
+    const target = host.gpu.read(mirrorId);
     if (!target) return null;
-    const gl = host.gl;
-    const pixels = new Uint8Array(target.width * target.height * 4);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
-    gl.readPixels(0, 0, target.width, target.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    // Texel row 0 is the CSS top; the target holds premultiplied color.
-    for (let i = 0; i < pixels.length; i += 4) {
-      const a = pixels[i + 3];
-      if (a > 0 && a < 255) {
-        pixels[i] = Math.min(255, Math.round((pixels[i] * 255) / a));
-        pixels[i + 1] = Math.min(255, Math.round((pixels[i + 1] * 255) / a));
-        pixels[i + 2] = Math.min(255, Math.round((pixels[i + 2] * 255) / a));
-      }
-    }
-    const canvas = document.createElement("canvas");
-    canvas.width = target.width;
-    canvas.height = target.height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels.buffer), target.width, target.height), 0, 0);
-    return { crop: entry.crop, url: canvas.toDataURL("image/png") };
+    const url = encodePremulBackdrop(target);
+    return url ? { crop: entry.crop, url } : null;
+  }
+  return null;
+}
+
+/** Async version of `readGpuSceneBackdrop`: works both on the main thread and when GPU scene runs in a worker. */
+export async function readGpuSceneBackdropAsync(glass: Element): Promise<{ crop: Box; url: string } | null> {
+  if (!host || host.gpu.isLost() || typeof document === "undefined") return null;
+  for (const [mirrorId, entry] of painted) {
+    if (entry.glass !== glass) continue;
+    const target = host.gpu.readAsync ? await host.gpu.readAsync(mirrorId) : host.gpu.read(mirrorId);
+    if (!target) return null;
+    const url = encodePremulBackdrop(target);
+    return url ? { crop: entry.crop, url } : null;
   }
   return null;
 }
@@ -477,7 +429,7 @@ export function getGpuSceneStats(): GpuSceneStats {
     atlasBitmaps: host?.atlas.liveCount ?? 0,
     compactions: host?.atlas.compactions ?? 0,
     straightAlpha: host?.atlas.straightAlpha ?? null,
-    mirrors: targets.size,
+    mirrors: host?.gpu.mirrors ?? 0,
   };
 }
 
@@ -486,5 +438,6 @@ function exposeStats(): void {
   (window as unknown as Record<string, unknown>).__lgwGpuScene = {
     stats: getGpuSceneStats,
     readBackdrop: readGpuSceneBackdrop,
+    readBackdropAsync: readGpuSceneBackdropAsync,
   };
 }

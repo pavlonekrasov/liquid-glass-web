@@ -10,10 +10,14 @@
  * attributes per instance instead of eight.
  */
 
-import { type DisplayList, INSTANCE_FLOATS, type Run } from "../../core/displayList.ts";
+import { INSTANCE_FLOATS, type Run } from "../../core/displayList.ts";
 import { startProgram, type WebGLProgramHandle } from "../webgl.ts";
-import type { GpuAtlas } from "./atlas.ts";
 import { DataTexture, type GL, type Target } from "./gl.ts";
+
+/** Atlas page textures by index (`AtlasPages`). */
+export interface PageTextures {
+  texture(page: number): WebGLTexture | null;
+}
 
 const ITEMS_VERTEX = /* glsl */ `#version 300 es
 precision highp float;
@@ -241,7 +245,6 @@ export class ItemPainter {
   private readonly clips: DataTexture;
   private readonly empty: WebGLTexture;
   private runs: readonly Run[] = [];
-  private clipVersion = -1;
   private bufferBytes = 0;
 
   constructor(gl: GL) {
@@ -270,26 +273,23 @@ export class ItemPainter {
     this.clips.upload(new Float32Array(12), 3);
   }
 
-  /** Bring instance data and the clip table up to date with the display list. */
-  sync(list: DisplayList, atlas: GpuAtlas): void {
+  /** The display list's packed instances (`DisplayList.instances`) and their draw runs. */
+  setInstances(data: Float32Array, runs: readonly Run[]): void {
     const gl = this.gl;
-    const { data, runs, rebuilt } = list.instances(atlas);
-    if (rebuilt) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-      const payload = data.byteLength ? data : new Float32Array(INSTANCE_FLOATS);
-      if (payload.byteLength <= this.bufferBytes) {
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, payload);
-      } else {
-        gl.bufferData(gl.ARRAY_BUFFER, payload, gl.DYNAMIC_DRAW);
-        this.bufferBytes = payload.byteLength;
-      }
-      this.runs = runs;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    const payload = data.byteLength ? data : new Float32Array(INSTANCE_FLOATS);
+    if (payload.byteLength <= this.bufferBytes) {
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, payload);
+    } else {
+      gl.bufferData(gl.ARRAY_BUFFER, payload, gl.DYNAMIC_DRAW);
+      this.bufferBytes = payload.byteLength;
     }
-    if (rebuilt || list.clipVersion !== this.clipVersion) {
-      const clips = list.clipData();
-      this.clips.upload(clips.data, Math.max(1, clips.count) * 3);
-      this.clipVersion = list.clipVersion;
-    }
+    this.runs = runs;
+  }
+
+  /** The display list's clip table (`DisplayList.clipData`), `count` clips of 3 texels. */
+  setClips(data: Float32Array, count: number): void {
+    this.clips.upload(data, Math.max(1, count) * 3);
   }
 
   /** This frame's scroll offsets (see `DisplayList.scrollOffsets`). */
@@ -304,7 +304,7 @@ export class ItemPainter {
   }
 
   /** Clear `target` to the floor and paint every item over it. */
-  paint(target: Target, view: PaintView, atlas: GpuAtlas | null): void {
+  paint(target: Target, view: PaintView, atlas: PageTextures | null): void {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
     gl.viewport(0, 0, target.width, target.height);

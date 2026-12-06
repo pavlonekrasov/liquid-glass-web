@@ -25,7 +25,7 @@ import {
 import { VERT_FULL } from "../core/hicShaders.ts";
 import { SPECTRAL_BANDS, spectralDelta, type GlassShapeProfile } from "../core/optics.ts";
 import { getGlassTelemetry, GLASS_TELEMETRY_COUNTER } from "../core/telemetry.ts";
-import type { UnionCapsule } from "../core/union.ts";
+import { MAX_UNION_CAPSULES, type UnionCapsule } from "../core/union.ts";
 import { FrostCache } from "./frostCache.ts";
 import type { GpuBackdropTexture } from "./gpuScene.ts";
 import { createProgram, type WebGLProgramHandle } from "./webgl.ts";
@@ -33,7 +33,7 @@ import { createProgram, type WebGLProgramHandle } from "./webgl.ts";
 /** A slot copy slower than this (ms, averaged over a batch) means the engine reads the GL canvas back per copy. */
 const SLOW_SLOT_COPY_MS = 1;
 /** Batches in a row that must be slow before switching to one staging readback per batch. */
-const SLOW_COPY_BATCHES = 3;
+const SLOW_COPY_BATCHES = 1;
 
 export interface LensRenderParams {
   readonly widthCss: number;
@@ -58,15 +58,32 @@ export interface LensRenderParams {
 
 export type LensRenderOutcome = "ok" | "tainted" | "unavailable";
 
+/** A 2D canvas the renderer copies into: a mirror canvas on the main thread, or a transferred one in a worker. */
+export type LensSurfaceCanvas = HTMLCanvasElement | OffscreenCanvas;
+export type LensSurfaceContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+/** A Canvas 2D backdrop crop the renderer uploads. */
+export type LensBackdropSource = HTMLCanvasElement | OffscreenCanvas | ImageBitmap;
+
+/** A canvas in this realm: a DOM canvas on the main thread, an `OffscreenCanvas` in a worker. */
+function newCanvas(width: number, height: number): LensSurfaceCanvas | null {
+  if (typeof document !== "undefined") {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    return canvas;
+  }
+  return typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(width, height) : null;
+}
+
 export interface BatchLensJob {
   readonly key: string;
   /**
    * The padded crop behind the glass: a Canvas 2D backdrop (uploaded here), or a texture the
    * Tier 2 GPU scene already painted in this context (sampled as is, row 0 = CSS top).
    */
-  readonly backdrop: HTMLCanvasElement | GpuBackdropTexture;
-  readonly destCanvas: HTMLCanvasElement;
-  readonly destCtx: CanvasRenderingContext2D;
+  readonly backdrop: LensBackdropSource | GpuBackdropTexture;
+  readonly destCanvas: LensSurfaceCanvas;
+  readonly destCtx: LensSurfaceContext;
   readonly params: LensRenderParams;
   readonly sourceSignature: string;
 }
@@ -232,6 +249,8 @@ void main() {
 const FRAG_UNION_LENS = /* glsl */ `#version 300 es
 precision highp float;
 
+const int MAX_CAPS = ${MAX_UNION_CAPSULES};
+
 out vec4 fragColor;
 
 uniform sampler2D uBackdrop;
@@ -240,9 +259,10 @@ uniform int uHasFrost;
 uniform vec2 uOriginPx;
 uniform vec2 uSizePx;
 uniform float uScale;
-uniform vec4 uCapA;     // cx, cy, hw, hh
-uniform vec4 uCapB;     // cx, cy, hw, hh
-uniform vec4 uUnion;    // rA, rB, mergeK, 0
+uniform int uCapCount;
+uniform vec4 uCaps[MAX_CAPS];     // cx, cy, hw, hh
+uniform float uCapRadii[MAX_CAPS];
+uniform float uMergeK;
 uniform vec4 uCropMeta; // padCss, cropW, cropH, 0
 uniform vec4 uOptics;   // bezelCss, thickness, ior, minJacobian
 uniform vec4 uDisp;     // profileId, strength, spectralDelta, 0
@@ -251,15 +271,21 @@ uniform vec4 uTone;     // saturate, brightness, contrast, 0
 ${GLSL_LENS_COMMON}
 
 vec3 sminPolyGrad(vec2 pos) {
-  vec3 a = sdRoundedBoxGrad(pos - uCapA.xy, uCapA.zw, uUnion.x);
-  vec3 b = sdRoundedBoxGrad(pos - uCapB.xy, uCapB.zw, uUnion.y);
-  float k = uUnion.z;
-  if (k <= 0.001) return a.x <= b.x ? a : b;
-  float h = max(k - abs(a.x - b.x), 0.0) / k;
-  float dist = min(a.x, b.x) - h * h * k * 0.25;
-  float wA = a.x <= b.x ? (1.0 - 0.5 * h) : (0.5 * h);
-  vec2 g = wA * a.yz + (1.0 - wA) * b.yz;
-  return vec3(dist, g);
+  vec3 acc = sdRoundedBoxGrad(pos - uCaps[0].xy, uCaps[0].zw, uCapRadii[0]);
+  float k = uMergeK;
+  for (int i = 1; i < MAX_CAPS; i++) {
+    if (i >= uCapCount) break;
+    vec3 cur = sdRoundedBoxGrad(pos - uCaps[i].xy, uCaps[i].zw, uCapRadii[i]);
+    if (k <= 0.001) {
+      if (cur.x < acc.x) acc = cur;
+      continue;
+    }
+    float h = max(k - abs(acc.x - cur.x), 0.0) / k;
+    float dist = min(acc.x, cur.x) - h * h * k * 0.25;
+    float wA = acc.x <= cur.x ? (1.0 - 0.5 * h) : (0.5 * h);
+    acc = vec3(dist, wA * acc.yz + (1.0 - wA) * cur.yz);
+  }
+  return acc;
 }
 
 void main() {
@@ -307,19 +333,29 @@ export interface SharedLensRenderer {
   readonly gl: WebGL2RenderingContext;
   renderBatch: (jobs: readonly BatchLensJob[]) => LensRenderOutcome[];
   renderSingle: (
-    backdrop: HTMLCanvasElement,
-    destCanvas: HTMLCanvasElement,
-    destCtx: CanvasRenderingContext2D,
+    backdrop: LensBackdropSource,
+    destCanvas: LensSurfaceCanvas,
+    destCtx: LensSurfaceContext,
     params: LensRenderParams,
     cacheKey?: string,
     sourceSignature?: string,
   ) => LensRenderOutcome;
   renderUnion: (
-    backdrop: HTMLCanvasElement,
-    destCanvas: HTMLCanvasElement,
-    destCtx: CanvasRenderingContext2D,
+    backdrop: LensBackdropSource | GpuBackdropTexture,
+    destCanvas: LensSurfaceCanvas,
+    destCtx: LensSurfaceContext,
     a: UnionCapsule,
     b: UnionCapsule,
+    mergeK: number,
+    params: LensRenderParams,
+    cacheKey?: string,
+    sourceSignature?: string,
+  ) => LensRenderOutcome;
+  renderUnionCapsules: (
+    backdrop: LensBackdropSource | GpuBackdropTexture,
+    destCanvas: LensSurfaceCanvas,
+    destCtx: LensSurfaceContext,
+    capsules: readonly UnionCapsule[],
     mergeK: number,
     params: LensRenderParams,
     cacheKey?: string,
@@ -348,11 +384,9 @@ function profileToId(profile: GlassShapeProfile): number {
 }
 
 function createSharedLensRenderer(): SharedLensRenderer | null {
-  if (typeof document === "undefined") return null;
-  const glCanvas = document.createElement("canvas");
-  glCanvas.width = GPU_CANVAS_STEP;
-  glCanvas.height = GPU_CANVAS_STEP;
-  const gl = glCanvas.getContext("webgl2", {
+  const glCanvas = newCanvas(GPU_CANVAS_STEP, GPU_CANVAS_STEP);
+  if (!glCanvas) return null;
+  const gl = (glCanvas as HTMLCanvasElement).getContext("webgl2", {
     alpha: true,
     antialias: false,
     depth: false,
@@ -431,6 +465,9 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
     return null;
   }
 
+  const unionCapsBuf = new Float32Array(MAX_UNION_CAPSULES * 4);
+  const unionRadiiBuf = new Float32Array(MAX_UNION_CAPSULES);
+
   const getUnionProg = (): WebGLProgramHandle | null => {
     if (!unionProg && vao && fallbackTex && !gl.isContextLost()) {
       try {
@@ -449,6 +486,16 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
         gl.uniform2f(unionProg.u("uOriginPx"), 0, 0);
         gl.uniform2f(unionProg.u("uSizePx"), 2, 2);
         gl.uniform1f(unionProg.u("uScale"), 1);
+        unionCapsBuf.fill(0);
+        unionCapsBuf[0] = 1;
+        unionCapsBuf[1] = 1;
+        unionCapsBuf[2] = 1;
+        unionCapsBuf[3] = 1;
+        unionRadiiBuf.fill(1);
+        gl.uniform1i(unionProg.u("uCapCount"), 1);
+        gl.uniform4fv(unionProg.u("uCaps"), unionCapsBuf);
+        gl.uniform1fv(unionProg.u("uCapRadii"), unionRadiiBuf);
+        gl.uniform1f(unionProg.u("uMergeK"), 0);
         gl.uniform4f(unionProg.u("uCropMeta"), 0, 2, 2, 1);
         gl.uniform4f(unionProg.u("uOptics"), 1, 1, 1.5, 0.25);
         gl.uniform4f(unionProg.u("uDisp"), 0, 0, 0, 0);
@@ -465,8 +512,8 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
   // ~65 ms for 12 surfaces); WebKit copies on the GPU (~0.01 ms). After a few batches that
   // average over SLOW_SLOT_COPY_MS per copy, read the canvas back once per batch into a 2D
   // staging canvas and copy the slots from there (~5 ms for 12 surfaces).
-  let stagingCanvas: HTMLCanvasElement | null = null;
-  let stagingCtx: CanvasRenderingContext2D | null = null;
+  let stagingCanvas: LensSurfaceCanvas | null = null;
+  let stagingCtx: LensSurfaceContext | null = null;
   let slowCopyBatches = 0;
 
   const getFrostCache = (): FrostCache | null => {
@@ -520,7 +567,7 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
 
   const uploadBackdrop = (
     key: string,
-    backdrop: HTMLCanvasElement,
+    backdrop: LensBackdropSource,
   ): { readonly outcome: LensRenderOutcome; readonly tex: WebGLTexture | null } => {
     if (gl.isContextLost()) return { outcome: "unavailable", tex: null };
     let entry = texPool.get(key);
@@ -716,8 +763,11 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
       }
 
       // Stage 3: Copy each packed surface out to its destination canvas in one batched loop.
+      // When direct `drawImage(glCanvas)` does a full GL readback per slot (Gecko: ~4–5 ms/slot),
+      // the first slow multi-slot batch enables a single reused 2D staging canvas (~5–6 ms/batch
+      // with zero transferToImageBitmap WebRender reclamation stalls).
       const copyT0 = telemetry.enabled ? performance.now() : 0;
-      let copySource: HTMLCanvasElement = glCanvas;
+      let copySource: LensSurfaceCanvas = glCanvas;
       if (stagingCanvas && stagingCtx) {
         if (stagingCanvas.width !== glCanvas.width || stagingCanvas.height !== glCanvas.height) {
           stagingCanvas.width = glCanvas.width;
@@ -748,8 +798,8 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
         const perCopyMs = (performance.now() - judgeT0) / copies;
         slowCopyBatches = perCopyMs > SLOW_SLOT_COPY_MS ? slowCopyBatches + 1 : 0;
         if (slowCopyBatches >= SLOW_COPY_BATCHES) {
-          stagingCanvas = document.createElement("canvas");
-          stagingCtx = stagingCanvas.getContext("2d");
+          stagingCanvas = newCanvas(1, 1);
+          stagingCtx = (stagingCanvas?.getContext("2d") as LensSurfaceContext | null | undefined) ?? null;
           if (!stagingCtx) stagingCanvas = null;
         }
       }
@@ -790,13 +840,42 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
       cacheKey = "__union__",
       sourceSignature = "",
     ) {
+      return this.renderUnionCapsules(
+        backdrop,
+        destCanvas,
+        destCtx,
+        [a, b],
+        mergeK,
+        params,
+        cacheKey,
+        sourceSignature,
+      );
+    },
+
+    renderUnionCapsules(
+      backdrop,
+      destCanvas,
+      destCtx,
+      capsules,
+      mergeK,
+      params,
+      cacheKey = "__union__",
+      sourceSignature = "",
+    ) {
       const activeUnionProg = getUnionProg();
-      if (!activeUnionProg || !vao || !fallbackTex || gl.isContextLost()) {
+      const capCount = Math.min(MAX_UNION_CAPSULES, capsules.length);
+      if (!activeUnionProg || !vao || !fallbackTex || gl.isContextLost() || capCount === 0) {
         return "unavailable";
       }
       frostCache?.beginFrame();
-      const up = uploadBackdrop(cacheKey, backdrop);
-      if (up.outcome !== "ok" || !up.tex) return up.outcome;
+      let sharpTex: WebGLTexture | null = null;
+      if ("texture" in backdrop) {
+        sharpTex = backdrop.texture;
+      } else {
+        const up = uploadBackdrop(cacheKey, backdrop);
+        if (up.outcome !== "ok" || !up.tex) return up.outcome;
+        sharpTex = up.tex;
+      }
 
       const pw = Math.max(2, Math.round(params.widthCss * params.dpr));
       const ph = Math.max(2, Math.round(params.heightCss * params.dpr));
@@ -805,7 +884,7 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
       if (shouldUseFrostCache(params.blurCss, params.dispersion)) {
         const fr = getFrostCache()?.ensure(
           cacheKey,
-          up.tex,
+          sharpTex,
           backdrop.width,
           backdrop.height,
           params.cropWidthCss,
@@ -820,9 +899,20 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
       const glH = glCanvas.height;
       const glY = glH - ph;
       const effScale = pw / Math.max(1, params.widthCss);
-      const rA = Math.min(a.r, a.hw, a.hh);
-      const rB = Math.min(b.r, b.hw, b.hh);
-      const bezel = Math.max(1, Math.min(params.bezelCss, Math.min(rA, rB)));
+
+      let minR = Infinity;
+      for (let i = 0; i < capCount; i++) {
+        const c = capsules[i];
+        const r = Math.min(c.r, c.hw, c.hh);
+        minR = Math.min(minR, r);
+        const o = i * 4;
+        unionCapsBuf[o] = c.cx;
+        unionCapsBuf[o + 1] = c.cy;
+        unionCapsBuf[o + 2] = c.hw;
+        unionCapsBuf[o + 3] = c.hh;
+        unionRadiiBuf[i] = r;
+      }
+      const bezel = Math.max(1, Math.min(params.bezelCss, minR));
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.disable(gl.BLEND);
@@ -835,7 +925,7 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
       gl.useProgram(activeUnionProg.p);
       gl.bindVertexArray(vao);
       gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, up.tex);
+      gl.bindTexture(gl.TEXTURE_2D, sharpTex);
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, frostTex ?? fallbackTex);
 
@@ -845,9 +935,10 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
       gl.uniform2f(activeUnionProg.u("uOriginPx"), 0, glY);
       gl.uniform2f(activeUnionProg.u("uSizePx"), pw, ph);
       gl.uniform1f(activeUnionProg.u("uScale"), effScale);
-      gl.uniform4f(activeUnionProg.u("uCapA"), a.cx, a.cy, a.hw, a.hh);
-      gl.uniform4f(activeUnionProg.u("uCapB"), b.cx, b.cy, b.hw, b.hh);
-      gl.uniform4f(activeUnionProg.u("uUnion"), rA, rB, mergeK, 0);
+      gl.uniform1i(activeUnionProg.u("uCapCount"), capCount);
+      gl.uniform4fv(activeUnionProg.u("uCaps"), unionCapsBuf);
+      gl.uniform1fv(activeUnionProg.u("uCapRadii"), unionRadiiBuf);
+      gl.uniform1f(activeUnionProg.u("uMergeK"), mergeK);
       gl.uniform4f(
         activeUnionProg.u("uCropMeta"),
         params.padCss,

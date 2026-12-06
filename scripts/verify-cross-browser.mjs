@@ -391,11 +391,15 @@ async function verifyGpuScene(engineName, page) {
     `copy=${short.copyMsPerFrame} glass=${short.glassMsPerFrame} ms/frame`,
   );
 
-  // G2: idle is idle, and one control moving touches no other.
+  // G2: idle is idle, and one control moving touches no other (works for both local and worker hosts).
   await page.waitForTimeout(400);
   const g2 = await page.evaluate(
     () =>
       new Promise((resolve) => {
+        const tel = window.__lgwTelemetry;
+        const rh = window.__lgwRenderHost;
+        tel?.setEnabled(true);
+        rh?.resetDraws();
         const copies = new Map();
         const orig = CanvasRenderingContext2D.prototype.drawImage;
         CanvasRenderingContext2D.prototype.drawImage = function (...args) {
@@ -405,7 +409,11 @@ async function verifyGpuScene(engineName, page) {
           return orig.apply(this, args);
         };
         window.__g2 = { copies, orig };
-        setTimeout(() => resolve([...copies.values()].reduce((a, b) => a + b, 0)), 500);
+        setTimeout(() => {
+          const domDraws = [...copies.values()].reduce((a, b) => a + b, 0);
+          const hostDraws = rh ? Object.values(rh.draws()).reduce((a, b) => a + b, 0) : 0;
+          resolve(Math.max(domDraws, hostDraws));
+        }, 500);
       }),
   );
   // Press a tab and drag across the bar: the lifted loupe moves, nothing else should redraw.
@@ -413,7 +421,10 @@ async function verifyGpuScene(engineName, page) {
   if (bar) {
     const y = bar.y + bar.height / 2;
     await page.mouse.move(bar.x + bar.width * 0.15, y);
-    await page.evaluate(() => window.__g2.copies.clear());
+    await page.evaluate(() => {
+      window.__g2.copies.clear();
+      window.__lgwRenderHost?.resetDraws();
+    });
     await page.mouse.down();
     for (let i = 1; i <= 20; i++) {
       await page.mouse.move(bar.x + bar.width * (0.15 + i * 0.03), y);
@@ -425,13 +436,23 @@ async function verifyGpuScene(engineName, page) {
   const drag = await page.evaluate(() => {
     const { copies, orig } = window.__g2;
     CanvasRenderingContext2D.prototype.drawImage = orig;
+    const rh = window.__lgwRenderHost;
+    window.__lgwTelemetry?.setEnabled(false);
     let moving = 0;
     let untouched = 0;
-    for (const [canvas, n] of copies) {
-      if (canvas.closest(".lab-bench-row, .lgw-orb")) untouched += n;
-      else moving += n;
+    if (rh?.kind() === "worker") {
+      for (const [id, n] of Object.entries(rh.draws())) {
+        const canvas = rh.surfaceCanvas(id);
+        if (canvas?.closest(".lab-bench-row, .lgw-orb")) untouched += n;
+        else moving += n;
+      }
+    } else {
+      for (const [canvas, n] of copies) {
+        if (canvas.closest(".lab-bench-row, .lgw-orb")) untouched += n;
+        else moving += n;
+      }
     }
-    return { moving, untouched };
+    return { moving, untouched, host: rh?.kind() ?? "local" };
   });
   check(engineName, "G2: 12 idle glass surfaces redraw 0 times in 500 ms", g2 === 0, `copies=${g2}`);
   check(
@@ -493,8 +514,11 @@ async function verifyGpuScene(engineName, page) {
   });
   await waitFrames(page, 30);
   await page.waitForTimeout(500);
-  const read = await page.evaluate(() => {
-    const r = window.__lgwGpuScene?.readBackdrop(document.querySelector(".lgw-tabbar"));
+  const read = await page.evaluate(async () => {
+    const barEl = document.querySelector(".lgw-tabbar");
+    const r = window.__lgwGpuScene?.readBackdropAsync
+      ? await window.__lgwGpuScene.readBackdropAsync(barEl)
+      : window.__lgwGpuScene?.readBackdrop(barEl);
     if (!r) return null;
     const box = (q) => ({ x: q.left, y: q.top, width: q.width, height: q.height });
     const range = document.createRange();
@@ -702,6 +726,35 @@ async function verifyChrome() {
         if (prof) chromeLensRef.set(label, prof);
         check("chrome-srgb", `${label} loupe map reference captured`, Array.isArray(prof));
       }
+
+      // Phase 3: 5-shape GlassContainer fusion on Chrome Tier 1 (Marching Squares inline mask + 5-slot filter).
+      await page.goto(`${base}/lab?engine=svg-backdrop&backdrop=grid&paused=1&bench=fusion`, {
+        waitUntil: "networkidle",
+      });
+      await hideLabControls(page);
+      await waitFrames(page, 20);
+      await page.waitForTimeout(300);
+      const fusion5 = await page.evaluate(() => {
+        const c = document.querySelector('[data-lgw-container="fusion-bench"]');
+        const pathEl = c?.querySelector("mask path");
+        const d = pathEl?.getAttribute("d") ?? "";
+        return {
+          fused: c?.getAttribute("data-lgw-union"),
+          count: Number(c?.getAttribute("data-lgw-union-count") ?? "0"),
+          pathValid: d.startsWith("M ") && d.endsWith("Z") && !d.includes("NaN"),
+          pathLen: d.length,
+        };
+      });
+      check(
+        "chrome-srgb",
+        "Phase 3: 5-shape GlassContainer fuses cleanly on Tier 1",
+        fusion5.fused === "true" && fusion5.count === 5 && fusion5.pathValid,
+        JSON.stringify(fusion5),
+      );
+      await page
+        .locator('[data-lgw-container="fusion-bench"]')
+        .first()
+        .screenshot({ path: path.join(out, "chrome-tier1-fusion5.png") });
     }
 
     await browser.close();
@@ -1300,13 +1353,17 @@ async function verifyTier2Engine(engineName, browser) {
   const gridDiff = await diffRimVsCore(page, gridBent, gridFlat);
   check(engineName, "CSS Grid visibly bends at glass rim (vs flat frost)", gridDiff.rim > 6, JSON.stringify(gridDiff));
 
-  // Verify idle-zero rAF on static Grid scene (after 550ms settle)
+  // Verify idle-zero rAF on static Grid scene (after 550ms settle) — checks both main thread and worker.
   await page.waitForTimeout(550);
   const idleCanvasWrites = await page.evaluate(
     () =>
       new Promise((resolve) => {
         const canvas = document.querySelector(".lgw-tabbar .lgw-backdrop-mirror__canvas");
         if (!canvas) return resolve(-1);
+        const tel = window.__lgwTelemetry;
+        const rh = window.__lgwRenderHost;
+        tel?.setEnabled(true);
+        rh?.resetDraws();
         const orig = CanvasRenderingContext2D.prototype.drawImage;
         let calls = 0;
         CanvasRenderingContext2D.prototype.drawImage = function (...args) {
@@ -1315,11 +1372,32 @@ async function verifyTier2Engine(engineName, browser) {
         };
         setTimeout(() => {
           CanvasRenderingContext2D.prototype.drawImage = orig;
-          resolve(calls);
+          const hostDraws = rh ? Object.values(rh.draws()).reduce((a, b) => a + b, 0) : 0;
+          tel?.setEnabled(false);
+          resolve(Math.max(calls, hostDraws));
         }, 450);
       }),
   );
   check(engineName, "Idle static page does 0 mirror redraws/sec", idleCanvasWrites === 0, `redraws=${idleCanvasWrites}`);
+
+  // Phase 3: verify worker host status, off-switch (?lgwWorker=0), and CSP/iOS-16 fallback.
+  const hostInfo = await page.evaluate(() => ({
+    capable:
+      typeof Worker !== "undefined" &&
+      typeof OffscreenCanvas !== "undefined" &&
+      typeof HTMLCanvasElement.prototype.transferControlToOffscreen === "function",
+    kind: window.__lgwRenderHost?.kind() ?? null,
+    status: window.__lgwRenderHost?.status() ?? null,
+    readyMs: window.__lgwRenderHost?.readyMs() ?? null,
+  }));
+  check(
+    engineName,
+    "Phase 3: RenderHost uses inline worker when capable (or clean local host when unsupported)",
+    hostInfo.capable
+      ? hostInfo.kind === "worker" && hostInfo.status === "ready"
+      : hostInfo.kind === "local" && hostInfo.status === "unsupported",
+    JSON.stringify(hostInfo),
+  );
 
   // 2. Fused GlassContainer meniscus over CSS Grid!
   await page.goto(`${base}/lab?backdrop=grid&paused=1&fused=1`, { waitUntil: "networkidle" });
@@ -1333,6 +1411,7 @@ async function verifyTier2Engine(engineName, browser) {
       fused: c?.getAttribute("data-lgw-union"),
       unionMirrorHidden: um?.hidden ?? true,
       unionMirrorSize: um ? [um.width, um.height] : null,
+      hostKind: window.__lgwRenderHost?.kind() ?? null,
     };
   });
   check(
@@ -1342,6 +1421,34 @@ async function verifyTier2Engine(engineName, browser) {
     JSON.stringify(fusedMeta),
   );
   await page.locator(".lgw-container").first().screenshot({ path: path.join(out, `${engineName}-grid-fused.png`) });
+
+  // Phase 3: 5-shape GlassContainer fusion on Tier 2!
+  await page.goto(`${base}/lab?backdrop=grid&paused=1&bench=fusion`, { waitUntil: "networkidle" });
+  await hideLabControls(page);
+  await waitFrames(page, 24);
+  await page.waitForTimeout(450);
+  const fusion5 = await page.evaluate(() => {
+    const c = document.querySelector('[data-lgw-container="fusion-bench"]');
+    const um = c?.querySelector(".lgw-container__union-mirror");
+    const d = c?.querySelector("mask path")?.getAttribute("d") ?? "";
+    return {
+      fused: c?.getAttribute("data-lgw-union"),
+      count: Number(c?.getAttribute("data-lgw-union-count") ?? "0"),
+      unionMirrorHidden: um?.hidden ?? true,
+      pathValid: d.startsWith("M ") && d.endsWith("Z") && !d.includes("NaN"),
+      hostKind: window.__lgwRenderHost?.kind() ?? null,
+    };
+  });
+  check(
+    engineName,
+    "Phase 3: 5-shape GlassContainer fuses cleanly on Tier 2",
+    fusion5.fused === "true" && fusion5.count === 5 && fusion5.unionMirrorHidden === false && fusion5.pathValid,
+    JSON.stringify(fusion5),
+  );
+  await page
+    .locator('[data-lgw-container="fusion-bench"]')
+    .first()
+    .screenshot({ path: path.join(out, `${engineName}-tier2-fusion5.png`) });
 
   // 3. Parked loupe over CSS Grid: GPU backdrop refraction + baseline alignment + W10/W11 map parity!
   await page.goto(`${base}/lab?backdrop=grid&paused=1&parked=1`, { waitUntil: "networkidle" });
@@ -1475,6 +1582,60 @@ async function verifyTier2Engine(engineName, browser) {
   checkScrollSampling(engineName, await recordScrollSampling(page));
 
   await verifyGpuScene(engineName, page);
+
+  // Phase 3: verify ?lgwWorker=0 off-switch and automatic CSP / blocked-Worker fallback.
+  await page.goto(`${base}/lab?backdrop=grid&paused=1&lgwWorker=0`, { waitUntil: "networkidle" });
+  await waitFrames(page, 20);
+  await page.waitForTimeout(300);
+  const offSwitch = await page.evaluate(() => ({
+    kind: window.__lgwRenderHost?.kind() ?? null,
+    status: window.__lgwRenderHost?.status() ?? null,
+    barMode: document.querySelector(".lgw-tabbar")?.getAttribute("data-lgw-mirror-mode"),
+  }));
+  check(
+    engineName,
+    "Phase 3: ?lgwWorker=0 off-switch forces LocalRenderHost with WebGL refraction",
+    offSwitch.kind === "local" && offSwitch.status === "off" && offSwitch.barMode === "webgl",
+    JSON.stringify(offSwitch),
+  );
+
+  const fbCtx = await browser.newContext({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 });
+  const fbPage = await fbCtx.newPage();
+  const fbErrors = [];
+  fbPage.on("pageerror", (e) => fbErrors.push(e.message));
+  await fbPage.addInitScript(() => {
+    const OrigWorker = window.Worker;
+    window.Worker = function BlockedWorker() {
+      throw new DOMException("Blocked by CSP", "SecurityError");
+    };
+    window.Worker.prototype = OrigWorker?.prototype;
+  });
+  await fbPage.goto(`${base}/lab?backdrop=grid&paused=1&fused=1`, { waitUntil: "networkidle" });
+  await waitFrames(fbPage, 24);
+  await fbPage.waitForTimeout(450);
+  const fbMeta = await fbPage.evaluate(() => ({
+    kind: window.__lgwRenderHost?.kind() ?? null,
+    status: window.__lgwRenderHost?.status() ?? null,
+    fused: document.querySelector(".lgw-container")?.getAttribute("data-lgw-union"),
+    unionHidden: document.querySelector(".lgw-container__union-mirror")?.hidden ?? true,
+  }));
+  await fbPage.goto(`${base}/lab?backdrop=grid&paused=1`, { waitUntil: "networkidle" });
+  await waitFrames(fbPage, 20);
+  await fbPage.waitForTimeout(300);
+  const fbBarMode = await fbPage.evaluate(
+    () => document.querySelector(".lgw-tabbar")?.getAttribute("data-lgw-mirror-mode"),
+  );
+  await fbCtx.close();
+  check(
+    engineName,
+    "Phase 3: blocked/unsupported worker falls back cleanly to LocalRenderHost (incl. fused union)",
+    fbMeta.kind === "local" &&
+      fbMeta.fused === "true" &&
+      fbMeta.unionHidden === false &&
+      fbBarMode === "webgl" &&
+      fbErrors.length === 0,
+    JSON.stringify({ ...fbMeta, fbBarMode, fbErrors }),
+  );
 
   check(engineName, "Zero console or page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await browser.close();

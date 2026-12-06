@@ -9,27 +9,35 @@
 
 import { VERT_FULL } from "../core/hicShaders.ts";
 import { absorptionFor } from "../core/optics.ts";
-import { getRimLut, type PolySminOpticsParams, type UnionCapsule } from "../core/union.ts";
+import {
+  getRimLut,
+  MAX_UNION_CAPSULES,
+  type PolySminOpticsParams,
+  type UnionCapsule,
+} from "../core/union.ts";
 import { createProgram, type WebGLProgramHandle } from "./webgl.ts";
 
 const FRAG_UNION_OPTICS = /* glsl */ `#version 300 es
 precision highp float;
+
+const int MAX_CAPS = ${MAX_UNION_CAPSULES};
 
 out vec4 fragColor;
 
 uniform vec2 uCanvasPx;
 uniform float uScale;
 uniform float uPad;
-uniform vec4 uCapA;       // cx, cy, hw, hh
-uniform vec4 uCapB;       // cx, cy, hw, hh
-uniform vec4 uGeom;       // rA, rB, mergeK, effBezel
-uniform vec4 uProfileCfg; // profileId, thickness, sigma, rimFloor
-uniform vec4 uBody;       // r, g, b, borderWidth
-uniform vec4 uScrim;      // r, g, b, alpha
-uniform vec4 uHiColor;    // r, g, b, 0
-uniform vec4 uShColor;    // r, g, b, 0
-uniform vec4 uEdge;       // r, g, b, edgeAlpha
-uniform vec4 uLutMeta;    // cosA, sinA, bins, shadowAlpha
+uniform int uCapCount;
+uniform vec4 uCaps[MAX_CAPS];       // cx, cy, hw, hh
+uniform float uCapRadii[MAX_CAPS];
+uniform vec4 uGeom;                 // 0, 0, mergeK, effBezel
+uniform vec4 uProfileCfg;           // profileId, thickness, sigma, rimFloor
+uniform vec4 uBody;                 // r, g, b, borderWidth
+uniform vec4 uScrim;                // r, g, b, alpha
+uniform vec4 uHiColor;              // r, g, b, 0
+uniform vec4 uShColor;              // r, g, b, 0
+uniform vec4 uEdge;                 // r, g, b, edgeAlpha
+uniform vec4 uLutMeta;              // cosA, sinA, bins, shadowAlpha
 
 uniform sampler2D uRimLut;
 
@@ -52,24 +60,37 @@ float sdRoundedBoxDist(vec2 p, vec2 b, float r) {
 }
 
 float sminPolyDist(vec2 pos) {
-  float dA = sdRoundedBoxDist(pos - uCapA.xy, uCapA.zw, uGeom.x);
-  float dB = sdRoundedBoxDist(pos - uCapB.xy, uCapB.zw, uGeom.y);
+  float d = sdRoundedBoxDist(pos - uCaps[0].xy, uCaps[0].zw, uCapRadii[0]);
   float k = uGeom.z;
-  if (k <= 0.001) return min(dA, dB);
-  float h = max(k - abs(dA - dB), 0.0) / k;
-  return min(dA, dB) - h * h * k * 0.25;
+  for (int i = 1; i < MAX_CAPS; i++) {
+    if (i >= uCapCount) break;
+    float di = sdRoundedBoxDist(pos - uCaps[i].xy, uCaps[i].zw, uCapRadii[i]);
+    if (k <= 0.001) {
+      d = min(d, di);
+    } else {
+      float h = max(k - abs(d - di), 0.0) / k;
+      d = min(d, di) - h * h * k * 0.25;
+    }
+  }
+  return d;
 }
 
 vec3 sminPolyGrad(vec2 pos) {
-  vec3 a = sdRoundedBoxGrad(pos - uCapA.xy, uCapA.zw, uGeom.x);
-  vec3 b = sdRoundedBoxGrad(pos - uCapB.xy, uCapB.zw, uGeom.y);
+  vec3 acc = sdRoundedBoxGrad(pos - uCaps[0].xy, uCaps[0].zw, uCapRadii[0]);
   float k = uGeom.z;
-  if (k <= 0.001) return a.x <= b.x ? a : b;
-  float h = max(k - abs(a.x - b.x), 0.0) / k;
-  float dist = min(a.x, b.x) - h * h * k * 0.25;
-  float wA = a.x <= b.x ? (1.0 - 0.5 * h) : (0.5 * h);
-  vec2 g = wA * a.yz + (1.0 - wA) * b.yz;
-  return vec3(dist, g);
+  for (int i = 1; i < MAX_CAPS; i++) {
+    if (i >= uCapCount) break;
+    vec3 cur = sdRoundedBoxGrad(pos - uCaps[i].xy, uCaps[i].zw, uCapRadii[i]);
+    if (k <= 0.001) {
+      if (cur.x < acc.x) acc = cur;
+      continue;
+    }
+    float h = max(k - abs(acc.x - cur.x), 0.0) / k;
+    float dist = min(acc.x, cur.x) - h * h * k * 0.25;
+    float wA = acc.x <= cur.x ? (1.0 - 0.5 * h) : (0.5 * h);
+    acc = vec3(dist, wA * acc.yz + (1.0 - wA) * cur.yz);
+  }
+  return acc;
 }
 
 float profileHeight(int pid, float x) {
@@ -201,6 +222,13 @@ export interface UnionWebGLRenderer {
     k: number,
     params: PolySminOpticsParams,
   ) => boolean;
+  renderCapsules: (
+    widthCss: number,
+    heightCss: number,
+    capsules: readonly UnionCapsule[],
+    k: number,
+    params: PolySminOpticsParams,
+  ) => boolean;
   destroy: () => void;
 }
 
@@ -239,10 +267,16 @@ export function createUnionWebGLRenderer(canvas: HTMLCanvasElement): UnionWebGLR
 
   let uploadedLutKey = "";
   let lutRgba: Uint8Array | null = null;
+  const capsBuf = new Float32Array(MAX_UNION_CAPSULES * 4);
+  const radiiBuf = new Float32Array(MAX_UNION_CAPSULES);
 
   return {
     render(widthCss, heightCss, a, b, k, params) {
-      if (!prog || !vao || !lutTex || gl.isContextLost()) return false;
+      return this.renderCapsules(widthCss, heightCss, [a, b], k, params);
+    },
+    renderCapsules(widthCss, heightCss, capsules, k, params) {
+      const capCount = Math.min(MAX_UNION_CAPSULES, capsules.length);
+      if (!prog || !vao || !lutTex || gl.isContextLost() || capCount === 0) return false;
 
       const pad = Math.max(0, params.padCss ?? 0);
       const totalW = widthCss + pad * 2;
@@ -256,9 +290,19 @@ export function createUnionWebGLRenderer(canvas: HTMLCanvasElement): UnionWebGLR
         canvas.height = ph;
       }
 
-      const rA = Math.min(a.r, a.hw, a.hh);
-      const rB = Math.min(b.r, b.hw, b.hh);
-      const effBezel = Math.max(2, Math.min(params.optics.bezel, Math.min(rA, rB)));
+      let rMin = Infinity;
+      for (let i = 0; i < capCount; i++) {
+        const c = capsules[i];
+        const r = Math.min(c.r, c.hw, c.hh);
+        rMin = Math.min(rMin, r);
+        const o = i * 4;
+        capsBuf[o] = c.cx;
+        capsBuf[o + 1] = c.cy;
+        capsBuf[o + 2] = c.hw;
+        capsBuf[o + 3] = c.hh;
+        radiiBuf[i] = r;
+      }
+      const effBezel = Math.max(2, Math.min(params.optics.bezel, rMin));
       const effOptics = { ...params.optics, bezel: effBezel };
       const pixel = 1 / effScale;
 
@@ -302,9 +346,10 @@ export function createUnionWebGLRenderer(canvas: HTMLCanvasElement): UnionWebGLR
       gl.uniform2f(prog.u("uCanvasPx"), pw, ph);
       gl.uniform1f(prog.u("uScale"), effScale);
       gl.uniform1f(prog.u("uPad"), pad);
-      gl.uniform4f(prog.u("uCapA"), a.cx, a.cy, a.hw, a.hh);
-      gl.uniform4f(prog.u("uCapB"), b.cx, b.cy, b.hw, b.hh);
-      gl.uniform4f(prog.u("uGeom"), rA, rB, k, effBezel);
+      gl.uniform1i(prog.u("uCapCount"), capCount);
+      gl.uniform4fv(prog.u("uCaps"), capsBuf);
+      gl.uniform1fv(prog.u("uCapRadii"), radiiBuf);
+      gl.uniform4f(prog.u("uGeom"), 0, 0, k, effBezel);
       gl.uniform4f(prog.u("uProfileCfg"), profileId, effOptics.thickness, sigma, rimFloor);
       gl.uniform4f(
         prog.u("uBody"),

@@ -112,6 +112,7 @@ test("Phase 1 GPU renderer eliminates per-surface GL resizes, inline 65-tap Pois
   const frostSrc = readFileSync(path.join(srcDir, "engines/frostCache.ts"), "utf8");
   const layoutSrc = readFileSync(path.join(srcDir, "core/gpuLayout.ts"), "utf8");
   const mirrorSrc = readFileSync(path.join(srcDir, "engines/backdropMirror.ts"), "utf8");
+  const hostSrc = readFileSync(path.join(srcDir, "engines/renderHost.ts"), "utf8");
   const hookSrc = readFileSync(path.join(srcDir, "engines/useLiquidGlass.ts"), "utf8");
 
   // 1. Packed quantized GL canvas with shrink hysteresis & in-place texSubImage2D
@@ -131,10 +132,12 @@ test("Phase 1 GPU renderer eliminates per-surface GL resizes, inline 65-tap Pois
   assert.match(frostSrc, /Warm both frost programs at init/, "frostCache must warm shaders at init (Rule W8)");
 
   // 3. Batched Tier 2 scheduler + visibility/bfcache/context-restore recovery + texture release
-  assert.match(mirrorSrc, /renderer\.renderBatch\(/, "backdropMirror must draw dirty mirrors via renderBatch");
+  assert.match(mirrorSrc, /host\.renderBatch\(/, "backdropMirror must draw dirty mirrors via the host's renderBatch");
+  assert.match(hostSrc, /lens\.renderBatch\(batch\)/, "the render host must draw a frame's mirrors in one lens renderBatch");
   assert.match(mirrorSrc, /visibilitychange/, "backdropMirror must repaint on visibilitychange (WebKit Bug 267291)");
   assert.match(mirrorSrc, /pageshow/, "backdropMirror must repaint on bfcache pageshow");
-  assert.match(mirrorSrc, /releaseKey\(/, "backdropMirror must release pooled GPU textures on detach");
+  assert.match(mirrorSrc, /detachSurface\(/, "backdropMirror must release its surface on detach");
+  assert.match(hostSrc, /detachSurface\([^)]*\): void \{[^}]*releaseKey\(/, "detachSurface must release pooled GPU textures");
 
   // 4. Tier 1 LRU caches preserve byte-identical encoding while skipping redundant bakes
   assert.match(hookSrc, /new LruCache\b/, "useLiquidGlass must use bounded LruCache for encoded maps/masks");

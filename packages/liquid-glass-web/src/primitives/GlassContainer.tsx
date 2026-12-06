@@ -20,16 +20,20 @@ import {
   type GlassOptics,
 } from "../core/optics.ts";
 import {
-  bakePolySminOptics,
+  bakePolySminOpticsForCapsules,
   buildCapsuleDisplacementMap,
-  buildPolySminDisplacementMap,
-  buildPolySminPath,
+  buildPolySminDisplacementMapForCapsules,
+  buildPolySminPathForCapsules,
+  MAX_UNION_CAPSULES,
   type PolySminOpticsParams,
   type UnionCapsule,
 } from "../core/union.ts";
 import {
+  attachUnionBackdropSurface,
+  detachUnionBackdropSurface,
   notifyBackdropMirrorsDirty,
-  renderUnionBackdropMirror,
+  onUnionRenderHostReset,
+  renderUnionCapsulesBackdropMirror,
 } from "../engines/backdropMirror.ts";
 import { detectChromiumSvgBackdrop } from "../engines/capabilities.ts";
 import { createUnionWebGLRenderer, type UnionWebGLRenderer } from "../engines/unionWebgl.ts";
@@ -48,6 +52,7 @@ export interface GlassContainerProps {
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SHADOW_PAD = 28;
 const REDUCED_MOTION_STRENGTH = 0.5;
+const MAX_MOTION_TILE_CACHE = 24;
 
 let unionEncodeCanvas: HTMLCanvasElement | null = null;
 let unionEncodeCtx: CanvasRenderingContext2D | null = null;
@@ -62,16 +67,34 @@ function encodeUnionTile(width: number, height: number, data: Uint8ClampedArray)
   return unionEncodeCanvas.toDataURL("image/png");
 }
 
-interface MotionDispCache {
-  readonly key: string;
-  readonly barUrlX: string;
-  readonly barUrlY: string;
-  readonly orbUrlX: string;
-  readonly orbUrlY: string;
+interface CachedCapsuleDisp {
+  readonly urlX: string;
+  readonly urlY: string;
   readonly dMax: number;
 }
 
-/** Like SwiftUI's GlassEffectContainer: glass children inside it merge into one shape on every tier. */
+function sameCapsules(a: readonly UnionCapsule[], b: readonly UnionCapsule[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const ca = a[i];
+    const cb = b[i];
+    if (
+      Math.abs(ca.cx - cb.cx) > 0.02 ||
+      Math.abs(ca.cy - cb.cy) > 0.02 ||
+      Math.abs(ca.hw - cb.hw) > 0.05 ||
+      Math.abs(ca.hh - cb.hh) > 0.05 ||
+      Math.abs(ca.r - cb.r) > 0.1
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Like SwiftUI's GlassEffectContainer: up to 8 glass children inside it merge into one
+ * continuous `polySmin` liquid-glass shape on Tier 0, Tier 1, and Tier 2.
+ */
 export function GlassContainer({
   id,
   mergeRadius = GLASS_PHYSICS.sminMergeRadiusPx,
@@ -90,6 +113,7 @@ export function GlassContainer({
   const unionBackdropRef = useRef<HTMLDivElement>(null);
   const unionMirrorCanvasRef = useRef<HTMLCanvasElement>(null);
   const unionMirrorBackingRef = useRef<HTMLCanvasElement | null>(null);
+  const unionMirrorAttachedRef = useRef(false);
   const surfaceCanvasRef = useRef<HTMLCanvasElement>(null);
   const maskSvgRef = useRef<SVGSVGElement>(null);
   const maskElRef = useRef<SVGMaskElement>(null);
@@ -103,14 +127,12 @@ export function GlassContainer({
   const settleTimerRef = useRef<number | null>(null);
   const filterNodeRef = useRef<{
     filter: SVGFilterElement;
-    feBarX: SVGFEImageElement;
-    feOrbX: SVGFEImageElement;
-    feBarY: SVGFEImageElement;
-    feOrbY: SVGFEImageElement;
+    feX: SVGFEImageElement[];
+    feY: SVGFEImageElement[];
     feDispX: SVGFEDisplacementMapElement;
     feDispY: SVGFEDisplacementMapElement;
   } | null>(null);
-  const motionDispCacheRef = useRef<MotionDispCache | null>(null);
+  const motionTileCacheRef = useRef<Map<string, CachedCapsuleDisp>>(new Map());
 
   // Tracks the EXACT last rendered snapshot (never overwritten when skipped -> zero spring-tail drift!)
   const lastRenderedRef = useRef<{
@@ -118,8 +140,7 @@ export function GlassContainer({
     h: number;
     dpr: number;
     k: number;
-    a: UnionCapsule;
-    b: UnionCapsule;
+    caps: readonly UnionCapsule[];
     pathD: string;
   } | null>(null);
   const dispModeRef = useRef<"none" | "motion" | "settled">("none");
@@ -137,6 +158,16 @@ export function GlassContainer({
 
   const unionFilterId = `lgw-union-disp-${safeId}`;
   const unionMaskId = `lgw-union-mask-${safeId}`;
+  const unionSurfaceId = `union-${safeId}`;
+
+  // Always resolve the live union mirror canvas from the DOM because `SwitchingHost.fallBack`
+  // replaces a transferred OffscreenCanvas placeholder with a fresh `<canvas>` element.
+  const getLiveUnionMirrorCanvas = useCallback((): HTMLCanvasElement | null => {
+    return (
+      unionWrapRef.current?.querySelector<HTMLCanvasElement>(".lgw-container__union-mirror") ??
+      unionMirrorCanvasRef.current
+    );
+  }, []);
 
   // Latest values live in a ref so the 120Hz paint loop never rebinds callbacks
   const stageLiveRef = useRef({
@@ -174,7 +205,7 @@ export function GlassContainer({
     [unionFilterId],
   );
 
-  const buildOpticsSpec = useCallback((a: UnionCapsule, b: UnionCapsule): {
+  const buildOpticsSpec = useCallback((caps: readonly UnionCapsule[]): {
     optics: GlassOptics;
     lighting: DualLightingSpec;
     activeStrength: number;
@@ -182,7 +213,10 @@ export function GlassContainer({
     borderWidth: number;
   } => {
     const { config: c, reducedMotion, moreContrast } = stageLiveRef.current;
-    const outerRadius = Math.min(a.r, a.hw, a.hh, b.r, b.hw, b.hh);
+    let outerRadius = Infinity;
+    for (const cap of caps) outerRadius = Math.min(outerRadius, cap.r, cap.hw, cap.hh);
+    if (!Number.isFinite(outerRadius)) outerRadius = 24;
+
     const activeStrength = moreContrast
       ? 0
       : reducedMotion
@@ -238,12 +272,25 @@ export function GlassContainer({
         const el = document.createElementNS(SVG_NS, "feImage");
         el.setAttribute("preserveAspectRatio", "none");
         el.setAttribute("result", result);
+        el.setAttribute("x", "0");
+        el.setAttribute("y", "0");
+        el.setAttribute("width", "0");
+        el.setAttribute("height", "0");
         return el;
       };
-      const feBarX = mkImg("bar_x");
-      const feOrbX = mkImg("orb_x");
-      const feBarY = mkImg("bar_y");
-      const feOrbY = mkImg("orb_y");
+
+      const feX: SVGFEImageElement[] = [];
+      const feY: SVGFEImageElement[] = [];
+      const xInputs = ["neutral"];
+      const yInputs = ["neutral"];
+      for (let i = 0; i < MAX_UNION_CAPSULES; i++) {
+        const rx = `cap_x_${i}`;
+        const ry = `cap_y_${i}`;
+        feX.push(mkImg(rx));
+        feY.push(mkImg(ry));
+        xInputs.push(rx);
+        yInputs.push(ry);
+      }
 
       const mkMerge = (result: string, inputs: readonly string[]) => {
         const m = document.createElementNS(SVG_NS, "feMerge");
@@ -255,8 +302,8 @@ export function GlassContainer({
         }
         return m;
       };
-      const feMergeX = mkMerge("gx", ["neutral", "bar_x", "orb_x"]);
-      const feMergeY = mkMerge("gy", ["neutral", "bar_y", "orb_y"]);
+      const feMergeX = mkMerge("gx", xInputs);
+      const feMergeY = mkMerge("gy", yInputs);
 
       const feMatX = document.createElementNS(SVG_NS, "feColorMatrix");
       feMatX.setAttribute("in", "gx");
@@ -285,10 +332,8 @@ export function GlassContainer({
 
       filter.append(
         feFlood,
-        feBarX,
-        feOrbX,
-        feBarY,
-        feOrbY,
+        ...feX,
+        ...feY,
         feMergeX,
         feMergeY,
         feMatX,
@@ -297,7 +342,7 @@ export function GlassContainer({
         feDispY,
       );
       host.append(filter);
-      filterNodeRef.current = { filter, feBarX, feOrbX, feBarY, feOrbY, feDispX, feDispY };
+      filterNodeRef.current = { filter, feX, feY, feDispX, feDispY };
     } else if (filterNodeRef.current.filter.parentNode !== host) {
       host.append(filterNodeRef.current.filter);
     }
@@ -307,18 +352,18 @@ export function GlassContainer({
 
   /**
    * Renders unified pure-SDF outer shadow + Beer–Lambert tint + scrim + exact 3D Schlick
-   * Fresnel + 1px optical edge at FULL Retina DPR on EVERY frame via WebGL2 (~0.15ms/frame),
-   * falling back seamlessly to the identical pure-math CPU renderer if WebGL2 is unavailable.
+   * Fresnel + 1px optical edge across 2..8 capsules at FULL Retina DPR on EVERY frame via
+   * WebGL2 (~0.15ms/frame), falling back seamlessly to the identical pure-math CPU renderer.
    */
   const paintUnionSurface = useCallback(
-    (w: number, h: number, a: UnionCapsule, b: UnionCapsule) => {
+    (w: number, h: number, caps: readonly UnionCapsule[]) => {
       const canvas = surfaceCanvasRef.current;
-      if (!canvas) return;
+      if (!canvas || caps.length === 0) return;
       const { config: c, effectiveFg, legibility } = stageLiveRef.current;
       const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
       const scale = sheetScale(dpr);
 
-      const { optics, lighting, edgeAlpha, borderWidth } = buildOpticsSpec(a, b);
+      const { optics, lighting, edgeAlpha, borderWidth } = buildOpticsSpec(caps);
       const isLightFg = effectiveFg === "light";
       const bodyRgb = c.adaptiveContrast
         ? isLightFg
@@ -356,12 +401,12 @@ export function GlassContainer({
         webglRef.current = createUnionWebGLRenderer(canvas);
       }
 
-      if (webglRef.current && webglRef.current.render(w, h, a, b, safeMergeRadius, params)) {
+      if (webglRef.current && webglRef.current.renderCapsules(w, h, caps, safeMergeRadius, params)) {
         return;
       }
 
       // Identical pure-math CPU fallback (still full DPR and zero destination-out fringe)
-      const tile = bakePolySminOptics(w, h, a, b, safeMergeRadius, params);
+      const tile = bakePolySminOpticsForCapsules(w, h, caps, safeMergeRadius, params);
       if (canvas.width !== tile.width || canvas.height !== tile.height) {
         canvas.width = tile.width;
         canvas.height = tile.height;
@@ -378,34 +423,42 @@ export function GlassContainer({
   );
 
   const paintUnionBackdropMirror = useCallback(
-    (w: number, h: number, a: UnionCapsule, b: UnionCapsule) => {
-      const mirrorCanvas = unionMirrorCanvasRef.current;
+    (w: number, h: number, caps: readonly UnionCapsule[]) => {
+      const mirrorCanvas = getLiveUnionMirrorCanvas();
       const containerEl = containerRef.current;
       if (!mirrorCanvas || !containerEl) return;
       if (detectChromiumSvgBackdrop()) {
         mirrorCanvas.hidden = true;
         return;
       }
-      const { optics, activeStrength } = buildOpticsSpec(a, b);
+      const { optics, activeStrength } = buildOpticsSpec(caps);
       if (activeStrength <= 0.01) {
         mirrorCanvas.hidden = true;
         return;
+      }
+      if (!unionMirrorAttachedRef.current) {
+        unionMirrorAttachedRef.current = attachUnionBackdropSurface(unionSurfaceId, mirrorCanvas);
+        if (!unionMirrorAttachedRef.current) {
+          mirrorCanvas.hidden = true;
+          return;
+        }
       }
       const c = stageLiveRef.current.config;
       if (!unionMirrorBackingRef.current) {
         unionMirrorBackingRef.current = document.createElement("canvas");
       }
-      const ok = renderUnionBackdropMirror(
+      let minR = Infinity;
+      for (const cap of caps) minR = Math.min(minR, cap.r, cap.hw, cap.hh);
+      renderUnionCapsulesBackdropMirror(
+        unionSurfaceId,
         containerEl,
-        mirrorCanvas,
         unionMirrorBackingRef.current,
         w,
         h,
-        a,
-        b,
+        caps,
         safeMergeRadius,
         {
-          radius: Math.min(a.r, b.r),
+          radius: Number.isFinite(minR) ? minR : 24,
           bezel: optics.bezel,
           thickness: optics.thickness,
           ior: optics.ior,
@@ -420,28 +473,31 @@ export function GlassContainer({
         },
         () => {
           const snap = lastRenderedRef.current;
-          if (snap) paintUnionBackdropMirror(snap.w, snap.h, snap.a, snap.b);
+          if (snap) paintUnionBackdropMirror(snap.w, snap.h, snap.caps);
+        },
+        (ok) => {
+          const live = getLiveUnionMirrorCanvas();
+          if (live && lastRenderedRef.current) live.hidden = !ok;
         },
       );
-      mirrorCanvas.hidden = !ok;
     },
-    [buildOpticsSpec, safeMergeRadius],
+    [buildOpticsSpec, getLiveUnionMirrorCanvas, safeMergeRadius, unionSurfaceId],
   );
 
   /**
-   * Keeps Tier 1 Snell refraction LIVE on every single 120Hz motion frame by translating
-   * a pre-baked static orb tile over a pre-baked static bar tile (0 PNG encodes per frame!).
+   * Keeps Tier 1 Snell refraction LIVE on every single 120Hz motion frame across 2..8 shapes
+   * by translating pre-baked static per-capsule displacement tiles (0 PNG encodes per frame!).
    */
   const updateMotionDisplacement = useCallback(
-    (w: number, h: number, a: UnionCapsule, b: UnionCapsule) => {
+    (w: number, h: number, caps: readonly UnionCapsule[]) => {
       if (!detectChromiumSvgBackdrop()) {
         applyBackdropCss(false);
-        paintUnionBackdropMirror(w, h, a, b);
+        paintUnionBackdropMirror(w, h, caps);
         dispModeRef.current = "none";
         return;
       }
 
-      const { optics, activeStrength } = buildOpticsSpec(a, b);
+      const { optics, activeStrength } = buildOpticsSpec(caps);
       if (activeStrength <= 0.01) {
         applyBackdropCss(false);
         dispModeRef.current = "none";
@@ -452,46 +508,47 @@ export function GlassContainer({
       if (!node) return;
 
       const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-      const left = a.cx <= b.cx ? a : b;
-      const right = a.cx <= b.cx ? b : a;
-      const barW = left.hw * 2;
-      const barH = left.hh * 2;
-      const orbW = right.hw * 2;
-      const orbH = right.hh * 2;
-
-      const cacheKey = [
-        barW.toFixed(1),
-        barH.toFixed(1),
-        orbW.toFixed(1),
-        orbH.toFixed(1),
+      const s = tileScale(dpr);
+      const cache = motionTileCacheRef.current;
+      const optSig = [
         optics.profile,
         optics.bezel.toFixed(2),
         optics.thickness.toFixed(2),
         optics.ior.toFixed(4),
         optics.minJacobian.toFixed(3),
         (optics.maxMultiplier ?? 1).toFixed(3),
-        tileScale(dpr).toFixed(2),
+        Math.max(0, activeStrength).toFixed(3),
+        s.toFixed(2),
       ].join("|");
 
-      let cache = motionDispCacheRef.current;
-      if (!cache || cache.key !== cacheKey) {
-        const s = tileScale(dpr);
-        const barRes = buildCapsuleDisplacementMap(barW, barH, left.r, optics, s);
-        const orbRes = buildCapsuleDisplacementMap(orbW, orbH, right.r, optics, s);
-        const dMax = Math.max(barRes.dMax, orbRes.dMax);
-        const prewarpDevPx = 2 * dMax * Math.max(0, activeStrength) * s;
-        const barGrey = splitDisplacementTileGrey(barRes.tile, prewarpDevPx);
-        const orbGrey = splitDisplacementTileGrey(orbRes.tile, prewarpDevPx);
-        const barUrlX = encodeUnionTile(barGrey.x.width, barGrey.x.height, barGrey.x.data);
-        const barUrlY = encodeUnionTile(barGrey.y.width, barGrey.y.height, barGrey.y.data);
-        const orbUrlX = encodeUnionTile(orbGrey.x.width, orbGrey.x.height, orbGrey.x.data);
-        const orbUrlY = encodeUnionTile(orbGrey.y.width, orbGrey.y.height, orbGrey.y.data);
-        if (!barUrlX || !barUrlY || !orbUrlX || !orbUrlY) return;
-        cache = { key: cacheKey, barUrlX, barUrlY, orbUrlX, orbUrlY, dMax };
-        motionDispCacheRef.current = cache;
+      const tiles: CachedCapsuleDisp[] = [];
+      let maxD = 0;
+      const count = Math.min(MAX_UNION_CAPSULES, caps.length);
+      for (let i = 0; i < count; i++) {
+        const cap = caps[i];
+        const cw = cap.hw * 2;
+        const ch = cap.hh * 2;
+        const key = `${cw.toFixed(1)}|${ch.toFixed(1)}|${cap.r.toFixed(1)}|${optSig}`;
+        let entry = cache.get(key);
+        if (!entry) {
+          const res = buildCapsuleDisplacementMap(cw, ch, cap.r, optics, s);
+          const prewarpDevPx = 2 * res.dMax * Math.max(0, activeStrength) * s;
+          const grey = splitDisplacementTileGrey(res.tile, prewarpDevPx);
+          const urlX = encodeUnionTile(grey.x.width, grey.x.height, grey.x.data);
+          const urlY = encodeUnionTile(grey.y.width, grey.y.height, grey.y.data);
+          if (!urlX || !urlY) return;
+          entry = { urlX, urlY, dMax: res.dMax };
+          if (cache.size >= MAX_MOTION_TILE_CACHE) {
+            const oldest = cache.keys().next().value;
+            if (oldest !== undefined) cache.delete(oldest);
+          }
+          cache.set(key, entry);
+        }
+        tiles.push(entry);
+        if (entry.dMax > maxD) maxD = entry.dMax;
       }
 
-      const { filter, feBarX, feOrbX, feBarY, feOrbY, feDispX, feDispY } = node;
+      const { filter, feX, feY, feDispX, feDispY } = node;
       const wStr = w.toFixed(2);
       const hStr = h.toFixed(2);
       filter.setAttribute("x", "0");
@@ -499,36 +556,37 @@ export function GlassContainer({
       filter.setAttribute("width", wStr);
       filter.setAttribute("height", hStr);
 
-      if (dispModeRef.current !== "motion" || feBarX.getAttribute("href") !== cache.barUrlX) {
-        feBarX.setAttribute("href", cache.barUrlX);
-        feBarY.setAttribute("href", cache.barUrlY);
-        feOrbX.setAttribute("href", cache.orbUrlX);
-        feOrbY.setAttribute("href", cache.orbUrlY);
+      for (let i = 0; i < MAX_UNION_CAPSULES; i++) {
+        const elX = feX[i];
+        const elY = feY[i];
+        if (i < count) {
+          const cap = caps[i];
+          const tile = tiles[i];
+          if (dispModeRef.current !== "motion" || elX.getAttribute("href") !== tile.urlX) {
+            elX.setAttribute("href", tile.urlX);
+            elY.setAttribute("href", tile.urlY);
+          }
+          const xStr = (cap.cx - cap.hw).toFixed(2);
+          const yStr = (cap.cy - cap.hh).toFixed(2);
+          const cwStr = (cap.hw * 2).toFixed(2);
+          const chStr = (cap.hh * 2).toFixed(2);
+          for (const el of [elX, elY]) {
+            el.setAttribute("x", xStr);
+            el.setAttribute("y", yStr);
+            el.setAttribute("width", cwStr);
+            el.setAttribute("height", chStr);
+          }
+        } else {
+          for (const el of [elX, elY]) {
+            el.setAttribute("x", "0");
+            el.setAttribute("y", "0");
+            el.setAttribute("width", "0");
+            el.setAttribute("height", "0");
+          }
+        }
       }
 
-      const barX = (left.cx - left.hw).toFixed(2);
-      const barY = (left.cy - left.hh).toFixed(2);
-      const barWStr = barW.toFixed(2);
-      const barHStr = barH.toFixed(2);
-      for (const el of [feBarX, feBarY]) {
-        el.setAttribute("x", barX);
-        el.setAttribute("y", barY);
-        el.setAttribute("width", barWStr);
-        el.setAttribute("height", barHStr);
-      }
-
-      const orbX = (right.cx - right.hw).toFixed(2);
-      const orbY = (right.cy - right.hh).toFixed(2);
-      const orbWStr = orbW.toFixed(2);
-      const orbHStr = orbH.toFixed(2);
-      for (const el of [feOrbX, feOrbY]) {
-        el.setAttribute("x", orbX);
-        el.setAttribute("y", orbY);
-        el.setAttribute("width", orbWStr);
-        el.setAttribute("height", orbHStr);
-      }
-
-      const dispScale = 2 * cache.dMax * Math.max(0, activeStrength);
+      const dispScale = 2 * maxD * Math.max(0, activeStrength);
       const scaleStr = String(Math.round(dispScale * 1000) / 1000);
       feDispX.setAttribute("scale", scaleStr);
       feDispY.setAttribute("scale", scaleStr);
@@ -544,16 +602,16 @@ export function GlassContainer({
     if (!enableCssUnion || !snap) return;
 
     // Ensure full-DPR surface reflects latest optics/config
-    paintUnionSurface(snap.w, snap.h, snap.a, snap.b);
+    paintUnionSurface(snap.w, snap.h, snap.caps);
 
     if (!detectChromiumSvgBackdrop()) {
       applyBackdropCss(false);
-      paintUnionBackdropMirror(snap.w, snap.h, snap.a, snap.b);
+      paintUnionBackdropMirror(snap.w, snap.h, snap.caps);
       dispModeRef.current = "none";
       return;
     }
 
-    const { optics, activeStrength } = buildOpticsSpec(snap.a, snap.b);
+    const { optics, activeStrength } = buildOpticsSpec(snap.caps);
     if (activeStrength <= 0.01) {
       applyBackdropCss(false);
       dispModeRef.current = "none";
@@ -565,11 +623,10 @@ export function GlassContainer({
 
     const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
     const s = tileScale(dpr);
-    const { tile, dMax } = buildPolySminDisplacementMap(
+    const { tile, dMax } = buildPolySminDisplacementMapForCapsules(
       snap.w,
       snap.h,
-      snap.a,
-      snap.b,
+      snap.caps,
       safeMergeRadius,
       optics,
       s,
@@ -580,7 +637,7 @@ export function GlassContainer({
     const dataUrlY = encodeUnionTile(grey.y.width, grey.y.height, grey.y.data);
     if (!dataUrlX || !dataUrlY) return;
 
-    const { filter, feBarX, feOrbX, feBarY, feOrbY, feDispX, feDispY } = node;
+    const { filter, feX, feY, feDispX, feDispY } = node;
     const wStr = snap.w.toFixed(2);
     const hStr = snap.h.toFixed(2);
     filter.setAttribute("x", "0");
@@ -589,8 +646,8 @@ export function GlassContainer({
     filter.setAttribute("height", hStr);
 
     for (const [el, url] of [
-      [feBarX, dataUrlX],
-      [feBarY, dataUrlY],
+      [feX[0], dataUrlX],
+      [feY[0], dataUrlY],
     ] as const) {
       el.setAttribute("x", "0");
       el.setAttribute("y", "0");
@@ -599,12 +656,14 @@ export function GlassContainer({
       el.setAttribute("href", url);
     }
 
-    // Collapse secondary orb layer while unified polySmin saddle tile is active
-    for (const el of [feOrbX, feOrbY]) {
-      el.setAttribute("x", "0");
-      el.setAttribute("y", "0");
-      el.setAttribute("width", "0");
-      el.setAttribute("height", "0");
+    // Collapse extra motion slots while unified polySmin saddle tile is active
+    for (let i = 1; i < MAX_UNION_CAPSULES; i++) {
+      for (const el of [feX[i], feY[i]]) {
+        el.setAttribute("x", "0");
+        el.setAttribute("y", "0");
+        el.setAttribute("width", "0");
+        el.setAttribute("height", "0");
+      }
     }
 
     const scaleStr = String(Math.round(dispScale * 1000) / 1000);
@@ -631,8 +690,10 @@ export function GlassContainer({
       const wasFused = containerEl.hasAttribute("data-lgw-union");
       containerEl.removeAttribute("data-lgw-union");
       containerEl.removeAttribute("data-lgw-union-orb-cx");
+      containerEl.removeAttribute("data-lgw-union-count");
       unionWrap.style.display = "none";
-      if (unionMirrorCanvasRef.current) unionMirrorCanvasRef.current.hidden = true;
+      const liveMirror = getLiveUnionMirrorCanvas();
+      if (liveMirror) liveMirror.hidden = true;
       lastRenderedRef.current = null;
       dispModeRef.current = "none";
       if (settleTimerRef.current !== null) {
@@ -673,6 +734,7 @@ export function GlassContainer({
         hh,
         r: Math.max(2, Math.min(cssRad, hw, hh)),
       });
+      if (caps.length >= MAX_UNION_CAPSULES) break;
     }
 
     if (caps.length < 2) {
@@ -680,32 +742,17 @@ export function GlassContainer({
       return;
     }
 
-    // Select the closest horizontal pair inside the container
-    let capA = caps[0];
-    let capB = caps[1];
-    if (caps.length > 2) {
-      let bestGap = Infinity;
-      for (let i = 0; i < caps.length; i++) {
-        for (let j = i + 1; j < caps.length; j++) {
-          const left = caps[i].cx <= caps[j].cx ? caps[i] : caps[j];
-          const right = caps[i].cx <= caps[j].cx ? caps[j] : caps[i];
-          const g = right.cx - right.hw - (left.cx + left.hw);
-          if (g < bestGap) {
-            bestGap = g;
-            capA = left;
-            capB = right;
-          }
-        }
-      }
-    }
+    // Deterministic left-to-right, top-to-bottom ordering for stable SDF folding & change checks.
+    caps.sort((p, q) => (Math.abs(p.cx - q.cx) > 0.5 ? p.cx - q.cx : p.cy - q.cy));
 
-    const contour = buildPolySminPath(capA, capB, safeMergeRadius);
+    const contour = buildPolySminPathForCapsules(caps, safeMergeRadius);
     if (!contour) {
       clearUnion();
       return;
     }
 
     containerEl.setAttribute("data-lgw-union", "true");
+    containerEl.setAttribute("data-lgw-union-count", String(caps.length));
     unionWrap.style.display = "block";
 
     // Exact fractional CSS dimensions (eliminates Math.ceil sub-pixel rim stretch)
@@ -721,21 +768,14 @@ export function GlassContainer({
       Math.abs(prev.k - safeMergeRadius) > 0.05 ||
       Math.abs(prev.w - w) > 0.05 ||
       Math.abs(prev.h - h) > 0.05 ||
-      Math.abs(prev.a.cx - capA.cx) > 0.02 ||
-      Math.abs(prev.a.cy - capA.cy) > 0.02 ||
-      Math.abs(prev.b.cx - capB.cx) > 0.02 ||
-      Math.abs(prev.b.cy - capB.cy) > 0.02 ||
-      Math.abs(prev.a.hw - capA.hw) > 0.05 ||
-      Math.abs(prev.b.hw - capB.hw) > 0.05 ||
-      Math.abs(prev.a.r - capA.r) > 0.1 ||
-      Math.abs(prev.b.r - capB.r) > 0.1;
+      !sameCapsules(prev.caps, caps);
 
     if (!changed) return;
 
     const pathD = contour.path;
-    lastRenderedRef.current = { w, h, dpr, k: safeMergeRadius, a: capA, b: capB, pathD };
-    const rightCap = capA.cx <= capB.cx ? capB : capA;
-    containerEl.setAttribute("data-lgw-union-orb-cx", rightCap.cx.toFixed(2));
+    lastRenderedRef.current = { w, h, dpr, k: safeMergeRadius, caps, pathD };
+    const rightmost = caps[caps.length - 1];
+    containerEl.setAttribute("data-lgw-union-orb-cx", rightmost.cx.toFixed(2));
 
     // 1. Synchronous inline DOM SVG <mask> (ZERO async data-URI decode lag!)
     const wStr = w.toFixed(2);
@@ -757,10 +797,10 @@ export function GlassContainer({
     }
 
     // 2. Full-DPR WebGL2 pure-SDF outer shadow + Beer–Lambert + exact 3D Schlick Fresnel (~0.15ms!)
-    paintUnionSurface(w, h, capA, capB);
+    paintUnionSurface(w, h, caps);
 
     // 3. Live zero-bake Tier 1 Snell refraction during motion (never snaps flat!)
-    updateMotionDisplacement(w, h, capA, capB);
+    updateMotionDisplacement(w, h, caps);
 
     // 4. Upgrade displacement map to unified 2x polySmin saddle once motion truly settles
     if (settleTimerRef.current !== null) window.clearTimeout(settleTimerRef.current);
@@ -771,6 +811,7 @@ export function GlassContainer({
   }, [
     bakeSettledDisplacement,
     enableCssUnion,
+    getLiveUnionMirrorCanvas,
     paintUnionSurface,
     safeMergeRadius,
     unionMaskId,
@@ -794,6 +835,7 @@ export function GlassContainer({
     if (!enableCssUnion) {
       containerRef.current?.removeAttribute("data-lgw-union");
       containerRef.current?.removeAttribute("data-lgw-union-orb-cx");
+      containerRef.current?.removeAttribute("data-lgw-union-count");
       if (unionWrapRef.current) unionWrapRef.current.style.display = "none";
       lastRenderedRef.current = null;
       dispModeRef.current = "none";
@@ -808,15 +850,23 @@ export function GlassContainer({
     const onScroll = () => {
       const snap = lastRenderedRef.current;
       if (snap && !detectChromiumSvgBackdrop()) {
-        paintUnionBackdropMirror(snap.w, snap.h, snap.a, snap.b);
+        paintUnionBackdropMirror(snap.w, snap.h, snap.caps);
       }
     };
     window.addEventListener("scroll", onScroll, { passive: true, capture: true });
+    // Repaint union mirror when worker becomes ready, falls back to local, or resumes from background.
+    const unsubReset = onUnionRenderHostReset(() => {
+      const snap = lastRenderedRef.current;
+      if (snap && !detectChromiumSvgBackdrop()) {
+        paintUnionBackdropMirror(snap.w, snap.h, snap.caps);
+      }
+    });
     return () => {
       cancelAnimationFrame(raf);
       ro?.disconnect();
       window.removeEventListener("resize", syncUnion);
       window.removeEventListener("scroll", onScroll, true);
+      unsubReset();
     };
   }, [enableCssUnion, paintUnionBackdropMirror, syncUnion, stage.layoutVersion]);
 
@@ -828,7 +878,7 @@ export function GlassContainer({
     if (lastOpticalKeyRef.current === opticalKey) return;
     lastOpticalKeyRef.current = opticalKey;
     if (!enableCssUnion || !lastRenderedRef.current) return;
-    motionDispCacheRef.current = null;
+    motionTileCacheRef.current.clear();
     bakeSettledDisplacement();
   }, [enableCssUnion, opticalKey, bakeSettledDisplacement]);
 
@@ -846,19 +896,27 @@ export function GlassContainer({
     }
     if (lastToneKeyRef.current === toneKey) return;
     lastToneKeyRef.current = toneKey;
-    paintUnionSurface(snap.w, snap.h, snap.a, snap.b);
+    paintUnionSurface(snap.w, snap.h, snap.caps);
   }, [enableCssUnion, toneKey, paintUnionSurface]);
 
   useEffect(() => {
+    if (!enableCssUnion) return;
     return () => {
-      if (settleTimerRef.current !== null) window.clearTimeout(settleTimerRef.current);
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+      }
       filterNodeRef.current?.filter.remove();
       filterNodeRef.current = null;
+      if (unionMirrorAttachedRef.current) {
+        detachUnionBackdropSurface(unionSurfaceId);
+        unionMirrorAttachedRef.current = false;
+      }
       webglRef.current?.destroy();
       webglRef.current = null;
       webglInitTriedRef.current = false;
     };
-  }, []);
+  }, [enableCssUnion, unionSurfaceId]);
 
   const ctx = useMemo(
     () => ({

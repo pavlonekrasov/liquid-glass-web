@@ -92,9 +92,12 @@ function subscribeWide(onChange: () => void) {
 
 // `?bench=feed`: ten more glass buttons, so the scroll benchmark in
 // scripts/verify-cross-browser.mjs measures 12 glass surfaces over the feed.
+// `?bench=fusion`: five closely spaced glass buttons inside one GlassContainer
+// so verify-cross-browser.mjs exercises multi-shape (5-capsule) polySmin fusion.
 const BENCH_BUTTONS = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
+const FUSION_BENCH_BUTTONS = ["A", "B", "C", "D", "E"];
 const subscribeNever = () => () => {};
-const readBench = () => new URLSearchParams(window.location.search).get("bench") === "feed";
+const readBench = () => new URLSearchParams(window.location.search).get("bench") ?? "";
 
 export function MaterialLab() {
   // DialKit opens by default only where there is room for both panels.
@@ -103,7 +106,9 @@ export function MaterialLab() {
     () => window.matchMedia(WIDE_QUERY).matches,
     () => true,
   );
-  const benchFeed = useSyncExternalStore(subscribeNever, readBench, () => false);
+  const benchMode = useSyncExternalStore(subscribeNever, readBench, () => "");
+  const benchFeed = benchMode === "feed";
+  const benchFusion = benchMode === "fusion";
   const [activeTab, setActiveTab] = useState("home");
   const [switchChecked, setSwitchChecked] = useState(true);
   const [sliderValue, setSliderValue] = useState(0.62);
@@ -613,6 +618,20 @@ export function MaterialLab() {
                   </GlassButton>
                 ))}
               </div>
+            )}
+
+            {benchFusion && (
+              <GlassContainer
+                id="fusion-bench"
+                mergeRadius={d.Motion["merge radius"]}
+                style={{ gap: "4px" }}
+              >
+                {FUSION_BENCH_BUTTONS.map((label) => (
+                  <GlassButton key={label} size="sm">
+                    {label}
+                  </GlassButton>
+                ))}
+              </GlassContainer>
             )}
 
             <GlassContainer id="nav" mergeRadius={d.Motion["merge radius"]}>
