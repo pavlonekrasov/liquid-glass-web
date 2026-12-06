@@ -431,10 +431,20 @@ try {
 
   // 4. Daylight feed contrast and tint parity
   await ff.navigate(`${base}/lab?backdrop=feed`);
-  await sleep(1100);
 
-  const feedTop = await ff.evalJson(`() => {
+  // The lab paints the dark plasma first, so the bar starts on light text. After the swap to
+  // the feed, headless Firefox stalls one frame for 0.7-0.8 s, and the polarity commits on the
+  // next 420 ms sample once it has held for the 220 ms dwell. A fixed wait raced that stall (it
+  // failed 1 run in 2 with no code change), so wait for dark text, up to 3 s, and report the time.
+  const feedTop = await ff.evalJson(`async () => {
     const stage = document.querySelector('[data-lgw-tier]');
+    const t0 = performance.now();
+    while (stage?.getAttribute('data-fg') !== 'dark' && performance.now() - t0 < 3000) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const settleMs = Math.round(performance.now() - t0);
+    // Let the contrast readout and the bar and orb tints commit with the new polarity.
+    await new Promise((r) => setTimeout(r, 200));
     const root = document.querySelector('[data-lab-contrast]');
     const bar = document.querySelector('.lgw-tabbar');
     const orb = document.querySelector('.lgw-orb');
@@ -442,6 +452,7 @@ try {
     const orbBg = orb ? getComputedStyle(orb, '::before').backgroundColor : null;
     return {
       fg: stage?.getAttribute('data-fg') ?? null,
+      settleMs,
       worstContrast: Number.parseFloat(root?.getAttribute('data-lab-contrast') ?? '0'),
       barBeforeBg: barBg,
       orbBeforeBg: orbBg,
@@ -508,7 +519,7 @@ try {
 
     // Measure live tab-switch spring frames:
     // 1) coldFirstClick (includes headless SWGL one-time shader compile on fresh profile)
-    // 2) warmTabSwitch (steady-state 5-band Tier 2 Aave animation performance)
+    // 2) warmTabSwitch (steady-state 5-band Tier 2 content-path animation performance)
     const measureClick = async (tabEl) => {
       const dts = [];
       let visibleLoupeFrames = 0;

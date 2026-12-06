@@ -70,7 +70,7 @@ function boxesIntersect(a: Box, b: Box): boolean {
   );
 }
 
-function isMirrorSource(el: Element): el is MirrorSource {
+export function isMirrorSource(el: Element): el is MirrorSource {
   return (
     el instanceof HTMLImageElement ||
     el instanceof HTMLVideoElement ||
@@ -78,7 +78,7 @@ function isMirrorSource(el: Element): el is MirrorSource {
   );
 }
 
-function mediaSize(source: MirrorSource): [number, number] {
+export function mediaSize(source: MirrorSource): [number, number] {
   if (source instanceof HTMLImageElement) {
     return source.complete ? [source.naturalWidth, source.naturalHeight] : [0, 0];
   }
@@ -88,7 +88,7 @@ function mediaSize(source: MirrorSource): [number, number] {
   return [source.width, source.height];
 }
 
-function isMediaLive(source: MirrorSource): boolean {
+export function isMediaLive(source: MirrorSource): boolean {
   return (
     source instanceof HTMLCanvasElement ||
     (source instanceof HTMLVideoElement && !source.paused && !source.ended)
@@ -122,7 +122,7 @@ function readClipRect(el: Element, cs: CSSStyleDeclaration): Box {
   return { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
 }
 
-function drawnMediaBox(
+export function drawnMediaBox(
   source: MirrorSource,
   cs: CSSStyleDeclaration,
   mw: number,
@@ -322,7 +322,7 @@ function paintRadialGradientOnCtx(
   ctx.fillRect(x, y, w, h);
 }
 
-function paintBackgroundLayer(
+export function paintBackgroundLayer(
   ctx: CanvasRenderingContext2D,
   layer: ParsedBackgroundLayer,
   elX: number,
@@ -428,7 +428,7 @@ function paintBackgroundLayer(
   return false;
 }
 
-function getInlineSvgImage(
+export function getInlineSvgImage(
   svg: SVGSVGElement,
   onAsyncLoad: () => void,
 ): { img: HTMLImageElement; ready: boolean; pending: boolean } {
@@ -493,12 +493,29 @@ function mapBlendMode(mode: string): GlobalCompositeOperation {
   }
 }
 
-function paintTextNodes(
+export function paintTextNodes(
   ctx: CanvasRenderingContext2D,
   el: Element,
   cs: CSSStyleDeclaration,
   crop: Box,
 ) {
+  const runs = measureTextNodes(el, cs, crop);
+  if (runs) drawTextRuns(ctx, runs);
+}
+
+/** Where `paintTextNodes` puts each piece of text, read from layout now (crop-relative CSS px). */
+export interface TextRuns {
+  readonly fill: string;
+  readonly font: string;
+  readonly letterSpacing: string;
+  readonly runs: readonly (readonly [text: string, x: number, y: number])[];
+}
+
+/**
+ * The layout half of `paintTextNodes`: the element's direct text nodes, line by line (or word by
+ * word when they wrap), as they sit now. The GPU scene measures at walk time and draws later.
+ */
+export function measureTextNodes(el: Element, cs: CSSStyleDeclaration, crop: Box): TextRuns | null {
   let hasText = false;
   for (let n = el.firstChild; n; n = n.nextSibling) {
     if (n.nodeType === 3 && n.textContent && n.textContent.trim().length > 0) {
@@ -506,20 +523,13 @@ function paintTextNodes(
       break;
     }
   }
-  if (!hasText) return;
+  if (!hasText) return null;
 
   const parsedColor = parseCssColor(cs.color);
-  if (!parsedColor || parsedColor.alpha <= 0.01) return;
+  if (!parsedColor || parsedColor.alpha <= 0.01) return null;
 
-  ctx.save();
-  ctx.fillStyle = toCanvasRgba(parsedColor);
   const fontSize = px(cs.fontSize) || 16;
-  ctx.font = `${cs.fontStyle || "normal"} ${cs.fontWeight || "400"} ${fontSize}px ${cs.fontFamily || "sans-serif"}`;
-  ctx.textBaseline = "top";
-  if ("letterSpacing" in ctx && cs.letterSpacing && cs.letterSpacing !== "normal") {
-    (ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = cs.letterSpacing;
-  }
-
+  const runs: [string, number, number][] = [];
   const range = document.createRange();
   for (let n = el.firstChild; n; n = n.nextSibling) {
     if (n.nodeType !== 3) continue;
@@ -532,7 +542,7 @@ function paintTextNodes(
         const r = rects[0];
         if (boxesIntersect(toBox(r), crop)) {
           const linePad = Math.max(0, (r.height - fontSize) * 0.5);
-          ctx.fillText(text.trim(), r.left - crop.x, r.top - crop.y + linePad);
+          runs.push([text.trim(), r.left - crop.x, r.top - crop.y + linePad]);
         }
       } else if (rects.length > 1) {
         // Multi-line text: paint word-by-word for exact wrapped layout behind glass
@@ -548,7 +558,7 @@ function paintTextNodes(
           const wr = range.getBoundingClientRect();
           if (boxesIntersect(toBox(wr), crop)) {
             const linePad = Math.max(0, (wr.height - fontSize) * 0.5);
-            ctx.fillText(word, wr.left - crop.x, wr.top - crop.y + linePad);
+            runs.push([word, wr.left - crop.x, wr.top - crop.y + linePad]);
           }
         }
       }
@@ -556,6 +566,24 @@ function paintTextNodes(
       // Ignore detached text nodes mid-reconciliation
     }
   }
+  return {
+    fill: toCanvasRgba(parsedColor),
+    font: `${cs.fontStyle || "normal"} ${cs.fontWeight || "400"} ${fontSize}px ${cs.fontFamily || "sans-serif"}`,
+    letterSpacing: cs.letterSpacing && cs.letterSpacing !== "normal" ? cs.letterSpacing : "",
+    runs,
+  };
+}
+
+/** The drawing half of `paintTextNodes`: no layout reads. */
+export function drawTextRuns(ctx: CanvasRenderingContext2D, text: TextRuns): void {
+  ctx.save();
+  ctx.fillStyle = text.fill;
+  ctx.font = text.font;
+  ctx.textBaseline = "top";
+  if ("letterSpacing" in ctx && text.letterSpacing) {
+    (ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = text.letterSpacing;
+  }
+  for (const [value, x, y] of text.runs) ctx.fillText(value, x, y);
   ctx.restore();
 }
 
@@ -595,7 +623,7 @@ export function findExplicitBackdrop(glass: HTMLElement, glassBox: Box): MirrorS
  * Checks whether any opaque sibling/fixed overlay sits ABOVE `.lgw-scene` and BELOW
  * `glass` (for example a dark sheet or modal overlay), returning those elements bottom-to-top.
  */
-function findInterveningOverlays(glass: HTMLElement, scene: HTMLElement, glassBox: Box): HTMLElement[] {
+export function findInterveningOverlays(glass: HTMLElement, scene: HTMLElement, glassBox: Box): HTMLElement[] {
   if (typeof document.elementsFromPoint !== "function") return [];
   const cx = glassBox.x + glassBox.width * 0.5;
   const cy = glassBox.y + glassBox.height * 0.5;

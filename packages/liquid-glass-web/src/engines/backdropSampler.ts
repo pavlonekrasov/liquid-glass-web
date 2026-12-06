@@ -55,18 +55,50 @@ function sampleCanvasPixel(c: HTMLCanvasElement, cr: DOMRect, x: number, y: numb
   return null;
 }
 
+const SAMPLE_ROWS = [0.28, 0.72];
+const SAMPLE_COLS = 5;
+
+/** The 10 points (viewport CSS px) sampled behind a surface: 2 rows x 5 columns, row by row. */
+export function backdropSamplePoints(surfaceEl: HTMLElement): [number, number][] {
+  const rect = surfaceEl.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return [];
+  const points: [number, number][] = [];
+  for (const rowFrac of SAMPLE_ROWS) {
+    const y = Math.min(window.innerHeight - 2, Math.max(2, rect.top + rect.height * rowFrac));
+    for (let cIdx = 0; cIdx < SAMPLE_COLS; cIdx++) {
+      const x = Math.min(
+        window.innerWidth - 2,
+        Math.max(2, rect.left + ((cIdx + 0.5) / SAMPLE_COLS) * rect.width),
+      );
+      points.push([x, y]);
+    }
+  }
+  return points;
+}
+
+/** Tier 0: what the scene texture held at each sample point, read back without a stall. */
+export interface MeteredBackdrop {
+  readonly points: readonly (readonly [number, number])[];
+  readonly colors: readonly (SRGB | null)[];
+}
+
 /**
  * Samples pixels behind a surface. `polaritySamples` (10 area-weighted points) pick the
  * text polarity; `contrastSamples` (including overlapped card gradients) size the scrim.
+ * With `metered` (Tier 0), a <canvas> under a point gives the metered scene colour there instead
+ * of being read back.
  */
 export function sampleBackdropBehind(
   surfaceEl: HTMLElement,
   excludeRoot?: HTMLElement | null,
+  metered?: MeteredBackdrop,
 ): { polaritySamples: SRGB[]; contrastSamples: SRGB[] } {
-  const rect = surfaceEl.getBoundingClientRect();
-  if (rect.width < 10 || rect.height < 10) {
+  const points = metered?.points ?? backdropSamplePoints(surfaceEl);
+  if (points.length !== SAMPLE_ROWS.length * SAMPLE_COLS) {
     return { polaritySamples: [], contrastSamples: [] };
   }
+  const canvasColor = (c: HTMLCanvasElement, cr: DOMRect, i: number, x: number, y: number) =>
+    metered ? (metered.colors[i] ?? null) : sampleCanvasPixel(c, cr, x, y);
 
   const isExcluded = (el: Element) => {
     if (excludeRoot && excludeRoot.contains(el)) return true;
@@ -97,9 +129,6 @@ export function sampleBackdropBehind(
   const polaritySamples: SRGB[] = [];
   const contrastSamples: SRGB[] = [];
   const seenSampleAttr = new Set<Element>();
-  const rows = [0.28, 0.72];
-  const cols = 5;
-
   const pushAttr = (el: Element, attr: string): boolean => {
     const parsed = parseDataSamples(attr);
     if (parsed.length === 0) return false;
@@ -116,13 +145,10 @@ export function sampleBackdropBehind(
     return true;
   };
 
-  for (const rowFrac of rows) {
-    const y = Math.min(window.innerHeight - 2, Math.max(2, rect.top + rect.height * rowFrac));
-    for (let cIdx = 0; cIdx < cols; cIdx++) {
-      const x = Math.min(
-        window.innerWidth - 2,
-        Math.max(2, rect.left + ((cIdx + 0.5) / cols) * rect.width),
-      );
+  for (let rIdx = 0; rIdx < SAMPLE_ROWS.length; rIdx++) {
+    for (let cIdx = 0; cIdx < SAMPLE_COLS; cIdx++) {
+      const i = rIdx * SAMPLE_COLS + cIdx;
+      const [x, y] = points[i];
       const stack = document.elementsFromPoint(x, y);
       let found = false;
 
@@ -135,7 +161,7 @@ export function sampleBackdropBehind(
         }
         if (el.tagName === "CANVAS") {
           const c = el as HTMLCanvasElement;
-          const px = sampleCanvasPixel(c, c.getBoundingClientRect(), x, y);
+          const px = canvasColor(c, c.getBoundingClientRect(), i, x, y);
           if (px) {
             polaritySamples.push(px);
             contrastSamples.push(px);
@@ -176,7 +202,7 @@ export function sampleBackdropBehind(
       if (!found) {
         for (const { el: c, rect: cr } of canvasRects) {
           if (x < cr.left || x > cr.right || y < cr.top || y > cr.bottom) continue;
-          const px = sampleCanvasPixel(c, cr, x, y);
+          const px = canvasColor(c, cr, i, x, y);
           if (px) {
             polaritySamples.push(px);
             contrastSamples.push(px);

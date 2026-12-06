@@ -13,6 +13,8 @@ import {
 import type { Tile } from "./overlay.ts";
 import { roundedRectSdf } from "./sdf.ts";
 
+export const MAX_UNION_CAPSULES = 8;
+
 export interface UnionCapsule {
   readonly cx: number;
   readonly cy: number;
@@ -63,6 +65,126 @@ export interface CachedRimLut {
 
 const fmt = (n: number): string => String(Math.round(n * 100) / 100);
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
+
+function normalizeCapsules(capsules: readonly UnionCapsule[]): UnionCapsule[] {
+  const out: UnionCapsule[] = [];
+  const limit = Math.min(MAX_UNION_CAPSULES, capsules.length);
+  for (let i = 0; i < limit; i++) {
+    const c = capsules[i];
+    if (c.hw <= 1 || c.hh <= 1) continue;
+    out.push({
+      cx: c.cx,
+      cy: c.cy,
+      hw: c.hw,
+      hh: c.hh,
+      r: Math.max(1, Math.min(c.r, c.hw, c.hh)),
+    });
+  }
+  return out;
+}
+
+/** Smooth-minimum SDF across 1..8 capsules (exact match to Tier 0 `evalMorphGroupSdf`). */
+export function evalCapsulesSmin(
+  x: number,
+  y: number,
+  capsules: readonly UnionCapsule[],
+  k: number,
+): number {
+  const n = Math.min(MAX_UNION_CAPSULES, capsules.length);
+  if (n === 0) return 1e6;
+  const c0 = capsules[0];
+  let d = roundedRectSdf(x - c0.cx, y - c0.cy, c0.hw, c0.hh, c0.r).distance;
+  for (let i = 1; i < n; i++) {
+    const ci = capsules[i];
+    const di = roundedRectSdf(x - ci.cx, y - ci.cy, ci.hw, ci.hh, ci.r).distance;
+    d = polySmin(d, di, k);
+  }
+  return d;
+}
+
+/** Smooth-minimum SDF and exact analytical C1 gradient across 1..8 capsules. */
+export function evalCapsulesSminWithGrad(
+  x: number,
+  y: number,
+  capsules: readonly UnionCapsule[],
+  k: number,
+): { dist: number; gx: number; gy: number } {
+  const n = Math.min(MAX_UNION_CAPSULES, capsules.length);
+  if (n === 0) return { dist: 1e6, gx: 0, gy: -1 };
+  const c0 = capsules[0];
+  const s0 = roundedRectSdf(x - c0.cx, y - c0.cy, c0.hw, c0.hh, c0.r);
+  let dist = s0.distance;
+  let gx = s0.nx;
+  let gy = s0.ny;
+  for (let i = 1; i < n; i++) {
+    const ci = capsules[i];
+    const si = roundedRectSdf(x - ci.cx, y - ci.cy, ci.hw, ci.hh, ci.r);
+    const di = si.distance;
+    if (k <= 0.001) {
+      if (di < dist) {
+        dist = di;
+        gx = si.nx;
+        gy = si.ny;
+      }
+      continue;
+    }
+    const diff = Math.abs(dist - di);
+    const h = Math.max(k - diff, 0) / k;
+    const nextDist = Math.min(dist, di) - h * h * k * 0.25;
+    const wCur = dist <= di ? 1 - 0.5 * h : 0.5 * h;
+    const wNext = 1 - wCur;
+    gx = wCur * gx + wNext * si.nx;
+    gy = wCur * gy + wNext * si.ny;
+    dist = nextDist;
+  }
+  return { dist, gx, gy };
+}
+
+/**
+ * Returns true if at least one pair of capsules is close enough for `polySmin(..., k)`
+ * to bridge into a liquid meniscus (saddle depth > 0.04 px), along with the tightest pair gap
+ * and deepest saddle depth.
+ */
+export function probeCapsuleFusion(
+  capsules: readonly UnionCapsule[],
+  k: number,
+): { readonly fused: boolean; readonly minGap: number; readonly maxSaddleDepth: number } {
+  if (k <= 0.001 || capsules.length < 2) {
+    return { fused: false, minGap: Infinity, maxSaddleDepth: 0 };
+  }
+  const caps = normalizeCapsules(capsules);
+  if (caps.length < 2) return { fused: false, minGap: Infinity, maxSaddleDepth: 0 };
+
+  let minGap = Infinity;
+  let maxSaddleDepth = 0;
+
+  for (let i = 0; i < caps.length; i++) {
+    const a = caps[i];
+    for (let j = i + 1; j < caps.length; j++) {
+      const b = caps[j];
+      // Closest point on box A to B's center and on box B to A's center.
+      const ax = Math.max(a.cx - a.hw, Math.min(a.cx + a.hw, b.cx));
+      const ay = Math.max(a.cy - a.hh, Math.min(a.cy + a.hh, b.cy));
+      const bx = Math.max(b.cx - b.hw, Math.min(b.cx + b.hw, a.cx));
+      const by = Math.max(b.cy - b.hh, Math.min(b.cy + b.hh, a.cy));
+      const gap = Math.hypot(bx - ax, by - ay);
+      if (gap < minGap) minGap = gap;
+
+      const mx = 0.5 * (ax + bx);
+      const my = 0.5 * (ay + by);
+      const dA = roundedRectSdf(mx - a.cx, my - a.cy, a.hw, a.hh, a.r).distance;
+      const dB = roundedRectSdf(mx - b.cx, my - b.cy, b.hw, b.hh, b.r).distance;
+      const saddle = polySmin(dA, dB, k);
+      if (-saddle > maxSaddleDepth) maxSaddleDepth = -saddle;
+    }
+  }
+
+  return {
+    fused: maxSaddleDepth > 0.04,
+    minGap,
+    maxSaddleDepth,
+  };
+}
 
 function evalTwoCapsuleSminWithGrad(
   x: number,
@@ -222,6 +344,201 @@ export function buildPolySminPath(
 }
 
 /**
+ * Closed SVG path(s) of the fused `polySmin` iso-contour (`d = 0`) for 2..8 capsules in any
+ * 2D layout (horizontal rows, vertical toolbars, clusters). Returns null when no pair fuses.
+ * Uses the exact analytical horizontal path for aligned pairs (byte-identical to `buildPolySminPath`)
+ * and exact asymptotic-decider Marching Squares with O(E) edge-ID loop stitching otherwise.
+ */
+export function buildPolySminPathForCapsules(
+  capsules: readonly UnionCapsule[],
+  k: number,
+  samples = 48,
+): PolySminContour | null {
+  const caps = normalizeCapsules(capsules);
+  if (k <= 0.001 || caps.length < 2) return null;
+
+  if (caps.length === 2) {
+    const [a, b] = caps;
+    if (Math.abs(a.cy - b.cy) < Math.min(a.hh, b.hh) && Math.abs(a.cx - b.cx) > 1) {
+      const fast = buildPolySminPath(a, b, k, samples);
+      if (fast) return fast;
+    }
+  }
+
+  const probe = probeCapsuleFusion(caps, k);
+  if (!probe.fused) return null;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const c of caps) {
+    minX = Math.min(minX, c.cx - c.hw);
+    minY = Math.min(minY, c.cy - c.hh);
+    maxX = Math.max(maxX, c.cx + c.hw);
+    maxY = Math.max(maxY, c.cy + c.hh);
+  }
+  const pad = Math.max(4, k * 0.45);
+  minX -= pad;
+  minY -= pad;
+  maxX += pad;
+  maxY += pad;
+
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  const step = Math.max(1.5, Math.min(2.5, Math.hypot(spanX, spanY) / 180));
+  const nx = Math.max(4, Math.ceil(spanX / step) + 1);
+  const ny = Math.max(4, Math.ceil(spanY / step) + 1);
+  const dx = spanX / (nx - 1);
+  const dy = spanY / (ny - 1);
+
+  const field = new Float32Array(nx * ny);
+  for (let gy = 0; gy < ny; gy++) {
+    const y = minY + gy * dy;
+    const row = gy * nx;
+    for (let gx = 0; gx < nx; gx++) {
+      field[row + gx] = evalCapsulesSmin(minX + gx * dx, y, caps, k);
+    }
+  }
+
+  const hEdge = (gx: number, gy: number) => (gy * nx + gx) * 2;
+  const vEdge = (gx: number, gy: number) => (gy * nx + gx) * 2 + 1;
+
+  const edgePos = new Map<number, [number, number]>();
+  const nextEdge = new Map<number, number>();
+
+  const interpH = (gx: number, gy: number, d0: number, d1: number): number => {
+    const id = hEdge(gx, gy);
+    if (!edgePos.has(id)) {
+      const denom = d0 - d1;
+      const t = Math.abs(denom) > 1e-6 ? clamp01(d0 / denom) : 0.5;
+      edgePos.set(id, [minX + (gx + t) * dx, minY + gy * dy]);
+    }
+    return id;
+  };
+
+  const interpV = (gx: number, gy: number, d0: number, d1: number): number => {
+    const id = vEdge(gx, gy);
+    if (!edgePos.has(id)) {
+      const denom = d0 - d1;
+      const t = Math.abs(denom) > 1e-6 ? clamp01(d0 / denom) : 0.5;
+      edgePos.set(id, [minX + gx * dx, minY + (gy + t) * dy]);
+    }
+    return id;
+  };
+
+  const link = (from: number, to: number) => {
+    nextEdge.set(from, to);
+  };
+
+  for (let gy = 0; gy < ny - 1; gy++) {
+    const r0 = gy * nx;
+    const r1 = (gy + 1) * nx;
+    for (let gx = 0; gx < nx - 1; gx++) {
+      const dTL = field[r0 + gx];
+      const dTR = field[r0 + gx + 1];
+      const dBR = field[r1 + gx + 1];
+      const dBL = field[r1 + gx];
+      const mask =
+        (dTL <= 0 ? 8 : 0) |
+        (dTR <= 0 ? 4 : 0) |
+        (dBR <= 0 ? 2 : 0) |
+        (dBL <= 0 ? 1 : 0);
+      if (mask === 0 || mask === 15) continue;
+
+      const eT = () => interpH(gx, gy, dTL, dTR);
+      const eB = () => interpH(gx, gy + 1, dBL, dBR);
+      const eL = () => interpV(gx, gy, dTL, dBL);
+      const eR = () => interpV(gx + 1, gy, dTR, dBR);
+
+      switch (mask) {
+        case 1: link(eL(), eB()); break;
+        case 2: link(eB(), eR()); break;
+        case 3: link(eL(), eR()); break;
+        case 4: link(eR(), eT()); break;
+        case 5: {
+          const dC = evalCapsulesSmin(minX + (gx + 0.5) * dx, minY + (gy + 0.5) * dy, caps, k);
+          if (dC <= 0) {
+            link(eL(), eT());
+            link(eR(), eB());
+          } else {
+            link(eL(), eB());
+            link(eR(), eT());
+          }
+          break;
+        }
+        case 6: link(eB(), eT()); break;
+        case 7: link(eL(), eT()); break;
+        case 8: link(eT(), eL()); break;
+        case 9: link(eT(), eB()); break;
+        case 10: {
+          const dC = evalCapsulesSmin(minX + (gx + 0.5) * dx, minY + (gy + 0.5) * dy, caps, k);
+          if (dC <= 0) {
+            link(eT(), eR());
+            link(eB(), eL());
+          } else {
+            link(eT(), eL());
+            link(eB(), eR());
+          }
+          break;
+        }
+        case 11: link(eT(), eR()); break;
+        case 12: link(eR(), eL()); break;
+        case 13: link(eR(), eB()); break;
+        case 14: link(eB(), eL()); break;
+      }
+    }
+  }
+
+  if (nextEdge.size === 0) return null;
+
+  const visited = new Set<number>();
+  const pathParts: string[] = [];
+
+  for (const start of nextEdge.keys()) {
+    if (visited.has(start)) continue;
+    const rawPts: [number, number][] = [];
+    let cur: number | undefined = start;
+    while (cur !== undefined && !visited.has(cur)) {
+      visited.add(cur);
+      const pt = edgePos.get(cur);
+      if (pt) rawPts.push(pt);
+      cur = nextEdge.get(cur);
+    }
+    if (rawPts.length < 3) continue;
+
+    // Drop near-collinear intermediate vertices along flat edges to keep SVG mask paths compact.
+    const pts: [number, number][] = [];
+    const m = rawPts.length;
+    for (let i = 0; i < m; i++) {
+      const prev = rawPts[(i - 1 + m) % m];
+      const curr = rawPts[i];
+      const next = rawPts[(i + 1) % m];
+      const vx1 = curr[0] - prev[0];
+      const vy1 = curr[1] - prev[1];
+      const vx2 = next[0] - curr[0];
+      const vy2 = next[1] - curr[1];
+      const cross = Math.abs(vx1 * vy2 - vy1 * vx2);
+      if (cross > 0.02 || pts.length === 0) pts.push(curr);
+    }
+    if (pts.length < 3) continue;
+
+    pathParts.push(`M ${fmt(pts[0][0])} ${fmt(pts[0][1])}`);
+    for (let i = 1; i < pts.length; i++) {
+      pathParts.push(`L ${fmt(pts[i][0])} ${fmt(pts[i][1])}`);
+    }
+    pathParts.push("Z");
+  }
+
+  if (pathParts.length === 0) return null;
+  return {
+    path: pathParts.join(" "),
+    gap: probe.minGap,
+    saddleDepth: probe.maxSaddleDepth,
+  };
+}
+
+/**
  * Single-capsule Snell displacement tile with alpha = 0 outside the capsule so
  * Tier 1 can compose static Bar + translating Orb `<feImage>` nodes at 120 FPS
  * during merge motion with ZERO PNG bakes per frame.
@@ -290,19 +607,26 @@ export function buildCapsuleDisplacementMap(
 }
 
 /**
- * Displacement tile for the fused shape (Tier 1). Interior pixels are neutral 128,
- * and the saddle between the shapes is damped to match the Tier 0 shader.
+ * Displacement tile for a fused 2..8 capsule `polySmin` shape (Tier 1). Interior pixels are
+ * neutral 128, and saddles between shapes are damped to match the Tier 0 shader.
  */
-export function buildPolySminDisplacementMap(
+export function buildPolySminDisplacementMapForCapsules(
   widthCss: number,
   heightCss: number,
-  a: UnionCapsule,
-  b: UnionCapsule,
+  capsules: readonly UnionCapsule[],
   k: number,
   optics: GlassOptics,
   scale = 1,
 ): PolySminDisplacementResult {
-  const rMin = Math.min(a.r, a.hw, a.hh, b.r, b.hw, b.hh);
+  const caps = normalizeCapsules(capsules);
+  if (caps.length === 0) {
+    return {
+      tile: { width: 2, height: 2, data: new Uint8ClampedArray(16).fill(NEUTRAL) },
+      dMax: 0,
+    };
+  }
+  let rMin = Infinity;
+  for (const c of caps) rMin = Math.min(rMin, c.r, c.hw, c.hh);
   const effBezel = Math.max(2, Math.min(optics.bezel, rMin));
   const clampedOptics: GlassOptics = { ...optics, bezel: effBezel };
   const stats = buildClampTable(clampedOptics);
@@ -316,15 +640,18 @@ export function buildPolySminDisplacementMap(
   const dyCss = heightCss / ph;
   const data = new Uint8ClampedArray(pw * ph * 4);
 
-  const capA: UnionCapsule = { ...a, r: Math.min(a.r, a.hw, a.hh) };
-  const capB: UnionCapsule = { ...b, r: Math.min(b.r, b.hw, b.hh) };
+  const isTwo = caps.length === 2;
+  const capA = caps[0];
+  const capB = caps[1];
 
   for (let j = 0; j < ph; j++) {
     const y = (j + 0.5) * dyCss;
     for (let i = 0; i < pw; i++) {
       const x = (i + 0.5) * dxCss;
       const idx = (j * pw + i) * 4;
-      const { dist, gx, gy } = evalTwoCapsuleSminWithGrad(x, y, capA, capB, k);
+      const { dist, gx, gy } = isTwo
+        ? evalTwoCapsuleSminWithGrad(x, y, capA, capB, k)
+        : evalCapsulesSminWithGrad(x, y, caps, k);
       const s = -dist;
       if (s <= 0 || s >= effBezel || unit === 0) {
         data[idx] = NEUTRAL;
@@ -355,6 +682,22 @@ export function buildPolySminDisplacementMap(
     tile: { width: pw, height: ph, data },
     dMax,
   };
+}
+
+/**
+ * Displacement tile for the fused 2-capsule shape (Tier 1). Interior pixels are neutral 128,
+ * and the saddle between the shapes is damped to match the Tier 0 shader.
+ */
+export function buildPolySminDisplacementMap(
+  widthCss: number,
+  heightCss: number,
+  a: UnionCapsule,
+  b: UnionCapsule,
+  k: number,
+  optics: GlassOptics,
+  scale = 1,
+): PolySminDisplacementResult {
+  return buildPolySminDisplacementMapForCapsules(widthCss, heightCss, [a, b], k, optics, scale);
 }
 
 const RIM_S_BINS = 64;
@@ -433,16 +776,14 @@ function gaussHalfPlane(d: number, sigma: number): number {
 }
 
 /**
- * Pure-math unified SDF shadow + Beer–Lambert tint + scrim + Fresnel rim + edge ring.
- * Evaluates outer contact shadow via exact Gaussian half-plane convolution strictly for
- * `1 - coverage` (zero `destination-out` dark staircase fringe). Used both by Node unit
- * tests and as CPU fallback if WebGL2 is unavailable.
+ * Pure-math unified SDF shadow + Beer–Lambert tint + scrim + Fresnel rim + edge ring
+ * across 1..8 capsules. Evaluates outer contact shadow via exact Gaussian half-plane
+ * convolution strictly for `1 - coverage` (zero `destination-out` dark staircase fringe).
  */
-export function bakePolySminOptics(
+export function bakePolySminOpticsForCapsules(
   widthCss: number,
   heightCss: number,
-  a: UnionCapsule,
-  b: UnionCapsule,
+  capsules: readonly UnionCapsule[],
   k: number,
   params: PolySminOpticsParams,
 ): Tile {
@@ -456,9 +797,11 @@ export function bakePolySminOptics(
   const pixel = 0.5 * (dxCss + dyCss);
   const data = new Uint8ClampedArray(pw * ph * 4);
 
-  const capA: UnionCapsule = { ...a, r: Math.min(a.r, a.hw, a.hh) };
-  const capB: UnionCapsule = { ...b, r: Math.min(b.r, b.hw, b.hh) };
-  const rMin = Math.min(capA.r, capB.r);
+  const caps = normalizeCapsules(capsules);
+  if (caps.length === 0) return { width: pw, height: ph, data };
+
+  let rMin = Infinity;
+  for (const c of caps) rMin = Math.min(rMin, c.r, c.hw, c.hh);
   const effBezel = Math.max(2, Math.min(params.optics.bezel, rMin));
   const effOptics: GlassOptics = { ...params.optics, bezel: effBezel };
 
@@ -504,18 +847,27 @@ export function bakePolySminOptics(
 
   const halfPx = pixel * 0.5;
   const bezelLimit = effBezel + halfPx;
+  const isTwo = caps.length === 2;
+  const capA = caps[0];
+  const capB = caps[1];
 
   for (let j = 0; j < ph; j++) {
     const y = (j + 0.5) * dyCss - pad;
     for (let i = 0; i < pw; i++) {
       const x = (i + 0.5) * dxCss - pad;
-      const { dist, gx, gy } = evalTwoCapsuleSminWithGrad(x, y, capA, capB, k);
+      const { dist, gx, gy } = isTwo
+        ? evalTwoCapsuleSminWithGrad(x, y, capA, capB, k)
+        : evalCapsulesSminWithGrad(x, y, caps, k);
       const coverage = clamp01(0.5 - dist / pixel);
 
       if (coverage <= 0) {
         if (!hasShadow || dist > 30) continue;
-        const dNear = evalTwoCapsuleSmin(x, y - 1, capA, capB, k);
-        const dFar = evalTwoCapsuleSmin(x, y - 6, capA, capB, k);
+        const dNear = isTwo
+          ? evalTwoCapsuleSmin(x, y - 1, capA, capB, k)
+          : evalCapsulesSmin(x, y - 1, caps, k);
+        const dFar = isTwo
+          ? evalTwoCapsuleSmin(x, y - 6, capA, capB, k)
+          : evalCapsulesSmin(x, y - 6, caps, k);
         const shNear = gaussHalfPlane(dNear, 1.5) * (shadowAlpha * 0.52);
         const shFar = gaussHalfPlane(dFar, 9) * (shadowAlpha * 0.72);
         const sA = clamp01(shNear + shFar * (1 - shNear));
@@ -626,8 +978,12 @@ export function bakePolySminOptics(
 
       const gA = clamp01(alpha * coverage);
       if (hasShadow && coverage < 0.999) {
-        const dNear = evalTwoCapsuleSmin(x, y - 1, capA, capB, k);
-        const dFar = evalTwoCapsuleSmin(x, y - 6, capA, capB, k);
+        const dNear = isTwo
+          ? evalTwoCapsuleSmin(x, y - 1, capA, capB, k)
+          : evalCapsulesSmin(x, y - 1, caps, k);
+        const dFar = isTwo
+          ? evalTwoCapsuleSmin(x, y - 6, capA, capB, k)
+          : evalCapsulesSmin(x, y - 6, caps, k);
         const shNear = gaussHalfPlane(dNear, 1.5) * (shadowAlpha * 0.52);
         const shFar = gaussHalfPlane(dFar, 9) * (shadowAlpha * 0.72);
         const sA = clamp01(shNear + shFar * (1 - shNear)) * (1 - coverage);
@@ -648,4 +1004,19 @@ export function bakePolySminOptics(
   }
 
   return { width: pw, height: ph, data };
+}
+
+/**
+ * Pure-math unified SDF shadow + Beer–Lambert tint + scrim + Fresnel rim + edge ring
+ * for a 2-capsule union (thin wrapper over `bakePolySminOpticsForCapsules`).
+ */
+export function bakePolySminOptics(
+  widthCss: number,
+  heightCss: number,
+  a: UnionCapsule,
+  b: UnionCapsule,
+  k: number,
+  params: PolySminOpticsParams,
+): Tile {
+  return bakePolySminOpticsForCapsules(widthCss, heightCss, [a, b], k, params);
 }

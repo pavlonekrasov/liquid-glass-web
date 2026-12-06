@@ -7,6 +7,7 @@
 //   node scripts/verify-safari-path.mjs --base http://127.0.0.1:3012 --out /tmp/a.png
 //   node scripts/verify-safari-path.mjs --base http://127.0.0.1:3012 --out /tmp/b.png --old-webkit
 //   node scripts/verify-safari-path.mjs --diff /tmp/a.png /tmp/b.png   # maxDelta must be 0
+//   add --repeat 10 to a shooting run: 10 shots of the still scene must be identical
 
 import { chromium } from "playwright";
 import { writeFileSync, readFileSync } from "node:fs";
@@ -102,11 +103,51 @@ const dom = await page.evaluate(() => {
     mirrorKind: bar?.getAttribute("data-lgw-mirror"),
   };
 });
-await page.locator(".lgw-container").first().screenshot({ path: out });
+// Shoot the whole viewport and crop the container out of it. Chrome serves a clipped
+// (element) screenshot by re-emulating the viewport at the clip and re-rastering the page,
+// which lands on one of two tile schedules (52-60 or ~91 raster tasks per shot) whose
+// box-shadow blurs and SVG-filtered loupe text differ by up to 9 per channel. The page draws
+// nothing between those shots; an unclipped capture rasters the same way every time.
+const box = await page.locator(".lgw-container").first().boundingBox();
+const dpr = await page.evaluate(() => window.devicePixelRatio);
+const cropRect = {
+  x: Math.round(box.x * dpr),
+  y: Math.round(box.y * dpr),
+  width: Math.round(box.width * dpr),
+  height: Math.round(box.height * dpr),
+};
+const crop = async (png) => {
+  const b64 = await page.evaluate(
+    async ([src, r]) => {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      const c = new OffscreenCanvas(r.width, r.height);
+      c.getContext("2d").drawImage(img, r.x, r.y, r.width, r.height, 0, 0, r.width, r.height);
+      const bytes = new Uint8Array(await (await c.convertToBlob({ type: "image/png" })).arrayBuffer());
+      let s = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      return btoa(s);
+    },
+    [`data:image/png;base64,${png.toString("base64")}`, cropRect],
+  );
+  return Buffer.from(b64, "base64");
+};
+// --repeat N: shoot the still scene N times; every shot must match the first.
+const repeat = Math.max(1, Number(opt("--repeat", 1)) || 1);
+const frames = [];
+for (let i = 0; i < repeat; i++) frames.push(await page.screenshot());
+const shots = [];
+for (const frame of frames) shots.push(await crop(frame));
+writeFileSync(out, shots[0]);
+dom.identicalShots = `${shots.filter((s) => s.equals(shots[0])).length}/${repeat}`;
 writeFileSync(out.replace(/\.png$/, ".json"), JSON.stringify(dom, null, 2));
 console.log(JSON.stringify(dom));
 if (dom.tier !== "svg-content" || dom.chromiumStamp) {
   console.error("Not on the Safari path; the result says nothing about WebKit.");
   process.exitCode = 2;
+} else if (shots.some((s) => !s.equals(shots[0]))) {
+  console.error(`The still scene gave ${dom.identicalShots} identical shots; a diff against it means nothing.`);
+  process.exitCode = 3;
 }
 await browser.close();

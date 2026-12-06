@@ -14,6 +14,7 @@ import { DialRoot, useDialKitController } from "dialkit";
 import {
   GLASS_MOTION_PRESETS,
   GLASS_VARIANTS,
+  GlassButton,
   GlassContainer,
   GlassOrb,
   GlassSlider,
@@ -89,6 +90,15 @@ function subscribeWide(onChange: () => void) {
   return () => mq.removeEventListener("change", onChange);
 }
 
+// `?bench=feed`: ten more glass buttons, so the scroll benchmark in
+// scripts/verify-cross-browser.mjs measures 12 glass surfaces over the feed.
+// `?bench=fusion`: five closely spaced glass buttons inside one GlassContainer
+// so verify-cross-browser.mjs exercises multi-shape (5-capsule) polySmin fusion.
+const BENCH_BUTTONS = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
+const FUSION_BENCH_BUTTONS = ["A", "B", "C", "D", "E"];
+const subscribeNever = () => () => {};
+const readBench = () => new URLSearchParams(window.location.search).get("bench") ?? "";
+
 export function MaterialLab() {
   // DialKit opens by default only where there is room for both panels.
   const isWide = useSyncExternalStore(
@@ -96,6 +106,9 @@ export function MaterialLab() {
     () => window.matchMedia(WIDE_QUERY).matches,
     () => true,
   );
+  const benchMode = useSyncExternalStore(subscribeNever, readBench, () => "");
+  const benchFeed = benchMode === "feed";
+  const benchFusion = benchMode === "fusion";
   const [activeTab, setActiveTab] = useState("home");
   const [switchChecked, setSwitchChecked] = useState(true);
   const [sliderValue, setSliderValue] = useState(0.62);
@@ -199,10 +212,12 @@ export function MaterialLab() {
             { value: "html-in-canvas", label: "HTML in canvas" },
             { value: "svg-backdrop", label: "SVG backdrop" },
             { value: "svg-content", label: "Content path" },
+            { value: "gpu-scene", label: "GPU scene (WebGL2)" },
             { value: "frost", label: "Frost" },
           ],
           default: "auto",
         },
+        "proMotion 120Hz": false,
       },
     },
     {
@@ -252,12 +267,14 @@ export function MaterialLab() {
     const qTint = params.get("tint");
     const qTintFormat = params.get("tintFormat");
     const qMotion = params.get("motion");
+    const qProMotion = params.get("proMotion");
 
     if (
       qEngine === "auto" ||
       qEngine === "html-in-canvas" ||
       qEngine === "svg-backdrop" ||
       qEngine === "svg-content" ||
+      qEngine === "gpu-scene" ||
       qEngine === "frost"
     ) {
       ctrl.setValue("Engine.engine", qEngine);
@@ -301,6 +318,9 @@ export function MaterialLab() {
     }
     if (qMotion === "snappy" || qMotion === "smooth" || qMotion === "bouncy") {
       ctrl.setValue("Motion.feel", qMotion);
+    }
+    if (qProMotion === "1" || qProMotion === "true") {
+      ctrl.setValue("Engine.proMotion 120Hz", true);
     }
   }, [ctrl]);
 
@@ -547,6 +567,7 @@ export function MaterialLab() {
     >
       <GlassStage
         engine={enginePref}
+        proMotion120Hz={d.Engine["proMotion 120Hz"]}
         variant={variant}
         shapeProfile={profile}
         refraction={d.Optics.refraction}
@@ -564,7 +585,9 @@ export function MaterialLab() {
       >
         {backdrop === "plasma" && <LiquidPlasmaBackdrop paused={plasmaPaused} />}
         {backdrop === "ribbon" && <TwistedRibbonBackdrop />}
-        {backdrop === "feed" && <DaylightFeedBackdrop activeLabel={activeTabLabel} />}
+        {backdrop === "feed" && (
+          <DaylightFeedBackdrop activeLabel={activeTabLabel} repeat={benchFeed ? 10 : 1} />
+        )}
         {backdrop === "grid" && <OpticsGridBackdrop />}
         {backdrop === "split" && <SplitPolarityBackdrop />}
 
@@ -593,6 +616,30 @@ export function MaterialLab() {
               >
                 <GripIcon size={14} />
               </button>
+            )}
+
+            {benchFeed && (
+              <div className="lab-bench-row" data-lab-bench="feed">
+                {BENCH_BUTTONS.map((label) => (
+                  <GlassButton key={label} size="sm">
+                    {label}
+                  </GlassButton>
+                ))}
+              </div>
+            )}
+
+            {benchFusion && (
+              <GlassContainer
+                id="fusion-bench"
+                mergeRadius={d.Motion["merge radius"]}
+                style={{ gap: "4px" }}
+              >
+                {FUSION_BENCH_BUTTONS.map((label) => (
+                  <GlassButton key={label} size="sm">
+                    {label}
+                  </GlassButton>
+                ))}
+              </GlassContainer>
             )}
 
             <GlassContainer id="nav" mergeRadius={d.Motion["merge radius"]}>

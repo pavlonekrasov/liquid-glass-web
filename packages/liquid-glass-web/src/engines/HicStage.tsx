@@ -1,15 +1,28 @@
 "use client";
 
 import { useEffect, useRef, type ReactNode } from "react";
+import type { SRGB } from "../core/color.ts";
 import {
   FRAG_HIC_BAR,
   FRAG_HIC_LOUPE,
+  FRAG_HIC_METER,
+  HIC_METER_WIDTH,
   MAX_HIC_LOUPES,
   MAX_HIC_SURFACES,
   VERT_FULL,
 } from "../core/hicShaders.ts";
+import { dualRimTerms } from "../core/optics.ts";
 import type { ResolvedGlassConfig } from "../core/presets.ts";
-import type { HicGlassBridge, HicSurfaceKind } from "./hicBridge.ts";
+import { getGlassTelemetry, GLASS_TELEMETRY_COUNTER } from "../core/telemetry.ts";
+import { FrostCache } from "./frostCache.ts";
+import {
+  sceneTexelAt,
+  type HicGlassBridge,
+  type HicMeter,
+  type HicMeterColors,
+  type HicPoint,
+  type HicSurfaceKind,
+} from "./hicBridge.ts";
 import { createProgram, createTexture, type WebGLProgramHandle } from "./webgl.ts";
 
 /** Chrome 157+ HTML-in-Canvas experimental DOM extensions (runtime-guarded). */
@@ -51,6 +64,9 @@ export interface HicStageProps {
   sceneChildren: ReactNode;
   chromeChildren: ReactNode;
 }
+
+/** Meter readbacks in flight at once (3 pixel-pack buffers). */
+const METER_BUFFERS = 3;
 
 function surfaceKindCode(kind: HicSurfaceKind): number {
   if (kind === "glass") return 1;
@@ -142,6 +158,14 @@ export function HicStage({
       return;
     }
 
+    // The legibility meter is optional: without it the tab bar reads canvases back as before.
+    let meterProg: WebGLProgramHandle | null = null;
+    try {
+      meterProg = createProgram(gl, VERT_FULL, FRAG_HIC_METER);
+    } catch {
+      meterProg = null;
+    }
+
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
 
@@ -190,6 +214,63 @@ export function HicStage({
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, barFboTex, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
+    let frostCache: FrostCache | null = null;
+    if (vao) {
+      try {
+        frostCache = new FrostCache(gl, vao, sceneTex);
+      } catch {
+        frostCache = null;
+      }
+    }
+    let sceneUploadEpoch = 0;
+
+    // Cache exact dualRimTerms solveDisplayGain calibration per config/DPR (0 per-frame cost).
+    let rimGainKey = "";
+    let barRimGains: readonly [number, number] = [2.25, 1.45];
+    let loupeRimGains: readonly [number, number] = [2.25, 1.45];
+    const resolveRimGains = (c: ResolvedGlassConfig) => {
+      const pixel = 1 / Math.max(1, dpr);
+      const key = `${c.profile}|${c.bezel}|${c.thickness}|${c.loupeBezel}|${c.loupeThickness}|${c.ior}|${c.lightAngleDeg}|${c.lightLift}|${c.lightExponent}|${c.backBounce}|${c.highlightColor.a}|${c.shadeColor.a}|${pixel.toFixed(4)}`;
+      if (key === rimGainKey) return;
+      rimGainKey = key;
+      const spec = {
+        angleDeg: c.lightAngleDeg,
+        lift: c.lightLift,
+        exponent: c.lightExponent,
+        backBounce: c.backBounce,
+        highlight: c.highlightColor,
+        shade: c.shadeColor,
+      };
+      const barTerms = dualRimTerms(
+        {
+          bezel: c.bezel,
+          thickness: c.thickness,
+          ior: c.ior,
+          profile: c.profile,
+          minJacobian: c.minJacobian,
+        },
+        spec,
+        pixel,
+      );
+      barRimGains = [barTerms.highlightGain, barTerms.shadeGain];
+      if (c.loupeBezel === c.bezel && c.loupeThickness === c.thickness) {
+        loupeRimGains = barRimGains;
+      } else {
+        const loupeTerms = dualRimTerms(
+          {
+            bezel: c.loupeBezel,
+            thickness: c.loupeThickness,
+            ior: c.ior,
+            profile: c.profile,
+            minJacobian: c.minJacobian,
+          },
+          spec,
+          pixel,
+        );
+        loupeRimGains = [loupeTerms.highlightGain, loupeTerms.shadeGain];
+      }
+    };
+
     const surfRect = new Float32Array(MAX_HIC_SURFACES * 4);
     const surfMeta = new Float32Array(MAX_HIC_SURFACES * 4);
     const surfPill = new Float32Array(MAX_HIC_SURFACES * 4);
@@ -212,9 +293,47 @@ export function HicStage({
     let fallbackTriggered = false;
     const probePx = new Uint8Array(4);
 
+    // Legibility meter: copy the scene texels under the requested points into one row, read the
+    // row into a pixel-pack buffer, fence it, and collect it on a later frame once the fence has
+    // signalled. The main thread never waits on the GPU, where reading a canvas under the tab bar
+    // back cost 12-14 ms per sample.
+    interface MeterRequest {
+      points: readonly HicPoint[];
+      done: (colors: HicMeterColors | null) => void;
+    }
+    interface MeterReadback {
+      buf: WebGLBuffer;
+      sync: WebGLSync;
+      batch: { req: MeterRequest; at: number }[];
+    }
+    const meterTex = createTexture(gl, HIC_METER_WIDTH, 1, { ...texOpts, filter: gl.NEAREST });
+    const meterFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, meterFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, meterTex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const meterTexels = new Int32Array(HIC_METER_WIDTH * 2);
+    const meterPx = new Uint8Array(HIC_METER_WIDTH * 4);
+    const meterFree: WebGLBuffer[] = [];
+    const meterQueue: MeterRequest[] = [];
+    const meterInFlight: MeterReadback[] = [];
+    let meterRaf = 0;
+
+    /** Answers every waiting request with null, so the tab bar falls back to its own reads. */
+    const abandonMeter = () => {
+      const waiting = [...meterQueue, ...meterInFlight.flatMap((r) => r.batch.map((b) => b.req))];
+      for (const r of meterInFlight) {
+        gl.deleteSync(r.sync);
+        meterFree.push(r.buf);
+      }
+      meterQueue.length = 0;
+      meterInFlight.length = 0;
+      for (const req of waiting) req.done(null);
+    };
+
     const triggerFallback = () => {
       if (fallbackTriggered) return;
       fallbackTriggered = true;
+      abandonMeter();
       onFallbackRef.current();
     };
 
@@ -307,6 +426,8 @@ export function HicStage({
 
     const drawWebGL = () => {
       if (!uploadedOnce || gl.isContextLost()) return;
+      const telemetry = getGlassTelemetry();
+      const drawT0 = telemetry.enabled ? performance.now() : 0;
       const c = configRef.current;
       const leg = bridge.legibility;
       const surfaces = bridge.getSurfaces();
@@ -368,9 +489,32 @@ export function HicStage({
         surfTouch[o + 3] = s.touchRadius ?? 56;
       }
 
+      resolveRimGains(c);
+
+      // Separable Gaussian FrostCache on sceneTex (0.00 ms on cache hit; eliminates 13-tap Poisson stippling).
+      let frostTex: WebGLTexture | null = null;
+      if (c.blur > 0.08 && frostCache) {
+        frostCache.beginFrame();
+        // Unbind TEXTURE2 before FrostCache renders so previous frame's frost target never forms a feedback loop.
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        const fr = frostCache.ensure(
+          "hic-scene",
+          sceneTex,
+          sceneTexW,
+          sceneTexH,
+          vw,
+          vh,
+          c.blur,
+          String(sceneUploadEpoch),
+        );
+        if (fr) frostTex = fr.texture;
+      }
+
       // Pass 1: scene and glass nodes into the framebuffer
       gl.bindFramebuffer(gl.FRAMEBUFFER, barFbo);
       gl.viewport(0, 0, pw, ph);
+      gl.bindVertexArray(vao);
       gl.useProgram(barProg.p);
 
       gl.uniform2f(barProg.u("uViewportCss"), vw, vh);
@@ -384,6 +528,11 @@ export function HicStage({
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, chromeTex);
       gl.uniform1i(barProg.u("uChromeTex"), 1);
+
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, frostTex ?? sceneTex);
+      gl.uniform1i(barProg.u("uFrostTex"), 2);
+      gl.uniform1i(barProg.u("uHasFrost"), frostTex ? 1 : 0);
 
       gl.uniform1i(barProg.u("uSurfaceCount"), sCount);
       gl.uniform4fv(barProg.u("uSurfRect"), surfRect);
@@ -408,6 +557,7 @@ export function HicStage({
         leg.adaptiveA11y ? leg.scrimAlpha : 0,
       );
       gl.uniform4f(barProg.u("uLightGeom"), angleRad, c.lightLift, c.lightExponent, c.backBounce);
+      gl.uniform2f(barProg.u("uRimGains"), barRimGains[0], barRimGains[1]);
       gl.uniform4f(
         barProg.u("uHiColor"),
         c.highlightColor.r / 255,
@@ -471,6 +621,10 @@ export function HicStage({
       gl.bindTexture(gl.TEXTURE_2D, barFboTex);
       gl.uniform1i(loupeProg.u("uBarFbo"), 0);
 
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, frostTex ?? sceneTex);
+      gl.uniform1i(loupeProg.u("uEnvTex"), 1);
+
       gl.uniform1i(loupeProg.u("uLoupeCount"), lCount);
       gl.uniform4fv(loupeProg.u("uLoupeGeom"), loupeGeom);
       gl.uniform4fv(loupeProg.u("uLoupeAnim"), loupeAnim);
@@ -488,6 +642,7 @@ export function HicStage({
       gl.uniform1i(loupeProg.u("uProfile"), profileId);
       gl.uniform3f(loupeProg.u("uBodyColor"), bodyRgb[0] / 255, bodyRgb[1] / 255, bodyRgb[2] / 255);
       gl.uniform4f(loupeProg.u("uLightGeom"), angleRad, c.lightLift, c.lightExponent, c.backBounce);
+      gl.uniform2f(loupeProg.u("uRimGains"), loupeRimGains[0], loupeRimGains[1]);
       gl.uniform4f(
         loupeProg.u("uHiColor"),
         c.highlightColor.r / 255,
@@ -506,6 +661,10 @@ export function HicStage({
       gl.uniform1i(loupeProg.u("uFgDark"), leg.fgDark ? 1 : 0);
 
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (telemetry.enabled) {
+        telemetry.tick(GLASS_TELEMETRY_COUNTER.tier0Frame);
+        telemetry.tick(GLASS_TELEMETRY_COUNTER.tier0Draw, performance.now() - drawT0);
+      }
     };
 
     const scheduleDraw = () => {
@@ -524,7 +683,114 @@ export function HicStage({
       }
     };
 
-    const unbind = bridge.bind(scheduleDraw, requestPaint);
+    /** Draws the queued points into the meter row and starts its readback. */
+    const flushMeter = () => {
+      if (!meterProg || !meterFbo || !uploadedOnce || meterQueue.length === 0) return;
+      if (meterInFlight.length >= METER_BUFFERS) return;
+      const canvasRect = rawCanvas.getBoundingClientRect();
+      const batch: MeterReadback["batch"] = [];
+      let n = 0;
+      while (meterQueue.length > 0 && n + meterQueue[0].points.length <= HIC_METER_WIDTH) {
+        const req = meterQueue.shift() as MeterRequest;
+        batch.push({ req, at: n });
+        for (const [x, y] of req.points) {
+          const [tx, ty] = sceneTexelAt(
+            x - canvasRect.left,
+            y - canvasRect.top,
+            vw,
+            vh,
+            sceneTexW,
+            sceneTexH,
+          );
+          meterTexels[n * 2] = tx;
+          meterTexels[n * 2 + 1] = ty;
+          n += 1;
+        }
+      }
+      let buf = meterFree.pop() ?? null;
+      if (!buf) {
+        buf = gl.createBuffer();
+        if (buf) {
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buf);
+          gl.bufferData(gl.PIXEL_PACK_BUFFER, HIC_METER_WIDTH * 4, gl.STREAM_READ);
+        }
+      }
+      if (!buf) {
+        for (const b of batch) b.req.done(null);
+        return;
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, meterFbo);
+      gl.viewport(0, 0, HIC_METER_WIDTH, 1);
+      gl.useProgram(meterProg.p);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, sceneTex);
+      gl.uniform1i(meterProg.u("uSceneTex"), 0);
+      gl.uniform2iv(meterProg.u("uTexel"), meterTexels);
+      gl.uniform1i(meterProg.u("uCount"), n);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buf);
+      gl.readPixels(0, 0, HIC_METER_WIDTH, 1, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      if (!sync) {
+        meterFree.push(buf);
+        for (const b of batch) b.req.done(null);
+        return;
+      }
+      meterInFlight.push({ buf, sync, batch });
+    };
+
+    /** Hands back every readback whose fence has signalled, oldest first, without waiting. */
+    const collectMeter = () => {
+      while (meterInFlight.length > 0) {
+        const r = meterInFlight[0];
+        if (gl.getSyncParameter(r.sync, gl.SYNC_STATUS) !== gl.SIGNALED) return;
+        meterInFlight.shift();
+        gl.deleteSync(r.sync);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, r.buf);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, meterPx);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        meterFree.push(r.buf);
+        for (const { req, at } of r.batch) {
+          req.done(
+            req.points.map((_, k) => {
+              const o = (at + k) * 4;
+              return meterPx[o + 3] > 20
+                ? ([meterPx[o], meterPx[o + 1], meterPx[o + 2]] as SRGB)
+                : null;
+            }),
+          );
+        }
+      }
+    };
+
+    const meterTick = () => {
+      meterRaf = 0;
+      if (gl.isContextLost() || fallbackTriggered) {
+        abandonMeter();
+        return;
+      }
+      collectMeter();
+      flushMeter();
+      if (meterQueue.length > 0 || meterInFlight.length > 0) {
+        meterRaf = requestAnimationFrame(meterTick);
+      }
+    };
+
+    const meter: HicMeter = (points, done) => {
+      if (!meterProg || gl.isContextLost() || fallbackTriggered || points.length > HIC_METER_WIDTH) {
+        done(null);
+        return;
+      }
+      meterQueue.push({ points, done });
+      // The scene texture is current: start the readback now, collect it next frame.
+      flushMeter();
+      if (!meterRaf) meterRaf = requestAnimationFrame(meterTick);
+    };
+
+    const unbind = bridge.bind(scheduleDraw, requestPaint, meter);
 
     const resize = () => {
       const m = measureCanvas();
@@ -593,6 +859,7 @@ export function HicStage({
             gl.texElementSubImage2D(gl.TEXTURE_2D, 0, 0, 0, sceneEl);
             if (uploadSucceeded()) {
               sceneUploaded = true;
+              sceneUploadEpoch += 1;
             } else {
               uploadThrew = true;
             }
@@ -649,6 +916,11 @@ export function HicStage({
       }
 
       uploadedOnce = true;
+      // Coalesce any pending rAF draw so onpaint never double-draws out of phase with rAF.
+      if (drawRaf) {
+        cancelAnimationFrame(drawRaf);
+        drawRaf = 0;
+      }
       drawWebGL();
     };
 
@@ -664,10 +936,17 @@ export function HicStage({
       unbind();
       cancelAnimationFrame(drawRaf);
       cancelAnimationFrame(retryRaf);
+      cancelAnimationFrame(meterRaf);
+      abandonMeter();
+      for (const buf of meterFree) gl.deleteBuffer(buf);
+      gl.deleteFramebuffer(meterFbo);
+      gl.deleteTexture(meterTex);
+      if (meterProg) gl.deleteProgram(meterProg.p);
       window.clearTimeout(watchdog);
       ro.disconnect();
       window.removeEventListener("resize", resize);
       canvas.onpaint = null;
+      frostCache?.dispose();
       gl.deleteTexture(sceneTex);
       gl.deleteTexture(chromeTex);
       gl.deleteTexture(barFboTex);

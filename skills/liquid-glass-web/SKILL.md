@@ -1,7 +1,7 @@
 ---
 name: liquid-glass-web
 description: This skill should be used when the user asks to "add liquid glass", "build Apple iOS 26/27 glass UI", "use liquid-glass-web", "create a GlassTabBar", "fuse glass surfaces with GlassContainer", "add a refracting glass switch, slider, or scroll edge", or mentions GlassStage, GlassSurface, GlassOrb, GlassButton, GlassScrollEdge, Snell refraction, Cauchy dispersion, or progressive Liquid Glass fallbacks on the web.
-version: 1.0.1
+version: 2.0.0
 ---
 
 # liquid-glass-web
@@ -141,7 +141,8 @@ Prefer the semantic top-level props over raw optical constants. Reach for `optic
 | `interactive` | `boolean` (default `true`) | Enables touch-point illumination, press compression, and gelatinous pull/stretch on pointer input. |
 | `motion` | `{ preset?: "snappy" \| "smooth" \| "bouncy", response?, bounce?, elasticity? }` | Tunes the SwiftUI spring feel across `<GlassStage>` or per component: `"snappy"` (default), `"smooth"` (no overshoot), or `"bouncy"` (playful liquid). Set `elasticity: 0` for rigid glass with no pull or stretch. |
 | `adaptiveContrast` | `boolean` (default `true`) | Keeps foreground ink and seamless capsule scrim at `≥ 4.5:1` WCAG AA as dark and light content scrolls behind glass. |
-| `engine` | `"auto"` (default), `"html-in-canvas"`, `"svg-backdrop"`, `"svg-content"`, `"frost"` | Leave `"auto"` in production so every browser gets its fastest verified optical tier. |
+| `engine` | `"auto"` (default), `"html-in-canvas"`, `"svg-backdrop"`, `"svg-content"`, `"gpu-scene"`, `"frost"` | Leave `"auto"` in production so every browser gets its fastest verified tier. Pass `"gpu-scene"` in Chromium/Electron if you want the same WebGL2 GPU scene & worker renderer everywhere. |
+| `proMotion120Hz` | `boolean` (default `false`, on `<GlassStage>`) | Opt-in iOS / iPadOS ProMotion 120 Hz pacing while glass moves or scrolls (auto-sleeps at rest, ignored under reduced motion). |
 
 ### Motion Reference on Built-In Components
 
@@ -149,13 +150,13 @@ The shipped components (`GlassTabBar`, `GlassOrb`, `GlassButton`, `GlassSwitch`,
 
 - **Touch illumination & press yield:** Pressing illuminates glass at the pointer on every optical tier, gently compresses the surface, and yields elastically toward small drags (`GlassSurface`, `GlassOrb`, `GlassButton`), scaled by size so wide bars stay steady.
 - **Velocity stretch, momentum & interruption:** Dragging or flicking `GlassTabBar`, `GlassSwitch`, and `GlassSlider` stretches along the travel axis, projects flick velocity on release, rubber-bands softly past track edges, and carries live velocity when interrupted mid-flight.
-- **Restraint & accessibility:** Keyboard navigation stays crisp with no bounce or lifted lens, and `prefers-reduced-motion` switches to instant/calm transitions automatically. Tune motion through the `motion` prop instead of wrapping glass in competing CSS `transform` transitions.
+- **Restraint & accessibility:** Keyboard navigation stays crisp with no bounce or lifted lens, and `prefers-reduced-motion` switches to calm transitions automatically: no bounce, lift or stretch, while selections still slide on a spring that doesn't overshoot. Tune motion through the `motion` prop instead of wrapping glass in competing CSS `transform` transitions.
 
 ## Grouping for `smin` Liquid Meniscus Fusion
 
 To make sibling surfaces fuse and split like real liquid droplets:
 
-1. Place sibling `<GlassTabBar>`, `<GlassOrb>`, `<GlassButton>`, or `<GlassSurface>` elements inside one `<GlassContainer id="nav" mergeRadius={22}>` (supports full capsules and custom-radius `<GlassSurface radius={...}>` cards).
+1. Place up to 8 sibling `<GlassTabBar>`, `<GlassOrb>`, `<GlassButton>`, or `<GlassSurface>` elements inside one `<GlassContainer id="nav" mergeRadius={22}>` (supports full capsules and custom-radius `<GlassSurface radius={...}>` cards).
 2. Keep the resting gap around `14 px` (cleanly detached because `polySmin(7, 7, 22) > 0`).
 3. Toggle `merged` on `<GlassOrb>` (pulls `-11 px` to a `3 px` bridge, crossing the exact kiss threshold `gap = mergeRadius / 2 = 11 px`) to form a real full-DPR `polySmin` liquid meniscus across **every** optical tier: Tier 0 renders it in full-stage WebGL2, while Tier 1–2 render the unified Fresnel rim and analytical Gaussian contact shadow in WebGL2 at full DPR with a synchronous inline DOM `<mask>` (plus live zero-bake translating Snell refraction during spring motion in Tier 1).
 4. Add `<GlassScrollEdge position="bottom" tintColor="var(--paper)" />` for an iOS progressive-blur scroll edge that fades automatically as content reaches the scroll boundary.
@@ -193,7 +194,7 @@ So, as in the example above:
 | --- | --- | --- | --- |
 | **Tier 0** | `html-in-canvas` | Chrome 157+ (`<canvas content="drawable">`) | Float32 WebGL2, 11-band Cauchy `n(λ)`, `polySmin` fusion + saddle damping, 4× Fresnel, 0 ms PNG bakes |
 | **Tier 1** | `svg-backdrop` | Chromium (`backdrop-filter: url()`) | 1-tap linear `feDisplacementMap` fast-path + full-DPR WebGL2 `polySmin` union surface with synchronous inline `<mask>` & zero-bake motion refraction |
-| **Tier 2** | `svg-content` | Safari, iOS & Firefox | Shared GPU WebGL2 backdrop refraction for `<GlassStage>` scenes (CSS grids, gradients, SVGs, media, text, and fused `<GlassContainer>` bridges) + real-alpha masks and lifted loupe refraction |
+| **Tier 2** | `svg-content` / `gpu-scene` | Safari, iOS, Firefox (or opt-in Electron/Chromium) | Retained WebGL2 GPU scene & inline Web Worker (with automatic main-thread fallback on iOS 16 / strict CSP) for `<GlassStage>` scenes and up to 8 fused `<GlassContainer>` shapes + real-alpha masks and lifted loupe refraction |
 | **Tier 3** | `frost` | Reduced transparency / high contrast / forced colors | Opaque high-contrast accessible DOM surfaces with full keyboard & ARIA parity |
 
 ### Bending Standalone Media on Tier 2 (`data-lgw-backdrop`)

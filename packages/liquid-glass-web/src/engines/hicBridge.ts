@@ -1,8 +1,32 @@
 /* Mutable registry the Tier 0 renderer reads every frame, so animating components don't re-render React. */
 
+import type { SRGB } from "../core/color.ts";
 import { MAX_HIC_LOUPES, MAX_HIC_SURFACES } from "../core/hicShaders.ts";
 
 export { MAX_HIC_LOUPES, MAX_HIC_SURFACES };
+
+/** A point in viewport CSS px. */
+export type HicPoint = readonly [number, number];
+
+/** Colours the meter read at each point, or null where the scene has none (alpha <= 20). */
+export type HicMeterColors = readonly (SRGB | null)[];
+
+/**
+ * The scene texel the Tier 0 bar shader samples under canvas-relative CSS point (x, y): it reads
+ * uv = (x / w, 1 - y / h), and the scene is uploaded with UNPACK_FLIP_Y, so rows count bottom-up.
+ */
+export function sceneTexelAt(
+  x: number,
+  y: number,
+  cssW: number,
+  cssH: number,
+  texW: number,
+  texH: number,
+): [number, number] {
+  const tx = Math.floor((x / cssW) * texW);
+  const ty = Math.floor((1 - y / cssH) * texH);
+  return [Math.min(texW - 1, Math.max(0, tx)), Math.min(texH - 1, Math.max(0, ty))];
+}
 
 export type HicSurfaceKind = "glass" | "switch-track" | "slider-track";
 
@@ -85,12 +109,24 @@ export interface HicGlassBridge {
   getLoupes: () => readonly HicGlassLoupeNode[];
   requestDraw: () => void;
   requestPaint: () => void;
-  bind: (draw: () => void, paint: () => void) => () => void;
+  /**
+   * Legibility meter: reads the scene texture under `points` back without making the main thread
+   * wait on the GPU. `done` gets one colour per point a frame or two later, or null when Tier 0
+   * can't meter (no stage bound, context lost, falling back).
+   */
+  meter: HicMeter;
+  bind: (draw: () => void, paint: () => void, meter?: HicMeter) => () => void;
 }
+
+export type HicMeter = (
+  points: readonly HicPoint[],
+  done: (colors: HicMeterColors | null) => void,
+) => void;
 
 export function createHicGlassBridge(): HicGlassBridge {
   let drawCb: (() => void) | null = null;
   let paintCb: (() => void) | null = null;
+  let meterCb: HicMeter | null = null;
 
   const surfaces = new Map<string, HicGlassSurfaceNode>();
   const loupes = new Map<string, HicGlassLoupeNode>();
@@ -141,12 +177,18 @@ export function createHicGlassBridge(): HicGlassBridge {
     requestPaint() {
       paintCb?.();
     },
-    bind(draw, paint) {
+    meter(points, done) {
+      if (meterCb) meterCb(points, done);
+      else done(null);
+    },
+    bind(draw, paint, meter) {
       drawCb = draw;
       paintCb = paint;
+      meterCb = meter ?? null;
       return () => {
         if (drawCb === draw) drawCb = null;
         if (paintCb === paint) paintCb = null;
+        if (meter && meterCb === meter) meterCb = null;
       };
     },
   };

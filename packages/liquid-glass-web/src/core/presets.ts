@@ -15,6 +15,7 @@ export type GlassEnginePreference =
   | "html-in-canvas"
   | "svg-backdrop"
   | "svg-content"
+  | "gpu-scene"
   | "frost";
 export type GlassActivePillStyle = "refracting-loupe" | "tint" | "ink";
 

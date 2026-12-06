@@ -26,6 +26,7 @@ import {
 import {
   blendSpringVelocity,
   clamp01,
+  decayDragVelocity,
   GLASS_PHYSICS,
   glassDeformationForSize,
   projectMomentum,
@@ -33,6 +34,7 @@ import {
   rubberband,
   smoothDragVelocity,
   smoothstep,
+  stepDragStretch,
   tapFlightBell,
   velocityStretch,
   type InteractionSource,
@@ -49,7 +51,12 @@ import {
   type GlassMaterialProps,
 } from "../core/presets.ts";
 import { notifyBackdropMirrorsDirty } from "../engines/backdropMirror.ts";
-import { sampleBackdropBehind } from "../engines/backdropSampler.ts";
+import { createLegibilitySchedule } from "../core/legibilitySchedule.ts";
+import {
+  backdropSamplePoints,
+  sampleBackdropBehind,
+  type MeteredBackdrop,
+} from "../engines/backdropSampler.ts";
 import { paintTouchGlow } from "../engines/touchGlow.ts";
 import { useLiquidGlass, type LiquidGlassDiagnostics } from "../engines/useLiquidGlass.ts";
 import { useGlassContainer, useGlassStage } from "../primitives/context.tsx";
@@ -86,6 +93,10 @@ export interface GlassTabBarProps extends GlassMaterialProps {
 const TAP_LOUPE_PEAK_NEAR = 0.62;
 const TAP_LOUPE_PEAK_FAR = 0.78;
 const HANDOFF_HI = 0.34;
+/* How far a finger may drift before a tap becomes a drag: UIKit's long press allows 10 pt
+   (UILongPressGestureRecognizer.allowableMovement). A mouse keeps the 4 px threshold. */
+const TOUCH_SLOP_PX = 10;
+const MOUSE_SLOP_PX = 4;
 const HANDOFF_LO = 0.02;
 const CUTOUT_W = 960;
 const CUTOUT_H = 200;
@@ -201,12 +212,16 @@ export function GlassTabBar({
     !useHic &&
     !frostOnly &&
     isRefractingLoupe &&
-    (stage.tier === "svg-content" || config.engine === "svg-content");
+    (stage.tier === "svg-content" || config.engine === "svg-content" || config.engine === "gpu-scene");
 
   const pillDeform = useMemo(
     () => glassDeformationForSize(84, 50, config.pressCompression),
     [config.pressCompression],
   );
+
+  const activeLegibility = localLegibility ?? stage.legibility;
+  const activeContentInk: "light" | "dark" =
+    config.adaptiveContrast && activeLegibility ? activeLegibility.polarity : config.foreground;
 
   const { diag: barDiag } = useLiquidGlass(pillRef, svgRef, config, {
     role: "surface",
@@ -218,6 +233,7 @@ export function GlassTabBar({
     role: "loupe",
     enabled: !useHic && isRefractingLoupe,
     contentPath: useContentPath,
+    contentInk: activeContentInk,
     mirrorBackdrop: useContentPath,
     frostOnly,
     scaleMultiplier: 1.0,
@@ -235,15 +251,28 @@ export function GlassTabBar({
     };
   }, [config.foreground]);
 
-  const { reportLegibility, layoutVersion: stageLayoutVersion, requestChromePaint } = stage;
+  const {
+    reportLegibility,
+    layoutVersion: stageLayoutVersion,
+    requestChromePaint,
+    hicBridge,
+  } = stage;
 
-  // Legibility sampler, skipped while scrubbing or animating
-  const runLegibilitySample = useCallback(() => {
-    if (flyingRef.current) return;
+  // Legibility sampler, skipped while scrubbing or animating. `at` is when the sample read the
+  // backdrop. Returns when a confirming sample is due if a new text colour is waiting on the dwell.
+  const runLegibilitySample = useCallback((
+    metered?: MeteredBackdrop,
+    at: number = performance.now(),
+  ): number | null => {
+    if (flyingRef.current) return null;
     const barEl = pillRef.current;
-    if (!barEl) return;
-    const { polaritySamples, contrastSamples } = sampleBackdropBehind(barEl, wrapRef.current);
-    if (contrastSamples.length === 0) return;
+    if (!barEl) return null;
+    const { polaritySamples, contrastSamples } = sampleBackdropBehind(
+      barEl,
+      wrapRef.current,
+      metered,
+    );
+    if (contrastSamples.length === 0) return null;
 
     const baseTintRgb: SRGB = [config.tintColor.r, config.tintColor.g, config.tintColor.b];
     const prevPol = polarityStateRef.current.committed ?? config.foreground;
@@ -256,14 +285,18 @@ export function GlassTabBar({
     });
 
     let nextRes = solved;
+    let confirmAt: number | null = null;
     if (config.adaptiveContrast) {
       const obs = stabilizePolarity(
         polarityStateRef.current,
         solved.polarity,
-        performance.now(),
+        at,
         DEFAULT_POLARITY_DWELL_MS,
       );
       polarityStateRef.current = obs.state;
+      if (obs.state.candidateSince !== null) {
+        confirmAt = obs.state.candidateSince + DEFAULT_POLARITY_DWELL_MS;
+      }
       const committed = obs.state.committed ?? prevPol;
       if (committed !== solved.polarity) {
         nextRes = solveAdaptiveLegibility(contrastSamples, {
@@ -284,6 +317,7 @@ export function GlassTabBar({
         : nextRes,
     );
     reportLegibility(nextRes);
+    return confirmAt;
   }, [
     config.adaptiveContrast,
     config.foreground,
@@ -292,16 +326,30 @@ export function GlassTabBar({
     reportLegibility,
   ]);
 
+  // Samples at most every 120 ms, once more after the last scroll event, and at the end of the
+  // polarity dwell when a new text colour is waiting on it.
   useEffect(() => {
     if (scrubbing) return;
-    let raf = 0;
-    const schedule = () => {
-      if (raf) return;
-      raf = requestAnimationFrame(() => {
-        raf = 0;
-        runLegibilitySample();
+    let live = true;
+    const legibilitySchedule = createLegibilitySchedule((done, at) => {
+      const confirm = (due: number | null) => {
+        if (due !== null) legibilitySchedule.confirmAt(due);
+      };
+      const barEl = pillRef.current;
+      const points = hicBridge && barEl ? backdropSamplePoints(barEl) : [];
+      if (!hicBridge || points.length === 0) {
+        confirm(runLegibilitySample(undefined, at));
+        done();
+        return;
+      }
+      // Tier 0: the scene texture already holds what is behind the bar; meter it without a stall.
+      // The colours are the scene at `at`, when the readback was asked for.
+      hicBridge.meter(points, (colors) => {
+        if (live) confirm(runLegibilitySample(colors ? { points, colors } : undefined, at));
+        done();
       });
-    };
+    });
+    const { request: schedule, dispose } = legibilitySchedule;
     schedule();
     const scrollHost =
       pillRef.current
@@ -313,13 +361,14 @@ export function GlassTabBar({
     window.addEventListener("resize", schedule, { passive: true });
     const interval = window.setInterval(schedule, 420);
     return () => {
-      cancelAnimationFrame(raf);
+      live = false;
+      dispose();
       window.removeEventListener("scroll", schedule);
       scrollHost?.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", schedule);
       window.clearInterval(interval);
     };
-  }, [runLegibilitySample, size, useHic, scrubbing, stageLayoutVersion]);
+  }, [runLegibilitySample, size, hicBridge, scrubbing, stageLayoutVersion]);
 
   const hicDiagnostics = useMemo<{
     bar: LiquidGlassDiagnostics;
@@ -388,8 +437,6 @@ export function GlassTabBar({
     };
   }, [useHic, size, config]);
 
-  const activeLegibility = localLegibility ?? stage.legibility;
-
   useEffect(() => {
     onDiagnostics?.({
       bar: hicDiagnostics ? hicDiagnostics.bar : barDiag,
@@ -418,6 +465,8 @@ export function GlassTabBar({
   const anims = useRef<AnimationPlaybackControls[]>([]);
   const flyingRef = useRef(false);
   const barGlowAnim = useRef<AnimationPlaybackControls | null>(null);
+  const dragStretchRafRef = useRef(0);
+  const dragStretchLastRef = useRef(0);
   const releaseVelocityRef = useRef(0);
   const wasLiftedRef = useRef(false);
   const liftedByDragOrParkRef = useRef(false);
@@ -428,6 +477,8 @@ export function GlassTabBar({
     pointerId: -1,
     startX: 0,
     grabOffsetX: 0,
+    /** Gap between pill and finger when a drag starts; springs to 0 so the pill glides to the finger. */
+    catchUpX: 0,
     moved: false,
     lastX: 0,
     lastTime: 0,
@@ -484,7 +535,8 @@ export function GlassTabBar({
       const nextTransform = leanActive ? `translate3d(${barLeanX.toFixed(2)}px, 0, 0)` : "";
       if (pill.style.transform !== nextTransform) {
         pill.style.transform = nextTransform;
-        if (!stage.hicBridge) notifyUnionMove();
+        if (stage.hicBridge) requestChromePaint();
+        else notifyUnionMove();
       }
     }
 
@@ -511,7 +563,7 @@ export function GlassTabBar({
       if (useContentPath) {
         const sig =
           loupeOpacity > 0.01
-            ? `${(cx + barLeanX).toFixed(1)},${sx.toFixed(3)},${sy.toFixed(3)},1`
+            ? `${(cx + barLeanX).toFixed(2)},${sx.toFixed(4)},${sy.toFixed(4)},1`
             : "0";
         if (sig !== lastLoupeMirrorSigRef.current) {
           lastLoupeMirrorSigRef.current = sig;
@@ -655,16 +707,25 @@ export function GlassTabBar({
     isRefractingLoupe,
     notifyUnionMove,
     pillDeform.touchGlowRadius,
+    requestChromePaint,
     stage.hicBridge,
     stage.reducedMotion,
     useContentPath,
   ]);
 
+  const stopDragStretch = useCallback(() => {
+    if (dragStretchRafRef.current) {
+      cancelAnimationFrame(dragStretchRafRef.current);
+      dragStretchRafRef.current = 0;
+    }
+  }, []);
+
   const stopAnims = useCallback(() => {
+    stopDragStretch();
     for (const c of anims.current) c.stop();
     anims.current = [];
     flyingRef.current = false;
-  }, []);
+  }, [stopDragStretch]);
 
   const animateBarTouchGlow = useCallback(
     (target: number) => {
@@ -775,6 +836,35 @@ export function GlassTabBar({
         live.current.stretchX = 1;
         live.current.stretchY = 1;
         live.current.pressGain = targetPress;
+        paintIndicators();
+        return;
+      }
+
+      if (transitionMode === "reduced") {
+        // Reduce Motion: lift, press, stretch and lean snap as before, but the pill still
+        // slides on the critically damped snappy spring, so a selection reads as a move.
+        live.current.vx = 0;
+        live.current.barLeanX = 0;
+        live.current.lift = targetLift;
+        live.current.stretchX = 1;
+        live.current.stretchY = 1;
+        live.current.pressGain = targetPress;
+        anims.current = [
+          animate(live.current.cx, targetCx, {
+            ...springs.snappy,
+            onUpdate: (v) => {
+              live.current.cx = v;
+              paintIndicators();
+            },
+          }),
+          animate(live.current.w, targetW, {
+            ...springs.snappy,
+            onUpdate: (v) => {
+              live.current.w = v;
+              paintIndicators();
+            },
+          }),
+        ];
         paintIndicators();
         return;
       }
@@ -1046,6 +1136,7 @@ export function GlassTabBar({
       startX: e.clientX,
       grabOffsetX:
         live.current.lift > 0.25 && Math.abs(deltaFromLoupe) <= 64 ? deltaFromLoupe : 0,
+      catchUpX: 0,
       moved: false,
       lastX: e.clientX,
       lastTime: performance.now(),
@@ -1100,6 +1191,43 @@ export function GlassTabBar({
     };
   };
 
+  // Puts the lifted pill at the finger, plus whatever catch-up gap is still closing.
+  const placeScrubPill = (clientX: number): boolean => {
+    const s = scrubRef.current;
+    const wrap = wrapRef.current;
+    if (!wrap) return false;
+    const rawCx = clientX - wrap.getBoundingClientRect().left + s.grabOffsetX + s.catchUpX;
+
+    const firstM = measureTab(0);
+    const lastM = measureTab(items.length - 1);
+    if (!firstM || !lastM) return false;
+
+    const overshoot =
+      rawCx < firstM.cx ? rawCx - firstM.cx : rawCx > lastM.cx ? rawCx - lastM.cx : 0;
+    const clampedCx =
+      rawCx < firstM.cx
+        ? firstM.cx + rubberband(rawCx - firstM.cx, GLASS_PHYSICS.tabRubberbandDim)
+        : rawCx > lastM.cx
+          ? lastM.cx + rubberband(rawCx - lastM.cx, GLASS_PHYSICS.tabRubberbandDim)
+          : rawCx;
+
+    const nearest = nearestTabIndex(clampedCx);
+    const nearestM = measureTab(nearest);
+    if (!nearestM) return false;
+    s.targetIdx = nearest;
+    setPreviewTab(nearest);
+
+    live.current.cx = clampedCx;
+    live.current.barLeanX =
+      overshoot !== 0 && !stage.reducedMotion && config.interactive && config.motion.elasticity > 0
+        ? rubberband(overshoot, 3.5 * Math.min(1.15, config.motion.elasticity), 0.18)
+        : 0;
+    live.current.w = nearestM.w;
+    live.current.h = nearestM.h;
+    live.current.trackLeft = nearestM.trackLeft;
+    return true;
+  };
+
   const onTrackPointerMove = (e: PointerEvent<HTMLDivElement>) => {
     const s = scrubRef.current;
     if (!s.active || s.pointerId !== e.pointerId) return;
@@ -1111,7 +1239,7 @@ export function GlassTabBar({
     live.current.touchY = e.clientY;
 
     const dx = e.clientX - s.startX;
-    if (!s.moved && Math.abs(dx) > 4) {
+    if (!s.moved && Math.abs(dx) > (e.pointerType === "mouse" ? MOUSE_SLOP_PX : TOUCH_SLOP_PX)) {
       s.moved = true;
       setScrubbing(true);
       try {
@@ -1142,68 +1270,90 @@ export function GlassTabBar({
         live.current.lift = 1.0;
         live.current.pressGain = stage.reducedMotion ? 1.0 : pillDeform.pressOpticalGain;
       }
+      // Start from where the pill is and close the gap to the finger on the critically damped
+      // spring instead of jumping there; once closed, the pill tracks the finger exactly.
+      s.lastX = e.clientX;
+      s.lastTime = performance.now();
+      const gap = live.current.cx - (e.clientX - wrap.getBoundingClientRect().left + s.grabOffsetX);
+      if (Math.abs(gap) > 0.5) {
+        s.catchUpX = gap;
+        anims.current.push(
+          animate(gap, 0, {
+            ...config.motion.springs.snappy,
+            onUpdate: (v) => {
+              s.catchUpX = v;
+              if (s.active && s.moved && placeScrubPill(s.lastX)) paintIndicators();
+            },
+          }),
+        );
+      }
     }
     if (!s.moved) return;
 
-    const wrapRect = wrap.getBoundingClientRect();
-    const rawCx = e.clientX - wrapRect.left + s.grabOffsetX;
-
-    const firstM = measureTab(0);
-    const lastM = measureTab(items.length - 1);
-    if (!firstM || !lastM) return;
-
-    const overshoot =
-      rawCx < firstM.cx ? rawCx - firstM.cx : rawCx > lastM.cx ? rawCx - lastM.cx : 0;
-    const clampedCx =
-      rawCx < firstM.cx
-        ? firstM.cx + rubberband(rawCx - firstM.cx, GLASS_PHYSICS.tabRubberbandDim)
-        : rawCx > lastM.cx
-          ? lastM.cx + rubberband(rawCx - lastM.cx, GLASS_PHYSICS.tabRubberbandDim)
-          : rawCx;
-
-    const nearest = nearestTabIndex(clampedCx);
-    const nearestM = measureTab(nearest);
-    if (!nearestM) return;
-    s.targetIdx = nearest;
-    setPreviewTab(nearest);
+    if (!placeScrubPill(e.clientX)) return;
 
     const now = performance.now();
     const dt = Math.max(8, now - s.lastTime);
     const vxPxPerMs = (e.clientX - s.lastX) / dt;
     s.vxPxPerSec = smoothDragVelocity(s.vxPxPerSec, vxPxPerMs * 1000);
     const effMaxStretch = pillDeform.maxVelocityStretch * config.motion.elasticity;
-    const stretch =
+    const targetStretch =
       stage.reducedMotion || !config.interactive
         ? 0
-        : velocityStretch(vxPxPerMs, effMaxStretch);
+        : velocityStretch(s.vxPxPerSec / 1000, effMaxStretch);
     s.lastX = e.clientX;
     s.lastTime = now;
 
-    live.current.cx = clampedCx;
-    live.current.barLeanX =
-      overshoot !== 0 && !stage.reducedMotion && config.interactive && config.motion.elasticity > 0
-        ? rubberband(overshoot, 3.5 * Math.min(1.15, config.motion.elasticity), 0.18)
-        : 0;
-    live.current.w = nearestM.w;
-    live.current.h = nearestM.h;
-    live.current.trackLeft = nearestM.trackLeft;
-    live.current.stretchX = 1 + stretch;
-    live.current.stretchY = 1 - stretch * pillDeform.crossAxisRatio;
+    // Follow smoothed drag velocity gently so uneven mouse polling never vibrates the loupe,
+    // and relax back to 1.0 whenever the pointer pauses mid-drag.
+    const nextStretch = stepDragStretch(live.current.stretchX - 1, targetStretch, dt);
+    live.current.stretchX = 1 + nextStretch;
+    live.current.stretchY = 1 - nextStretch * pillDeform.crossAxisRatio;
     paintIndicators();
+
+    if (!stage.reducedMotion && config.interactive && !dragStretchRafRef.current) {
+      dragStretchLastRef.current = now;
+      const tickStretch = (ts: number) => {
+        dragStretchRafRef.current = 0;
+        const sc = scrubRef.current;
+        if (!sc.active || !sc.moved) return;
+        const stepDt = Math.max(4, ts - dragStretchLastRef.current);
+        dragStretchLastRef.current = ts;
+        const idleMs = ts - sc.lastTime;
+        const effVx = decayDragVelocity(sc.vxPxPerSec, idleMs);
+        if (idleMs > 20) sc.vxPxPerSec = effVx;
+        const maxS = pillDeform.maxVelocityStretch * config.motion.elasticity;
+        const goal = velocityStretch(effVx / 1000, maxS);
+        const cur = live.current.stretchX - 1;
+        const next = stepDragStretch(cur, goal, stepDt);
+        if (Math.abs(next - cur) > 1e-5) {
+          live.current.stretchX = 1 + next;
+          live.current.stretchY = 1 - next * pillDeform.crossAxisRatio;
+          paintIndicators();
+        }
+        if (Math.abs(next) > 0.0005 || Math.abs(sc.vxPxPerSec) > 8) {
+          dragStretchRafRef.current = requestAnimationFrame(tickStretch);
+        }
+      };
+      dragStretchRafRef.current = requestAnimationFrame(tickStretch);
+    }
   };
 
   const finishScrub = (e: PointerEvent<HTMLDivElement>) => {
     const s = scrubRef.current;
     if (!s.active || s.pointerId !== e.pointerId) return;
+    stopDragStretch();
     scrubCleanupRef.current?.();
     scrubCleanupRef.current = null;
     const wasMoved = s.moved;
     const vx = wasMoved ? s.vxPxPerSec : 0;
-    const projectedCx = live.current.cx + (wasMoved ? projectMomentum(vx) : 0);
+    // Choose by the finger, not the pill: a quick flick may end before the pill catches up.
+    const projectedCx = live.current.cx - s.catchUpX + (wasMoved ? projectMomentum(vx) : 0);
     const chosen = wasMoved ? nearestTabIndex(projectedCx) : s.targetIdx;
 
     s.active = false;
     s.moved = false;
+    s.catchUpX = 0;
     s.vxPxPerSec = 0;
     releaseVelocityRef.current = vx;
     setBarPressed(false);

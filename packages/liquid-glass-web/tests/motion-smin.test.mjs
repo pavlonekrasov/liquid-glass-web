@@ -8,6 +8,7 @@ import {
   buildPolySminDisplacementMap,
   buildPolySminPath,
   decideSwitchRelease,
+  decayDragVelocity,
   gelatinousPull,
   GLASS_MOTION_PRESETS,
   GLASS_PHYSICS,
@@ -23,6 +24,7 @@ import {
   smoothDragVelocity,
   springDampingRatio,
   springFromDurationBounce,
+  stepDragStretch,
   tapFlightBell,
   velocityStretch,
 } from "../src/core/index.ts";
@@ -84,7 +86,9 @@ test("size-proportional liquid deformation, rubberband, momentum, and tapFlightB
   assert.equal(tapFlightBell(1), 0);
   near(tapFlightBell(0.5), 1.0, 1e-6, "tapFlightBell peak");
 
-  assert.equal(resolveGlassTransitionMode("pointer", true), "instant");
+  // Reduce Motion replaces motion instead of deleting it (HIG: tighten springs, no bounce or depth).
+  assert.equal(resolveGlassTransitionMode("pointer", true), "reduced");
+  assert.equal(resolveGlassTransitionMode("keyboard", true), "reduced");
   assert.equal(resolveGlassTransitionMode("keyboard", false), "snappy-no-loupe");
   assert.equal(resolveGlassTransitionMode("pointer", false), "full-liquid");
 });
@@ -366,6 +370,44 @@ test("decideSwitchRelease uses Apple momentum projection and blendSpringVelocity
   assert.ok(smoothDragVelocity(-500, -50) < -200, "same-direction tail sample preserves flick momentum");
   assert.equal(smoothDragVelocity(-500, 180), 180, "direction reversal resets immediately to new velocity");
   assert.equal(smoothDragVelocity(NaN, NaN), 0);
+});
+
+test("stepDragStretch and decayDragVelocity smooth uneven pointer polling and relax cleanly on hold", () => {
+  // Simulate uneven 60Hz mouse deltas during a steady rightward drag: smoothed stretch climbs monotonically without reversing.
+  let vx = 0;
+  let stretch = 0;
+  const maxStretch = 0.064;
+  let reversals = 0;
+  let prevDelta = 0;
+  const unevenDx = [8, 1, 11, 2, 10, 1, 12, 2, 10, 1];
+  for (const dx of unevenDx) {
+    vx = smoothDragVelocity(vx, (dx / 16) * 1000);
+    const target = velocityStretch(vx / 1000, maxStretch);
+    const next = stepDragStretch(stretch, target, 16);
+    const delta = next - stretch;
+    if (Math.abs(delta) > 0.002 && Math.abs(prevDelta) > 0.002 && Math.sign(delta) !== Math.sign(prevDelta)) {
+      reversals++;
+    }
+    if (Math.abs(delta) > 0.002) prevDelta = delta;
+    stretch = next;
+  }
+  assert.equal(reversals, 0, "smoothed drag stretch must not vibrate on uneven polling");
+  assert.ok(stretch > 0.01 && stretch <= maxStretch, `drag stretch stayed bounded: ${stretch}`);
+
+  // Holding the pointer still for 320 ms decays velocity to 0 and relaxes stretch to exact 0.
+  let idleMs = 0;
+  for (let i = 0; i < 20; i++) {
+    idleMs += 16;
+    vx = decayDragVelocity(vx, idleMs);
+    stretch = stepDragStretch(stretch, velocityStretch(vx / 1000, maxStretch), 16);
+  }
+  assert.equal(vx, 0, "held pointer velocity decays to exact 0");
+  assert.equal(stretch, 0, "held pointer stretch relaxes to exact 0 (scale 1.0)");
+
+  // NaN / invalid inputs sanitize safely
+  assert.equal(stepDragStretch(NaN, 0.04, 16), 0.04);
+  assert.equal(stepDragStretch(0.02, NaN, 16), 0.02);
+  assert.equal(decayDragVelocity(NaN, 50), 0);
 });
 
 test("resolveGlassMotion returns referentially stable objects for repeated inline literals", () => {

@@ -205,6 +205,14 @@ a {
   bottom: 42vh;
 }
 
+.lab-bench-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
 .lab-chrome-controls {
   display: inline-flex;
   align-items: center;

@@ -219,8 +219,6 @@ The Agent Skill in `skills/liquid-glass-web` installs from this repo's main bran
 
 - **[DialKit](https://dialkit.dev)** by **[Josh Puckett](https://github.com/joshpuckett/dialkit)**: the slider panel behind the [Material Lab](https://liquidglass.pavlonekrasov.com/lab).
 - **Apple's Liquid Glass (WWDC 2025)**: the design language, including merging shapes, the touch glow and spring motion.
-- **Aave**: the SVG content-path technique used for lifted loupes in Safari and Firefox.
-- **[Glisse](https://github.com/0kzh/glisse)** by **Kelvin Zhang**: prior art on Safari/WebKit SVG filter bounding-box units and opt-in media backdrop marking.
 
 ## License
 

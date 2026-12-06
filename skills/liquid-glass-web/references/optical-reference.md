@@ -16,7 +16,7 @@ Detailed physical laws, browser compositor invariants, and advanced `optics` ove
 
 ### Spectral Dispersion
 - **Tier 0 (WebGL2 HTML-in-Canvas):** 11 continuous wavelengths (`656 nm` H-alpha C-line to `435 nm` Hg g-line) driven by exact Cauchy dispersion `n(lambda) = n_d + B * (1/lambda^2 - 1/lambda_d^2)`, `lambda_d = 0.5876 um`, `MAX_CAUCHY_B = 0.06`. Channel weights sum to exact `(1.00, 1.00, 1.00)`.
-- **Tier 2 (Aave Content-Path):** 5 continuous bands (`r`, `y`, `g`, `c`, `b`) summing to `(1.00, 1.00, 1.00)` with `mA = 1` premultiplied RGB accumulation and parallel `A_avg = sum(0.2 * alpha_i)` coverage recombination via `rgbOpaque - (1 - A_avg)`.
+- **Tier 2 (SVG Content-Path):** 5 continuous bands (`r`, `y`, `g`, `c`, `b`) summing to `(1.00, 1.00, 1.00)` with `mA = 1` premultiplied RGB accumulation and parallel `A_avg = sum(0.2 * alpha_i)` coverage recombination via `rgbOpaque - (1 - A_avg)`.
 - **Tier 1 (Chromium SVG Backdrop):** Deliberately linear 1-tap `feDisplacementMap` (achromatic) to stay on Chromium Skia's 100+ FPS GPU fast-path.
 
 ### 3D Bezel-Normal Dual-Bounce Schlick Fresnel

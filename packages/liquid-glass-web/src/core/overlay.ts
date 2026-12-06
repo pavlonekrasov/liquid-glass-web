@@ -236,6 +236,14 @@ export function fieldDataUrl(svg: string): string {
  * (`rgb(255,255,255)` with real alpha). Used on WebKit, which downscales inline
  * SVG `<mask>` elements to coarse 1x buffers even on 2x/3x Retina displays.
  */
+/**
+ * Cache-key part for a direct-alpha mask box. `rasterizeAlphaSheetTile` bakes at the
+ * exact CSS size, so the key must too.
+ */
+export function directAlphaBoxKey(box?: { readonly width: number; readonly height: number }): string {
+  return box ? `${box.width}x${box.height}` : "9";
+}
+
 export function rasterizeAlphaSheetTile(
   sheet: AlphaSheet,
   widthCss: number,

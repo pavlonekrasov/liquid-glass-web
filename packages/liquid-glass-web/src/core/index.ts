@@ -10,3 +10,7 @@ export * from "./hicShaders.ts";
 export * from "./union.ts";
 export * from "./presets.ts";
 export * from "./initScript.ts";
+export * from "./lruCache.ts";
+export * from "./gpuLayout.ts";
+export * from "./telemetry.ts";
+export * from "./proMotion.ts";

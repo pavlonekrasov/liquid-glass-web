@@ -27,8 +27,8 @@ export const HIC_SPECTRAL_BANDS: readonly HicSpectralBand[] = [
   { nm: 435, um: 0.4358, r: 0.0, g: 0.0, b: 0.19 },
 ];
 
-/** Maximum Cauchy B coefficient (um^2) at UI dispersion = 1.0. */
-export const MAX_CAUCHY_B = 0.06;
+/** Maximum Cauchy B coefficient (um^2) at UI dispersion = 1.0 (tuned for crisp flint-glass rainbow fringes). */
+export const MAX_CAUCHY_B = 0.135;
 
 /** Exact Cauchy refractive index n(lambda) = n_d + B * (1/lambda^2 - 1/lambda_d^2). */
 export function cauchyIor(iorD: number, lambdaUm: number, dispersion: number): number {
@@ -53,6 +53,25 @@ export const VERT_FULL = /* glsl */ `#version 300 es
 void main() {
   vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+/**
+ * Legibility meter: texel i of a one-row target copies the scene texel under sample point i, so the
+ * tab bar reads raw colours behind it from the scene texture Tier 0 already holds for the
+ * legibility solver.
+ */
+export const HIC_METER_WIDTH = 64;
+
+export const FRAG_HIC_METER = /* glsl */ `#version 300 es
+precision highp float;
+precision highp int;
+uniform sampler2D uSceneTex;
+uniform ivec2 uTexel[${HIC_METER_WIDTH}];
+uniform int uCount;
+out vec4 outColor;
+void main() {
+  int i = int(gl_FragCoord.x);
+  outColor = i < uCount ? texelFetch(uSceneTex, uTexel[i], 0) : vec4(0.0);
 }`;
 
 const GLSL_BAND_INV_L2 = HIC_SPECTRAL_BANDS.map((b) => (1 / (b.um * b.um)).toFixed(5)).join(", ");
@@ -137,7 +156,8 @@ float fresnelSchlick(float cosTheta, float ior) {
   return r0 + (1.0 - r0) * pow(1.0 - clamp(cosTheta, 0.0, 1.0), 5.0);
 }
 
-// 4-sub-sample box-filtered 3D bezel-normal dual-bounce Schlick Fresnel (DPR-invariant 1x-3x)
+// Calibrated sub-sampled 3D bezel-normal dual-bounce Schlick Fresnel (DPR-invariant 1x-3x,
+// matched to Tier 1/2 dualRimTerms solveDisplayGain so Tier 0 rims gleam at full brightness).
 vec2 bezelDualFresnel(
   int mode,
   float s,
@@ -149,7 +169,8 @@ vec2 bezelDualFresnel(
   float lift,
   float exponent,
   float backBounce,
-  float pixelCss
+  float pixelCss,
+  vec2 rimGains
 ) {
   if (s - pixelCss * 0.5 >= bezel || bezel <= 0.01) return vec2(0.0);
   vec2 dir = vec2(cos(angleRad), sin(angleRad));
@@ -163,10 +184,13 @@ vec2 bezelDualFresnel(
   float s0 = max(0.001, s - pixelCss * 0.5);
   float s1 = min(bezel, s + pixelCss * 0.5);
   float span = max(0.0001, s1 - s0);
+  int count = s0 < 2.2 ? 12 : 4;
+  float invCount = 1.0 / float(count);
 
-  for (int k = 0; k < 4; k++) {
-    float sk = s0 + span * ((float(k) + 0.5) * 0.25);
-    float m = profileSlope(mode, max(sk, 0.02), bezel, thickness);
+  for (int k = 0; k < 12; k++) {
+    if (k >= count) break;
+    float sk = s0 + span * ((float(k) + 0.5) * invCount);
+    float m = profileSlope(mode, max(sk, 0.002), bezel, thickness);
     float q = 1.0 / sqrt(m * m + 1.0);
     float p = m * q;
     float F = (fresnelSchlick(q, ior) - r0) / max(1e-5, 1.0 - r0);
@@ -178,8 +202,8 @@ vec2 bezelDualFresnel(
     hiAcc += F * min(1.0, primary + bounce);
     shAcc += F * max(0.0, 1.0 - f1 - bounce);
   }
-  float norm = (span / max(0.001, pixelCss)) * 0.25;
-  return vec2(clamp(hiAcc * norm * 2.25, 0.0, 1.0), clamp(shAcc * norm * 1.45, 0.0, 1.0));
+  float norm = (span / max(0.001, pixelCss)) * invCount;
+  return vec2(clamp(hiAcc * norm * rimGains.x, 0.0, 1.0), clamp(shAcc * norm * rimGains.y, 0.0, 1.0));
 }
 
 // Chroma-preserving tucked Gaussian elevation shadow driven by two SDF offsets
@@ -251,9 +275,86 @@ vec3 sampleOpticalFrost(sampler2D tex, vec2 px, vec2 viewportCss, float radiusCs
   return acc / wSum;
 }
 
-// 11-tap continuous Float32 Cauchy-Snell spectral refraction
+vec3 sampleSceneOrFrost(
+  sampler2D sharpTex,
+  sampler2D frostTex,
+  int hasFrost,
+  vec2 px,
+  vec2 viewportCss,
+  float radiusCss
+) {
+  vec2 baseUv = clamp(vec2(px.x / viewportCss.x, 1.0 - px.y / viewportCss.y), vec2(0.0005), vec2(0.9995));
+  if (hasFrost == 1) return texture(frostTex, baseUv).rgb;
+  return sampleOpticalFrost(sharpTex, px, viewportCss, radiusCss);
+}
+
+// Curved-bevel environmental rim mirroring: reflects surrounding scene colors (seen - under)
+// into a soft glowing crescent on the bevel edge facing colourful neighbours. Leaves flat
+// neutral backgrounds untouched (seen == under => delta 0).
+vec3 applyBevelRimMirror(
+  vec3 rgb,
+  sampler2D sharpTex,
+  sampler2D frostTex,
+  int hasFrost,
+  vec2 px,
+  vec2 viewportCss,
+  vec2 grad,
+  float s,
+  float bezel,
+  float strength,
+  float blurCss,
+  float dispersion
+) {
+  float bandW = max(2.0, bezel * 0.58);
+  if (s <= 0.0 || s >= bandW || strength <= 0.01) return rgb;
+  float into = clamp(s / bandW, 0.0, 1.0);
+  float look = 15.0 * (1.0 - into);
+  vec2 rimAt = px + grad * s;
+
+  vec3 seen;
+  vec3 under;
+  if (hasFrost == 1) {
+    vec2 out1 = rimAt + grad * (look * 0.42);
+    vec2 out2 = rimAt + grad * (look * 0.88);
+    vec2 in1 = rimAt - grad * min(look * 0.65, bezel);
+    seen =
+      sampleSceneOrFrost(sharpTex, frostTex, 1, out1, viewportCss, 0.0) * 0.6 +
+      sampleSceneOrFrost(sharpTex, frostTex, 1, out2, viewportCss, 0.0) * 0.4;
+    under = sampleSceneOrFrost(sharpTex, frostTex, 1, in1, viewportCss, 0.0);
+  } else {
+    vec2 tang = vec2(-grad.y, grad.x) * 3.0;
+    vec2 outMid = rimAt + grad * (look * 0.55);
+    vec2 outFar = rimAt + grad * (look * 0.92);
+    vec2 inMid = rimAt - grad * min(look * 0.65, bezel);
+    seen =
+      sampleSceneOrFrost(sharpTex, frostTex, 0, outMid, viewportCss, 0.0) * 0.35 +
+      sampleSceneOrFrost(sharpTex, frostTex, 0, outMid + tang, viewportCss, 0.0) * 0.225 +
+      sampleSceneOrFrost(sharpTex, frostTex, 0, outMid - tang, viewportCss, 0.0) * 0.225 +
+      sampleSceneOrFrost(sharpTex, frostTex, 0, outFar, viewportCss, 0.0) * 0.20;
+    under =
+      sampleSceneOrFrost(sharpTex, frostTex, 0, inMid, viewportCss, 0.0) * 0.5 +
+      sampleSceneOrFrost(sharpTex, frostTex, 0, inMid + tang, viewportCss, 0.0) * 0.25 +
+      sampleSceneOrFrost(sharpTex, frostTex, 0, inMid - tang, viewportCss, 0.0) * 0.25;
+  }
+
+  vec3 differs = (seen - under) * 1.45;
+  float much = max(max(abs(differs.r), abs(differs.g)), abs(differs.b));
+  vec3 hue = differs / max(much, 1e-4);
+  much = min(much, 1.0);
+  float clarity = 1.0 - smoothstep(2.2, 7.5, blurCss) * 0.65;
+  float rimProfile = pow(1.0 - into, 2.0) * smoothstep(0.0, 1.6, s);
+  float mirror = clamp(rimProfile * (0.48 + clamp(dispersion, 0.0, 1.0) * 0.16) * clarity, 0.0, 0.72) * much;
+  vec3 outCol = rgb * (1.0 - max(-hue, 0.0) * mirror * 0.32);
+  outCol += max(clamp(under + hue, 0.0, 1.0) - outCol, 0.0) * mirror;
+  return outCol;
+}
+
+// 11-tap continuous Float32 Cauchy-Snell spectral refraction (uses cached separable Gaussian
+// FrostCache when frosted: 1 bilinear fetch per band instead of 13 inline Poisson taps).
 vec3 sampleCauchyRefraction(
-  sampler2D tex,
+  sampler2D sharpTex,
+  sampler2D frostTex,
+  int hasFrost,
   vec2 px,
   vec2 viewportCss,
   vec2 grad,
@@ -268,11 +369,11 @@ vec3 sampleCauchyRefraction(
   float blurRadiusCss
 ) {
   if (s <= 0.0 || s >= bezel || strength <= 0.0001) {
-    return sampleOpticalFrost(tex, px, viewportCss, blurRadiusCss);
+    return sampleSceneOrFrost(sharpTex, frostTex, hasFrost, px, viewportCss, blurRadiusCss);
   }
   if (dispersion <= 0.005) {
     float d = snellDisplacement(profileMode, s, bezel, thickness, iorD, strength, minJacobian);
-    return sampleOpticalFrost(tex, px - grad * d, viewportCss, blurRadiusCss);
+    return sampleSceneOrFrost(sharpTex, frostTex, hasFrost, px - grad * d, viewportCss, blurRadiusCss);
   }
 
   float B = clamp(dispersion, 0.0, 1.0) * MAX_CAUCHY_B;
@@ -281,7 +382,7 @@ vec3 sampleCauchyRefraction(
     float nLambda = max(1.02, iorD + B * (BAND_INV_L2[k] - CAUCHY_INV_D2));
     float d = snellDisplacement(profileMode, s, bezel, thickness, nLambda, strength, minJacobian);
     vec2 sp = px - grad * d;
-    vec3 tap = sampleOpticalFrost(tex, sp, viewportCss, blurRadiusCss);
+    vec3 tap = sampleSceneOrFrost(sharpTex, frostTex, hasFrost, sp, viewportCss, blurRadiusCss);
     acc += tap * BAND_WEIGHTS[k];
   }
   return acc;
@@ -298,6 +399,8 @@ uniform vec2 uBufferPx;
 uniform float uDpr;
 uniform sampler2D uSceneTex;
 uniform sampler2D uChromeTex;
+uniform sampler2D uFrostTex;
+uniform int uHasFrost;
 
 uniform int uSurfaceCount;
 uniform vec4 uSurfRect[MAX_SURFACES];   // (cx, cy, w, h)
@@ -316,6 +419,7 @@ uniform vec4 uBarTone;      // (brightness, contrast, tintAlpha, rimAlphaMin)
 uniform vec3 uBodyColor;
 uniform vec4 uScrim;        // (r, g, b, alpha)
 uniform vec4 uLightGeom;    // (angleRad, lift, exponent, backBounce)
+uniform vec2 uRimGains;     // (highlightGain, shadeGain) from dualRimTerms
 uniform vec4 uHiColor;
 uniform vec4 uShadeColor;
 uniform vec4 uRing;
@@ -385,6 +489,8 @@ vec3 shadeGlassField(
 
   vec3 refr = sampleCauchyRefraction(
     uSceneTex,
+    uFrostTex,
+    uHasFrost,
     px,
     uViewportCss,
     grad,
@@ -397,6 +503,21 @@ vec3 shadeGlassField(
     uBarOptics.w,
     uBarFx.y,
     uBarFx.z
+  );
+
+  refr = applyBevelRimMirror(
+    refr,
+    uSceneTex,
+    uFrostTex,
+    uHasFrost,
+    px,
+    uViewportCss,
+    grad,
+    s,
+    bezel,
+    uBarFx.x * saddleSmooth,
+    uBarFx.z,
+    uBarFx.y
   );
 
   float luma = dot(refr, vec3(0.2126, 0.7152, 0.0722));
@@ -452,7 +573,8 @@ vec3 shadeGlassField(
     uLightGeom.y,
     uLightGeom.z,
     uLightGeom.w,
-    1.0 / max(1.0, uDpr)
+    1.0 / max(1.0, uDpr),
+    uRimGains
   ) * saddleSmooth;
 
   for (int i = 0; i < MAX_SURFACES; i++) {
@@ -468,8 +590,8 @@ vec3 shadeGlassField(
     }
   }
 
-  float hiA = fres.x * uHiColor.a;
-  float shA = fres.y * uShadeColor.a * (1.0 - hiA);
+  float hiA = fres.x;
+  float shA = fres.y * (1.0 - hiA);
   refr = mix(refr, uShadeColor.rgb, shA);
   refr = mix(refr, uHiColor.rgb, hiA);
 
@@ -653,6 +775,7 @@ uniform vec2 uViewportCss;
 uniform vec2 uBufferPx;
 uniform float uDpr;
 uniform sampler2D uBarFbo;
+uniform sampler2D uEnvTex;
 
 uniform int uLoupeCount;
 uniform vec4 uLoupeGeom[MAX_LOUPES];   // (cx, cy, nativeW, nativeH)
@@ -665,6 +788,7 @@ uniform vec4 uGlobalLoupe; // (ior, minJacobian, strength, baseDispersion)
 uniform int uProfile;
 uniform vec3 uBodyColor;
 uniform vec4 uLightGeom;    // (angleRad, lift, exponent, backBounce)
+uniform vec2 uRimGains;     // (highlightGain, shadeGain) from dualRimTerms
 uniform vec4 uHiColor;
 uniform vec4 uShadeColor;
 uniform vec3 uRingColor;
@@ -708,6 +832,8 @@ vec3 shadeRefractingLoupe(vec3 baseCol, vec2 px, int i) {
   } else {
     refr = sampleCauchyRefraction(
       uBarFbo,
+      uBarFbo,
+      0,
       px,
       uViewportCss,
       grad,
@@ -720,6 +846,20 @@ vec3 shadeRefractingLoupe(vec3 baseCol, vec2 px, int i) {
       uGlobalLoupe.y,
       dispersion,
       0.0
+    );
+    refr = applyBevelRimMirror(
+      refr,
+      uEnvTex,
+      uEnvTex,
+      1,
+      px,
+      uViewportCss,
+      grad,
+      s,
+      effBezel,
+      strength * anim.w,
+      0.0,
+      dispersion
     );
   }
 
@@ -744,16 +884,17 @@ vec3 shadeRefractingLoupe(vec3 baseCol, vec2 px, int i) {
     uLightGeom.y,
     uLightGeom.z,
     uLightGeom.w,
-    1.0 / max(1.0, uDpr)
+    1.0 / max(1.0, uDpr),
+    uRimGains
   );
 
   if (ext.w > 0.003) {
     refr = applyTouchIllumination(refr, px, ext.yz, ext.w, uLoupeTouchR[i], fres.x, uFgDark);
   }
 
-  vec3 specTint = mix(uHiColor.rgb, uHiColor.rgb * vec3(0.95, 0.99, 1.05), clamp(dispersion, 0.0, 1.0) * 0.5);
-  float hiA = fres.x * uHiColor.a;
-  float shA = fres.y * uShadeColor.a * (1.0 - hiA);
+  vec3 specTint = mix(uHiColor.rgb, uHiColor.rgb * vec3(0.97, 0.99, 1.04), clamp(dispersion, 0.0, 1.0) * 0.45);
+  float hiA = fres.x;
+  float shA = fres.y * (1.0 - hiA);
   refr = mix(refr, uShadeColor.rgb, shA);
   refr = mix(refr, clamp(specTint, 0.0, 1.0), hiA);
 

@@ -20,11 +20,7 @@ fallback. **Every iOS browser is WebKit.** Tier 2 is what most phones see.
 3. WebKit: `bugs.webkit.org`, `webkit.org/blog` release notes, Safari release notes. For
    any CSS/SVG feature, check caniuse's **Safari and Safari on iOS** rows, including
    "partial" footnotes, before relying on it.
-4. Prior art (both MIT; credit any code you adapt in a comment with the source path):
-   - `0kzh/glisse`: WebKit quirks documented in `src/internal/lens.ts`, `drawn.ts`, `optics.ts`.
-   - `Glass-HQ/liquid-glass`: worker + WebGL2 renderer, 120 Hz on iOS, readability adaptation
-     (`packages/liquid-glass/README.md`, "Browser support" and "Readability").
-5. This repo's `docs/architecture.md` and `skills/liquid-glass-web/references/optical-reference.md`.
+4. This repo's `docs/architecture.md` and `skills/liquid-glass-web/references/optical-reference.md`.
 
 If two sources disagree, say so in the PR and follow the higher one.
 
@@ -33,14 +29,14 @@ If two sources disagree, say so in the PR and follow the higher one.
 | # | Rule | Why |
 |---|---|---|
 | W1 | Never rely on CSS `mask-mode: luminance`. Every mask image carries real alpha (wrap grey fields in an SVG `<mask>` or direct RGBA PNG). Guarded by `tests/webkit-mask-contract.test.mjs`. | caniuse marks Safari "partial" through 26.x; luminance is ignored before 15.4 and breaks `mask-size` until WebKit 279312@main (bug 264800). On iOS 16-17 this painted rim and tint as opaque slabs and doubled tab labels under the loupe. |
-| W2 | Set masks with both `-webkit-mask-*` and `mask-*`. For composite, older WebKit wants `xor` where the standard says `exclude`. | Older WebKit only knows the prefixed names (glisse `lens.ts`, `mask()`). |
-| W3 | Treat SVG filters on HTML in WebKit as **bounding-box units**. Any `userSpaceOnUse` filter on the Tier 2 path needs a real-device check. | glisse: WebKit scales displacement by the box's width across and height down. |
-| W4 | WebKit shows a filter's old output until the filter's **id** changes. Mutating an attribute live (e.g. `scale`) may not repaint. | glisse `lens.ts` header. Matters for `setLiveScale`. |
+| W2 | Set masks with both `-webkit-mask-*` and `mask-*`. For composite, older WebKit wants `xor` where the standard says `exclude`. | Older WebKit only knows the prefixed names. |
+| W3 | Treat SVG filters on HTML in WebKit as **bounding-box units**. Any `userSpaceOnUse` filter on the Tier 2 path needs a real-device check. | WebKit scales displacement by the box's width across and height down. |
+| W4 | WebKit shows a filter's old output until the filter's **id** changes. Mutating an attribute live (e.g. `scale`) may not repaint. | Matters for `setLiveScale`. |
 | W5 | WebKit runs `feDisplacementMap` on the CPU (~20 ms/pass for a 420×235 lens at 2×; ~105 ms on 5-band SVG mirror). Primary Tier 2 backdrop refraction runs in a shared WebGL2 context (`lensWebgl.ts`, ~0.77 ms/frame), and any WebKit SVG content/fallback path is budgeted to 1 tap (2 axis passes). | A moving lens at 5–10 CPU SVG passes can't hold 60 fps on iPhone. |
-| W6 | WebKit paints no filter output outside the element. Leave room for the whole lens, and don't clip filtered content round corners. | glisse `lens.ts`. Shows up as cut-off labels near the loupe. |
+| W6 | WebKit paints no filter output outside the element. Leave room for the whole lens, and don't clip filtered content round corners. | Shows up as cut-off labels near the loupe. |
 | W7 | Chrome converts a **coloured** displacement map to the display's gamut on wide-gamut screens (Display-P3 / Rec.2020), shrinking pull by ~13% and adding 1–2 px sideways skew. Tier 1 encodes pure-greyscale X and Y maps (`R === G === B`, `A = 255`) with inverse-prewarped corners (`buildGreyDisplacementTiles` / `splitDisplacementTileGrey`) and fused `feColorMatrix` passes, achieving **0.00 px** Display-P3 delta at 60 fps. | Greys sit on the D65 achromatic axis and pass through Display-P3 and Rec.2020 gamut conversion unchanged. Verified with `--force-color-profile=display-p3-d65`. |
-| W8 | WebGL in WebKit: draw once at init to warm each shader (first draw stalls ~50 ms), disable `gl.DITHER` for deterministic output, and `await img.decode()` before uploading an image (an undecoded image uploads black). | glisse `optics.ts`. Applies to Tier 0 (`HicStage`) and Tier 2 (`lensWebgl.ts`). |
-| W9 | iOS Safari caps `requestAnimationFrame` at 60 Hz on 120 Hz screens. | Glass-HQ README, "Browser support". Know it before blaming a spring for judder. |
+| W8 | WebGL in WebKit: draw once at init to warm each shader (first draw stalls ~50 ms), disable `gl.DITHER` for deterministic output, and `await img.decode()` before uploading an image (an undecoded image uploads black). | Applies to Tier 0 (`HicStage`) and Tier 2 (`lensWebgl.ts`). |
+| W9 | iOS Safari caps `requestAnimationFrame` at 60 Hz on 120 Hz screens. | Know it before blaming a spring for judder. |
 | W10 | Never move a child of a bounding-box-filtered element with `transform` (or `will-change: transform`) when it overflows that element. Use `left`/`top`. Guarded by `tests/webkit-mask-contract.test.mjs`. | WebKit sizes the filter's box by transformed descendants that overflow it, **even when `overflow: hidden` clips them**; Chromium doesn't. Switching loupe ghosts to `left`/`top` cut WebKit map Δ vs Chromium from 105–125 down to ≤ 6. |
 | W11 | The bounding box is the **filtered element's** box. If the filter sits on an inset child (the content clip inside the 1 px border), bake the bounding-box fractions for `size - 2 * borderWidth`, not the outer glass size. | Fractions computed against the outer box land 1 px off per side, which shows on small lenses (slider/switch loupes). |
 | W12 | Don't use an SVG `<mask>` inside a CSS `mask-image` for anything with a visible edge off Chromium. Bake masks to a direct Retina RGBA PNG at device resolution (`rasterizeAlphaSheetTile` in `overlay.ts`). | WebKit renders an SVG `<mask>` inside CSS `mask-image` at 1× and upscales it, stair-stepping every rim on 2×/3× displays (rim flatness 0.50 → ≤ 0.04). |

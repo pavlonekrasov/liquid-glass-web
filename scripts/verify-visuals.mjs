@@ -371,6 +371,18 @@ try {
       return worst;
     };
 
+    // Measure genuine prismatic dispersion on the refracted white bar rim & labels first,
+    // then hide the bar so outerEdgeGlitch strictly probes flat-neutral outer-edge clamping.
+    const loupeDispShot = await page.screenshot({
+      clip: { x: loupeBox.x, y: loupeBox.y, width: loupeBox.width, height: loupeBox.height },
+    });
+    const loupeDispSpread = await maxChromaDiff(loupeDispShot);
+
+    await page.evaluate(() => {
+      document.querySelector(".lgw-tabbar").style.visibility = "hidden";
+    });
+    await sleep(160);
+
     const topStrip = await page.screenshot({
       clip: { x: loupeBox.x + 28, y: loupeBox.y, width: loupeBox.width - 56, height: 6 },
     });
@@ -382,17 +394,23 @@ try {
         height: 6,
       },
     });
+    await page.evaluate(() => {
+      document.querySelector(".lgw-tabbar").style.visibility = "";
+    });
+    await sleep(140);
     report.tier1.outerEdgeGlitch = {
       topStripMaxRgbSpread: await maxChromaDiff(topStrip),
       bottomStripMaxRgbSpread: await maxChromaDiff(botStrip),
+      loupeDispersionMaxRgbSpread: loupeDispSpread,
       passThreshold: 18,
     };
 
-    // Text inside the flat interior is undistorted
+    // Text inside the flat interior is undistorted (r = 33, bezel = 16 -> inner plateau radius 17;
+    // at dy = 15 from vertical center, flat width runs to dx = sqrt(17^2 - 15^2) = 8 -> inset 25px).
     const centerClip = {
-      x: Math.round(loupeBox.x + 22),
+      x: Math.round(loupeBox.x + 25),
       y: Math.round(loupeBox.y + 18),
-      width: Math.max(10, Math.round(loupeBox.width - 44)),
+      width: Math.max(10, Math.round(loupeBox.width - 50)),
       height: Math.max(10, Math.round(loupeBox.height - 36)),
     };
     const centerFull = await page.screenshot({ clip: centerClip });
@@ -733,7 +751,7 @@ try {
       buffers: [shotPlasmaParked, shotPlasmaResting],
     },
     {
-      title: "Daylight Feed (WCAG AA + tint parity) | Tier 2 Aave 5-Band Ribbon",
+      title: "Daylight Feed (WCAG AA + tint parity) | Tier 2 Content-Path 5-Band Ribbon",
       buffers: [shotDaylightFeed, shotRibbonAave],
     },
     {
@@ -827,6 +845,8 @@ report.gates = {
   outerEdgeGlitchPass:
     (report.tier1.outerEdgeGlitch?.topStripMaxRgbSpread ?? 999) <= 18 &&
     (report.tier1.outerEdgeGlitch?.bottomStripMaxRgbSpread ?? 999) <= 18,
+  tier1LoupeDispersionVisible:
+    (report.tier1.outerEdgeGlitch?.loupeDispersionMaxRgbSpread ?? 0) >= 45,
   monotonicFresnelAcrossDprs: rimMonotonic,
   zeroGestureBakes: report.tier1.gestureBakes === 0,
   tier1TabSwitchFast:
