@@ -429,6 +429,8 @@ function runTick(now: number, isMidpoint: boolean) {
         const params: LensRenderParams = {
           widthCss: w,
           heightCss: h,
+          boxWidthCss: glassBox.width,
+          boxHeightCss: glassBox.height,
           radiusCss: o.radius,
           bezelCss: o.bezel,
           thickness: o.thickness,

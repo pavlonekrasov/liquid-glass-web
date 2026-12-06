@@ -190,7 +190,7 @@ test("WebKit bounding-box filter helpers avoid empty slices and compute per-axis
 test("WebKit SVG filter fallback obeys Rule W5 pass budget (never 10 CPU passes)", () => {
   const hook = read("src/engines/useLiquidGlass.ts");
   // When boxUnits is true (WebKit), dispersionMode must not run 5x2=10 CPU passes.
-  assert.match(hook, /!boxUnits\s*&&\s*useContentFilter/);
+  assert.match(hook, /const dispersionMode: DispersionMode =\s*!boxUnits\s*&&/);
 });
 
 test("styles.css hides child backdrop mirrors when GlassContainer is fused and keeps mirror below tint", () => {

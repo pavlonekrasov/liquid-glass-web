@@ -38,6 +38,9 @@ const SLOW_COPY_BATCHES = 1;
 export interface LensRenderParams {
   readonly widthCss: number;
   readonly heightCss: number;
+  /** Rendered viewport box size (differs from widthCss/heightCss when CSS-scaled, e.g. lifted/stretched loupes). */
+  readonly boxWidthCss?: number;
+  readonly boxHeightCss?: number;
   readonly radiusCss: number;
   readonly bezelCss: number;
   readonly thickness: number;
@@ -61,6 +64,7 @@ export type LensRenderOutcome = "ok" | "tainted" | "unavailable";
 /** A 2D canvas the renderer copies into: a mirror canvas on the main thread, or a transferred one in a worker. */
 export type LensSurfaceCanvas = HTMLCanvasElement | OffscreenCanvas;
 export type LensSurfaceContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+export type LensBitmapContext = ImageBitmapRenderingContext;
 /** A Canvas 2D backdrop crop the renderer uploads. */
 export type LensBackdropSource = HTMLCanvasElement | OffscreenCanvas | ImageBitmap;
 
@@ -83,7 +87,9 @@ export interface BatchLensJob {
    */
   readonly backdrop: LensBackdropSource | GpuBackdropTexture;
   readonly destCanvas: LensSurfaceCanvas;
-  readonly destCtx: LensSurfaceContext;
+  readonly destCtx: LensSurfaceContext | null;
+  readonly destBitmapCtx?: LensBitmapContext | null;
+  readonly canCommit?: () => boolean;
   readonly params: LensRenderParams;
   readonly sourceSignature: string;
 }
@@ -189,6 +195,57 @@ vec3 applyTone(vec3 col, float sat, float bright, float cont) {
   c = (c - 0.5) * cont + 0.5;
   return clamp(c, 0.0, 1.0);
 }
+
+// Curved-bevel environmental rim mirroring, adapted from bilalgursen/liquid-glass (MIT)
+// src/components/liquid-glass/engine.ts: the outer curved bevel reflects surrounding scene
+// colors (seen - under) into a soft crescent facing colourful neighbours, while leaving
+// flat uniform backgrounds strictly untouched (delta = 0).
+vec3 applyBevelRimMirror(
+  vec3 rgb,
+  sampler2D sharpTex,
+  sampler2D frostTex,
+  int hasFrost,
+  vec2 screenPos,
+  vec2 grad,
+  float s,
+  float bezel,
+  float padCss,
+  vec2 cropSizeCss,
+  float strength,
+  float blurCss,
+  float delta
+) {
+  float bandW = min(5.5, max(2.0, bezel * 0.38));
+  if (s <= 0.0 || s >= bandW || padCss < 4.0 || strength <= 0.01) return rgb;
+  float into = clamp(s / bandW, 0.0, 1.0);
+  float look = min(padCss * 0.85, 13.0) * (1.0 - into);
+  vec2 rimAt = screenPos + grad * s;
+
+  vec3 seen;
+  if (hasFrost == 1) {
+    // uFrost is already Gaussian-blurred: 1 outward fetch compared directly against refracted
+    // rgb keeps 12-surface Gecko scroll readbacks fast while catching vivid neighbour crescents.
+    seen = sampleBackdropFast(sharpTex, frostTex, 1, rimAt + grad * (look * 0.65), cropSizeCss, padCss, 0.0);
+  } else {
+    vec2 tang = vec2(-grad.y, grad.x) * 2.5;
+    vec2 outMid = rimAt + grad * (look * 0.58);
+    seen =
+      sampleBackdropFast(sharpTex, frostTex, 0, outMid, cropSizeCss, padCss, 0.0) * 0.4 +
+      sampleBackdropFast(sharpTex, frostTex, 0, outMid + tang, cropSizeCss, padCss, 0.0) * 0.3 +
+      sampleBackdropFast(sharpTex, frostTex, 0, outMid - tang, cropSizeCss, padCss, 0.0) * 0.3;
+  }
+
+  vec3 differs = (seen - rgb) * 1.45;
+  float much = max(max(abs(differs.r), abs(differs.g)), abs(differs.b));
+  vec3 hue = differs / max(much, 1e-4);
+  much = min(much, 1.0);
+  float clarity = 1.0 - smoothstep(2.2, 7.5, blurCss) * 0.65;
+  float rimProfile = pow(1.0 - into, 1.8) * smoothstep(0.0, 1.4, s);
+  float mirror = clamp(rimProfile * (0.48 + min(delta, 0.25) * 0.65) * clarity, 0.0, 0.72) * much;
+  vec3 outCol = rgb * (1.0 - max(-hue, 0.0) * mirror * 0.30);
+  outCol += max(clamp(rgb + hue, 0.0, 1.0) - outCol, 0.0) * mirror;
+  return outCol;
+}
 `;
 
 const FRAG_SINGLE_LENS = /* glsl */ `#version 300 es
@@ -203,10 +260,11 @@ uniform vec2 uOriginPx;
 uniform vec2 uSizePx;
 uniform float uScale;
 uniform vec2 uSizeCss;
+uniform vec2 uBoxSizeCss;
 uniform vec4 uCropMeta; // padCss, cropW, cropH, radiusCss
 uniform vec4 uOptics;   // bezelCss, thickness, ior, minJacobian
-uniform vec4 uDisp;     // profileId, strength, spectralDelta, 0
-uniform vec4 uTone;     // saturate, brightness, contrast, 0
+uniform vec4 uDisp;     // profileId, strength, spectralDelta, inlineBlurCss
+uniform vec4 uTone;     // saturate, brightness, contrast, blurCss
 
 ${GLSL_LENS_COMMON}
 
@@ -225,6 +283,11 @@ void main() {
     return;
   }
 
+  // Project local unscaled glass coords into the rendered box coords so CSS-scaled loupes
+  // stay 1:1 locked to the underlying backdrop without sub-pixel drift or stretch shift.
+  vec2 boxScale = uBoxSizeCss / max(uSizeCss, vec2(1.0));
+  vec2 screenPos = glassPos * boxScale;
+
   float s = -sg.x;
   int pid = int(uDisp.x + 0.5);
   float baseD = snellDisp(pid, s, uOptics.x, uOptics.y, uOptics.z, uDisp.y, uOptics.w);
@@ -233,16 +296,31 @@ void main() {
 
   vec3 rgb;
   if (delta <= 0.002 || baseD <= 0.01) {
-    rgb = sampleBackdropFast(uBackdrop, uFrost, uHasFrost, glassPos - grad * baseD, uCropMeta.yz, uCropMeta.x, uDisp.w);
+    rgb = sampleBackdropFast(uBackdrop, uFrost, uHasFrost, screenPos - grad * baseD, uCropMeta.yz, uCropMeta.x, uDisp.w);
   } else {
     rgb = vec3(0.0);
     for (int k = 0; k < 5; k++) {
       float dBand = baseD * (1.0 + BAND_OFF[k] * delta);
-      vec3 tap = sampleBackdropFast(uBackdrop, uFrost, uHasFrost, glassPos - grad * dBand, uCropMeta.yz, uCropMeta.x, 0.0);
+      vec3 tap = sampleBackdropFast(uBackdrop, uFrost, uHasFrost, screenPos - grad * dBand, uCropMeta.yz, uCropMeta.x, 0.0);
       rgb += tap * BAND_COL[k];
     }
   }
 
+  rgb = applyBevelRimMirror(
+    rgb,
+    uBackdrop,
+    uFrost,
+    uHasFrost,
+    screenPos,
+    grad,
+    s,
+    uOptics.x,
+    uCropMeta.x,
+    uCropMeta.yz,
+    uDisp.y,
+    uTone.w,
+    delta
+  );
   rgb = applyTone(rgb, uTone.x, uTone.y, uTone.z);
   fragColor = vec4(rgb * cov, cov);
 }
@@ -325,6 +403,21 @@ void main() {
     }
   }
 
+  rgb = applyBevelRimMirror(
+    rgb,
+    uBackdrop,
+    uFrost,
+    uHasFrost,
+    glassPos,
+    grad,
+    s,
+    uOptics.x,
+    uCropMeta.x,
+    uCropMeta.yz,
+    uDisp.y * saddleDamp,
+    uTone.w,
+    delta
+  );
   rgb = applyTone(rgb, uTone.x, uTone.y, uTone.z);
   fragColor = vec4(rgb * cov, cov);
 }
@@ -334,6 +427,10 @@ export interface SharedLensRenderer {
   /** The shared context: the Tier 2 GPU scene paints mirror backdrops into it. */
   readonly gl: WebGL2RenderingContext;
   renderBatch: (jobs: readonly BatchLensJob[]) => LensRenderOutcome[];
+  renderBatchAsync: (
+    jobs: readonly BatchLensJob[],
+    onComplete: (outcomes: readonly LensRenderOutcome[]) => void,
+  ) => void;
   renderSingle: (
     backdrop: LensBackdropSource,
     destCanvas: LensSurfaceCanvas,
@@ -363,6 +460,19 @@ export interface SharedLensRenderer {
     cacheKey?: string,
     sourceSignature?: string,
   ) => LensRenderOutcome;
+  renderUnionCapsulesAsync: (
+    backdrop: LensBackdropSource | GpuBackdropTexture,
+    destCanvas: LensSurfaceCanvas,
+    destCtx: LensSurfaceContext | null,
+    destBitmapCtx: LensBitmapContext | null,
+    capsules: readonly UnionCapsule[],
+    mergeK: number,
+    params: LensRenderParams,
+    cacheKey: string,
+    sourceSignature: string,
+    canCommit: (() => boolean) | undefined,
+    onComplete: (outcome: LensRenderOutcome) => void,
+  ) => void;
   releaseKey: (key: string) => void;
 }
 
@@ -455,6 +565,8 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
     gl.uniform2f(singleProg.u("uOriginPx"), 0, 0);
     gl.uniform2f(singleProg.u("uSizePx"), 2, 2);
     gl.uniform1f(singleProg.u("uScale"), 1);
+    gl.uniform2f(singleProg.u("uSizeCss"), 2, 2);
+    gl.uniform2f(singleProg.u("uBoxSizeCss"), 2, 2);
     gl.uniform4f(singleProg.u("uCropMeta"), 0, 2, 2, 1);
     gl.uniform4f(singleProg.u("uOptics"), 1, 1, 1.5, 0.25);
     gl.uniform4f(singleProg.u("uDisp"), 0, 0, 0, 0);
@@ -633,6 +745,11 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
     gl.uniform2f(singleProg.u("uSizePx"), slot.w, slot.h);
     gl.uniform1f(singleProg.u("uScale"), effScale);
     gl.uniform2f(singleProg.u("uSizeCss"), params.widthCss, params.heightCss);
+    gl.uniform2f(
+      singleProg.u("uBoxSizeCss"),
+      params.boxWidthCss ?? params.widthCss,
+      params.boxHeightCss ?? params.heightCss,
+    );
     gl.uniform4f(
       singleProg.u("uCropMeta"),
       params.padCss,
@@ -659,162 +776,442 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
       params.saturate,
       params.brightness,
       params.contrast,
-      0,
+      Math.max(0, params.blurCss),
     );
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+  };
+
+  const runBatch = (
+    jobs: readonly BatchLensJob[],
+    onComplete?: (outcomes: readonly LensRenderOutcome[]) => void,
+  ): LensRenderOutcome[] => {
+    const outcomes: LensRenderOutcome[] = jobs.map(() => "unavailable");
+    if (!singleProg || !vao || gl.isContextLost() || jobs.length === 0) {
+      onComplete?.(outcomes);
+      return outcomes;
+    }
+
+    const telemetry = getGlassTelemetry();
+    frostCache?.beginFrame();
+
+    interface PreparedJob {
+      readonly jobIndex: number;
+      readonly job: BatchLensJob;
+      readonly pw: number;
+      readonly ph: number;
+      readonly sharpTex: WebGLTexture;
+      readonly frostTex: WebGLTexture | null;
+    }
+
+    // Stage 1: Upload backdrops & compute all separable frost FBOs BEFORE touching the default FB.
+    const prepared: PreparedJob[] = [];
+    const frostT0 = telemetry.enabled ? performance.now() : 0;
+    let frostRuns = 0;
+
+    for (let i = 0; i < jobs.length; i++) {
+      const job = jobs[i];
+      const backdrop = job.backdrop;
+      const up =
+        "texture" in backdrop
+          ? { outcome: "ok" as const, tex: backdrop.texture }
+          : uploadBackdrop(job.key, backdrop);
+      if (up.outcome !== "ok" || !up.tex) {
+        outcomes[i] = up.outcome;
+        continue;
+      }
+      const pw = Math.max(2, Math.round(job.params.widthCss * job.params.dpr));
+      const ph = Math.max(2, Math.round(job.params.heightCss * job.params.dpr));
+      let frostTex: WebGLTexture | null = null;
+      if (shouldUseFrostCache(job.params.blurCss, job.params.dispersion)) {
+        const fr = getFrostCache()?.ensure(
+          job.key,
+          up.tex,
+          backdrop.width,
+          backdrop.height,
+          job.params.cropWidthCss,
+          job.params.cropHeightCss,
+          job.params.blurCss,
+          job.sourceSignature,
+        );
+        if (fr) {
+          frostTex = fr.texture;
+          if (fr.cacheHit) telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2FrostHit);
+          else frostRuns += 1;
+        }
+      }
+      prepared.push({ jobIndex: i, job, pw, ph, sharpTex: up.tex, frostTex });
+    }
+    if (telemetry.enabled && frostRuns > 0) {
+      telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2Frost, performance.now() - frostT0, frostRuns);
+    }
+    if (prepared.length === 0) {
+      frostCache?.sweep();
+      onComplete?.(outcomes);
+      return outcomes;
+    }
+
+    // Stage 2: Shelf-pack all dirty surfaces into ONE quantized GL canvas & draw in one pass.
+    const packed = packRects(
+      prepared.map((p) => ({ w: p.pw, h: p.ph })),
+      maxCanvasDim,
+    );
+    ensureCanvasSize(packed.width, packed.height);
+    const glH = glCanvas.height;
+
+    const glassT0 = telemetry.enabled ? performance.now() : 0;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.BLEND);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.SCISSOR_TEST);
+
+    let totalPixels = 0;
+    for (let i = 0; i < prepared.length; i++) {
+      const p = prepared[i];
+      const slot = packed.slots[i];
+      if (!slot) continue;
+      drawSingleIntoSlot(slot, glH, p.sharpTex, p.frostTex, p.job.params);
+      totalPixels += slot.w * slot.h;
+    }
+    gl.disable(gl.SCISSOR_TEST);
+    if (telemetry.enabled) {
+      telemetry.tick(
+        GLASS_TELEMETRY_COUNTER.tier2Glass,
+        performance.now() - glassT0,
+        prepared.length,
+      );
+      telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2Kpx, 0, Math.round(totalPixels / 1000));
+    }
+
+    // Stage 3: Copy each packed surface out to its destination canvas.
+    // On Gecko workers, destination canvases use ImageBitmapRenderingContext (`destBitmapCtx`):
+    // one `glCanvas.transferToImageBitmap()` + parallel `createImageBitmap(glBmp, slot)` slices
+    // bypasses Gecko's 30-70 ms per-canvas OffscreenCanvas 2D promotion stalls (~7.2 ms vs ~14 ms).
+    const copyT0 = telemetry.enabled ? performance.now() : 0;
+    const hasBitmapTarget =
+      Boolean(onComplete) &&
+      typeof OffscreenCanvas !== "undefined" &&
+      glCanvas instanceof OffscreenCanvas &&
+      typeof glCanvas.transferToImageBitmap === "function" &&
+      typeof createImageBitmap === "function" &&
+      prepared.some((p) => Boolean(p.job.destBitmapCtx));
+
+    if (hasBitmapTarget) {
+      const glBmp = (glCanvas as OffscreenCanvas).transferToImageBitmap();
+      const tasks: Promise<void>[] = [];
+      for (let i = 0; i < prepared.length; i++) {
+        const p = prepared[i];
+        const slot = packed.slots[i];
+        if (!slot) continue;
+        const { destCanvas, destCtx, destBitmapCtx, canCommit } = p.job;
+        if (destBitmapCtx) {
+          tasks.push(
+            createImageBitmap(glBmp, slot.x, slot.y, slot.w, slot.h).then(
+              (bmp) => {
+                try {
+                  if (!canCommit || canCommit()) {
+                    if (destCanvas.width !== slot.w || destCanvas.height !== slot.h) {
+                      destCanvas.width = slot.w;
+                      destCanvas.height = slot.h;
+                    }
+                    destBitmapCtx.transferFromImageBitmap(bmp);
+                  }
+                  outcomes[p.jobIndex] = "ok";
+                } finally {
+                  bmp.close();
+                }
+              },
+              () => {
+                outcomes[p.jobIndex] = "unavailable";
+              },
+            ),
+          );
+        } else if (destCtx) {
+          if (destCanvas.width !== slot.w || destCanvas.height !== slot.h) {
+            destCanvas.width = slot.w;
+            destCanvas.height = slot.h;
+          }
+          destCtx.clearRect(0, 0, slot.w, slot.h);
+          destCtx.drawImage(glBmp, slot.x, slot.y, slot.w, slot.h, 0, 0, slot.w, slot.h);
+          outcomes[p.jobIndex] = "ok";
+        }
+      }
+      Promise.all(tasks).finally(() => {
+        glBmp.close();
+        if (telemetry.enabled) {
+          telemetry.tick(
+            GLASS_TELEMETRY_COUNTER.tier2Copy,
+            performance.now() - copyT0,
+            prepared.length,
+          );
+        }
+        frostCache?.sweep();
+        onComplete?.(outcomes);
+      });
+      return outcomes;
+    }
+
+    // Synchronous 2D copy path (WebKit GPU-to-GPU ~0.12 ms/frame, Chromium, main-thread Firefox).
+    // When direct `drawImage(glCanvas)` does a full GL readback per slot (Firefox main thread:
+    // ~4-5 ms/slot), the first slow multi-slot batch enables a single reused 2D staging canvas.
+    let copySource: LensSurfaceCanvas = glCanvas;
+    if (stagingCanvas && stagingCtx) {
+      if (stagingCanvas.width !== glCanvas.width || stagingCanvas.height !== glCanvas.height) {
+        stagingCanvas.width = glCanvas.width;
+        stagingCanvas.height = glCanvas.height;
+      }
+      stagingCtx.clearRect(0, 0, packed.width, packed.height);
+      stagingCtx.drawImage(glCanvas, 0, 0, packed.width, packed.height, 0, 0, packed.width, packed.height);
+      copySource = stagingCanvas;
+    }
+    const judgeCopies = !stagingCtx && prepared.length >= 2;
+    const judgeT0 = judgeCopies ? performance.now() : 0;
+    let copies = 0;
+    for (let i = 0; i < prepared.length; i++) {
+      const p = prepared[i];
+      const slot = packed.slots[i];
+      if (!slot) continue;
+      const { destCanvas, destCtx } = p.job;
+      if (!destCtx) continue;
+      if (destCanvas.width !== slot.w || destCanvas.height !== slot.h) {
+        destCanvas.width = slot.w;
+        destCanvas.height = slot.h;
+      }
+      destCtx.clearRect(0, 0, slot.w, slot.h);
+      destCtx.drawImage(copySource, slot.x, slot.y, slot.w, slot.h, 0, 0, slot.w, slot.h);
+      copies += 1;
+      outcomes[p.jobIndex] = "ok";
+    }
+    if (judgeCopies && copies >= 2) {
+      const perCopyMs = (performance.now() - judgeT0) / copies;
+      slowCopyBatches = perCopyMs > SLOW_SLOT_COPY_MS ? slowCopyBatches + 1 : 0;
+      if (slowCopyBatches >= SLOW_COPY_BATCHES) {
+        stagingCanvas = newCanvas(1, 1);
+        stagingCtx =
+          (stagingCanvas?.getContext("2d", { willReadFrequently: true }) as
+            | LensSurfaceContext
+            | null
+            | undefined) ?? null;
+        if (!stagingCtx) stagingCanvas = null;
+      }
+    }
+    if (telemetry.enabled) {
+      telemetry.tick(
+        GLASS_TELEMETRY_COUNTER.tier2Copy,
+        performance.now() - copyT0,
+        prepared.length,
+      );
+    }
+
+    frostCache?.sweep();
+    onComplete?.(outcomes);
+    return outcomes;
+  };
+
+  const runUnionCapsules = (
+    backdrop: LensBackdropSource | GpuBackdropTexture,
+    destCanvas: LensSurfaceCanvas,
+    destCtx: LensSurfaceContext | null,
+    destBitmapCtx: LensBitmapContext | null,
+    capsules: readonly UnionCapsule[],
+    mergeK: number,
+    params: LensRenderParams,
+    cacheKey = "__union__",
+    sourceSignature = "",
+    canCommit?: () => boolean,
+    onComplete?: (outcome: LensRenderOutcome) => void,
+  ): LensRenderOutcome => {
+    const activeUnionProg = getUnionProg();
+    const capCount = Math.min(MAX_UNION_CAPSULES, capsules.length);
+    if (!activeUnionProg || !vao || !fallbackTex || gl.isContextLost() || capCount === 0) {
+      onComplete?.("unavailable");
+      return "unavailable";
+    }
+    frostCache?.beginFrame();
+    let sharpTex: WebGLTexture | null = null;
+    if ("texture" in backdrop) {
+      sharpTex = backdrop.texture;
+    } else {
+      const up = uploadBackdrop(cacheKey, backdrop);
+      if (up.outcome !== "ok" || !up.tex) {
+        onComplete?.(up.outcome);
+        return up.outcome;
+      }
+      sharpTex = up.tex;
+    }
+
+    const pw = Math.max(2, Math.round(params.widthCss * params.dpr));
+    const ph = Math.max(2, Math.round(params.heightCss * params.dpr));
+
+    let frostTex: WebGLTexture | null = null;
+    if (shouldUseFrostCache(params.blurCss, params.dispersion)) {
+      const fr = getFrostCache()?.ensure(
+        cacheKey,
+        sharpTex,
+        backdrop.width,
+        backdrop.height,
+        params.cropWidthCss,
+        params.cropHeightCss,
+        params.blurCss,
+        sourceSignature,
+      );
+      if (fr) frostTex = fr.texture;
+    }
+
+    ensureCanvasSize(pw, ph);
+    const glH = glCanvas.height;
+    const glY = glH - ph;
+    const effScale = pw / Math.max(1, params.widthCss);
+
+    let minR = Infinity;
+    for (let i = 0; i < capCount; i++) {
+      const c = capsules[i];
+      const r = Math.min(c.r, c.hw, c.hh);
+      minR = Math.min(minR, r);
+      const o = i * 4;
+      unionCapsBuf[o] = c.cx;
+      unionCapsBuf[o + 1] = c.cy;
+      unionCapsBuf[o + 2] = c.hw;
+      unionCapsBuf[o + 3] = c.hh;
+      unionRadiiBuf[i] = r;
+    }
+    const bezel = Math.max(1, Math.min(params.bezelCss, minR));
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.disable(gl.BLEND);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.viewport(0, glY, pw, ph);
+    gl.scissor(0, glY, pw, ph);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    gl.useProgram(activeUnionProg.p);
+    gl.bindVertexArray(vao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, sharpTex);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, frostTex ?? fallbackTex);
+
+    gl.uniform1i(activeUnionProg.u("uBackdrop"), 0);
+    gl.uniform1i(activeUnionProg.u("uFrost"), 1);
+    gl.uniform1i(activeUnionProg.u("uHasFrost"), frostTex ? 1 : 0);
+    gl.uniform2f(activeUnionProg.u("uOriginPx"), 0, glY);
+    gl.uniform2f(activeUnionProg.u("uSizePx"), pw, ph);
+    gl.uniform1f(activeUnionProg.u("uScale"), effScale);
+    gl.uniform1i(activeUnionProg.u("uCapCount"), capCount);
+    gl.uniform4fv(activeUnionProg.u("uCaps"), unionCapsBuf);
+    gl.uniform1fv(activeUnionProg.u("uCapRadii"), unionRadiiBuf);
+    gl.uniform1f(activeUnionProg.u("uMergeK"), mergeK);
+    gl.uniform4f(
+      activeUnionProg.u("uCropMeta"),
+      params.padCss,
+      params.cropWidthCss,
+      params.cropHeightCss,
+      0,
+    );
+    gl.uniform4f(
+      activeUnionProg.u("uOptics"),
+      bezel,
+      params.thickness,
+      params.ior,
+      params.minJacobian,
+    );
+    gl.uniform4f(
+      activeUnionProg.u("uDisp"),
+      profileToId(params.profile),
+      Math.max(0, params.strength),
+      params.dispersion > 0.01 ? spectralDelta(params.dispersion) : 0,
+      frostTex ? 0 : Math.max(0, params.blurCss),
+    );
+    gl.uniform4f(
+      activeUnionProg.u("uTone"),
+      params.saturate,
+      params.brightness,
+      params.contrast,
+      Math.max(0, params.blurCss),
+    );
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.disable(gl.SCISSOR_TEST);
+
+    if (
+      destBitmapCtx &&
+      typeof OffscreenCanvas !== "undefined" &&
+      glCanvas instanceof OffscreenCanvas &&
+      typeof glCanvas.transferToImageBitmap === "function"
+    ) {
+      const glBmp = glCanvas.transferToImageBitmap();
+      if (pw === glBmp.width && ph === glBmp.height) {
+        try {
+          if (!canCommit || canCommit()) {
+            if (destCanvas.width !== pw || destCanvas.height !== ph) {
+              destCanvas.width = pw;
+              destCanvas.height = ph;
+            }
+            destBitmapCtx.transferFromImageBitmap(glBmp);
+          }
+        } finally {
+          glBmp.close();
+        }
+        frostCache?.sweep();
+        onComplete?.("ok");
+        return "ok";
+      }
+      if (onComplete && typeof createImageBitmap === "function") {
+        createImageBitmap(glBmp, 0, 0, pw, ph).then(
+          (bmp) => {
+            try {
+              if (!canCommit || canCommit()) {
+                if (destCanvas.width !== pw || destCanvas.height !== ph) {
+                  destCanvas.width = pw;
+                  destCanvas.height = ph;
+                }
+                destBitmapCtx.transferFromImageBitmap(bmp);
+              }
+            } finally {
+              bmp.close();
+              glBmp.close();
+            }
+            frostCache?.sweep();
+            onComplete("ok");
+          },
+          () => {
+            glBmp.close();
+            frostCache?.sweep();
+            onComplete("unavailable");
+          },
+        );
+        return "ok";
+      }
+      glBmp.close();
+      frostCache?.sweep();
+      onComplete?.("unavailable");
+      return "unavailable";
+    }
+
+    if (!destCtx) {
+      frostCache?.sweep();
+      onComplete?.("unavailable");
+      return "unavailable";
+    }
+    if (destCanvas.width !== pw || destCanvas.height !== ph) {
+      destCanvas.width = pw;
+      destCanvas.height = ph;
+    }
+    destCtx.clearRect(0, 0, pw, ph);
+    destCtx.drawImage(glCanvas, 0, 0, pw, ph, 0, 0, pw, ph);
+    frostCache?.sweep();
+    onComplete?.("ok");
+    return "ok";
   };
 
   return {
     gl,
     renderBatch(jobs) {
-      const outcomes: LensRenderOutcome[] = jobs.map(() => "unavailable");
-      if (!singleProg || !vao || gl.isContextLost() || jobs.length === 0) {
-        return outcomes;
-      }
-
-      const telemetry = getGlassTelemetry();
-      frostCache?.beginFrame();
-
-      interface PreparedJob {
-        readonly jobIndex: number;
-        readonly job: BatchLensJob;
-        readonly pw: number;
-        readonly ph: number;
-        readonly sharpTex: WebGLTexture;
-        readonly frostTex: WebGLTexture | null;
-      }
-
-      // Stage 1: Upload backdrops & compute all separable frost FBOs BEFORE touching the default FB.
-      const prepared: PreparedJob[] = [];
-      const frostT0 = telemetry.enabled ? performance.now() : 0;
-      let frostRuns = 0;
-
-      for (let i = 0; i < jobs.length; i++) {
-        const job = jobs[i];
-        const backdrop = job.backdrop;
-        const up =
-          "texture" in backdrop
-            ? { outcome: "ok" as const, tex: backdrop.texture }
-            : uploadBackdrop(job.key, backdrop);
-        if (up.outcome !== "ok" || !up.tex) {
-          outcomes[i] = up.outcome;
-          continue;
-        }
-        const pw = Math.max(2, Math.round(job.params.widthCss * job.params.dpr));
-        const ph = Math.max(2, Math.round(job.params.heightCss * job.params.dpr));
-        let frostTex: WebGLTexture | null = null;
-        if (shouldUseFrostCache(job.params.blurCss, job.params.dispersion)) {
-          const fr = getFrostCache()?.ensure(
-            job.key,
-            up.tex,
-            backdrop.width,
-            backdrop.height,
-            job.params.cropWidthCss,
-            job.params.cropHeightCss,
-            job.params.blurCss,
-            job.sourceSignature,
-          );
-          if (fr) {
-            frostTex = fr.texture;
-            if (fr.cacheHit) telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2FrostHit);
-            else frostRuns += 1;
-          }
-        }
-        prepared.push({ jobIndex: i, job, pw, ph, sharpTex: up.tex, frostTex });
-      }
-      if (telemetry.enabled && frostRuns > 0) {
-        telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2Frost, performance.now() - frostT0, frostRuns);
-      }
-      if (prepared.length === 0) {
-        frostCache?.sweep();
-        return outcomes;
-      }
-
-      // Stage 2: Shelf-pack all dirty surfaces into ONE quantized GL canvas & draw in one pass.
-      const packed = packRects(
-        prepared.map((p) => ({ w: p.pw, h: p.ph })),
-        maxCanvasDim,
-      );
-      ensureCanvasSize(packed.width, packed.height);
-      const glH = glCanvas.height;
-
-      const glassT0 = telemetry.enabled ? performance.now() : 0;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.disable(gl.SCISSOR_TEST);
-      gl.disable(gl.BLEND);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.enable(gl.SCISSOR_TEST);
-
-      let totalPixels = 0;
-      for (let i = 0; i < prepared.length; i++) {
-        const p = prepared[i];
-        const slot = packed.slots[i];
-        if (!slot) continue;
-        drawSingleIntoSlot(slot, glH, p.sharpTex, p.frostTex, p.job.params);
-        totalPixels += slot.w * slot.h;
-      }
-      gl.disable(gl.SCISSOR_TEST);
-      if (telemetry.enabled) {
-        telemetry.tick(
-          GLASS_TELEMETRY_COUNTER.tier2Glass,
-          performance.now() - glassT0,
-          prepared.length,
-        );
-        telemetry.tick(GLASS_TELEMETRY_COUNTER.tier2Kpx, 0, Math.round(totalPixels / 1000));
-      }
-
-      // Stage 3: Copy each packed surface out to its destination canvas in one batched loop.
-      // When direct `drawImage(glCanvas)` does a full GL readback per slot (Gecko: ~4–5 ms/slot),
-      // the first slow multi-slot batch enables a single reused 2D staging canvas (~5–6 ms/batch
-      // with zero transferToImageBitmap WebRender reclamation stalls).
-      const copyT0 = telemetry.enabled ? performance.now() : 0;
-      let copySource: LensSurfaceCanvas = glCanvas;
-      if (stagingCanvas && stagingCtx) {
-        if (stagingCanvas.width !== glCanvas.width || stagingCanvas.height !== glCanvas.height) {
-          stagingCanvas.width = glCanvas.width;
-          stagingCanvas.height = glCanvas.height;
-        }
-        stagingCtx.clearRect(0, 0, packed.width, packed.height);
-        stagingCtx.drawImage(glCanvas, 0, 0, packed.width, packed.height, 0, 0, packed.width, packed.height);
-        copySource = stagingCanvas;
-      }
-      const judgeCopies = !stagingCtx && prepared.length >= 3;
-      const judgeT0 = judgeCopies ? performance.now() : 0;
-      let copies = 0;
-      for (let i = 0; i < prepared.length; i++) {
-        const p = prepared[i];
-        const slot = packed.slots[i];
-        if (!slot) continue;
-        const { destCanvas, destCtx } = p.job;
-        if (destCanvas.width !== slot.w || destCanvas.height !== slot.h) {
-          destCanvas.width = slot.w;
-          destCanvas.height = slot.h;
-        }
-        destCtx.clearRect(0, 0, slot.w, slot.h);
-        destCtx.drawImage(copySource, slot.x, slot.y, slot.w, slot.h, 0, 0, slot.w, slot.h);
-        copies += 1;
-        outcomes[p.jobIndex] = "ok";
-      }
-      if (judgeCopies && copies >= 3) {
-        const perCopyMs = (performance.now() - judgeT0) / copies;
-        slowCopyBatches = perCopyMs > SLOW_SLOT_COPY_MS ? slowCopyBatches + 1 : 0;
-        if (slowCopyBatches >= SLOW_COPY_BATCHES) {
-          stagingCanvas = newCanvas(1, 1);
-          stagingCtx = (stagingCanvas?.getContext("2d") as LensSurfaceContext | null | undefined) ?? null;
-          if (!stagingCtx) stagingCanvas = null;
-        }
-      }
-      if (telemetry.enabled) {
-        telemetry.tick(
-          GLASS_TELEMETRY_COUNTER.tier2Copy,
-          performance.now() - copyT0,
-          prepared.length,
-        );
-      }
-
-      frostCache?.sweep();
-      return outcomes;
+      return runBatch(jobs);
+    },
+    renderBatchAsync(jobs, onComplete) {
+      runBatch(jobs, onComplete);
     },
 
     renderSingle(
@@ -825,7 +1222,7 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
       cacheKey = "__single__",
       sourceSignature = "",
     ) {
-      const [outcome] = this.renderBatch([
+      const [outcome] = runBatch([
         { key: cacheKey, backdrop, destCanvas, destCtx, params, sourceSignature },
       ]);
       return outcome ?? "unavailable";
@@ -842,10 +1239,11 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
       cacheKey = "__union__",
       sourceSignature = "",
     ) {
-      return this.renderUnionCapsules(
+      return runUnionCapsules(
         backdrop,
         destCanvas,
         destCtx,
+        null,
         [a, b],
         mergeK,
         params,
@@ -864,122 +1262,45 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
       cacheKey = "__union__",
       sourceSignature = "",
     ) {
-      const activeUnionProg = getUnionProg();
-      const capCount = Math.min(MAX_UNION_CAPSULES, capsules.length);
-      if (!activeUnionProg || !vao || !fallbackTex || gl.isContextLost() || capCount === 0) {
-        return "unavailable";
-      }
-      frostCache?.beginFrame();
-      let sharpTex: WebGLTexture | null = null;
-      if ("texture" in backdrop) {
-        sharpTex = backdrop.texture;
-      } else {
-        const up = uploadBackdrop(cacheKey, backdrop);
-        if (up.outcome !== "ok" || !up.tex) return up.outcome;
-        sharpTex = up.tex;
-      }
-
-      const pw = Math.max(2, Math.round(params.widthCss * params.dpr));
-      const ph = Math.max(2, Math.round(params.heightCss * params.dpr));
-
-      let frostTex: WebGLTexture | null = null;
-      if (shouldUseFrostCache(params.blurCss, params.dispersion)) {
-        const fr = getFrostCache()?.ensure(
-          cacheKey,
-          sharpTex,
-          backdrop.width,
-          backdrop.height,
-          params.cropWidthCss,
-          params.cropHeightCss,
-          params.blurCss,
-          sourceSignature,
-        );
-        if (fr) frostTex = fr.texture;
-      }
-
-      ensureCanvasSize(pw, ph);
-      const glH = glCanvas.height;
-      const glY = glH - ph;
-      const effScale = pw / Math.max(1, params.widthCss);
-
-      let minR = Infinity;
-      for (let i = 0; i < capCount; i++) {
-        const c = capsules[i];
-        const r = Math.min(c.r, c.hw, c.hh);
-        minR = Math.min(minR, r);
-        const o = i * 4;
-        unionCapsBuf[o] = c.cx;
-        unionCapsBuf[o + 1] = c.cy;
-        unionCapsBuf[o + 2] = c.hw;
-        unionCapsBuf[o + 3] = c.hh;
-        unionRadiiBuf[i] = r;
-      }
-      const bezel = Math.max(1, Math.min(params.bezelCss, minR));
-
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.disable(gl.BLEND);
-      gl.enable(gl.SCISSOR_TEST);
-      gl.viewport(0, glY, pw, ph);
-      gl.scissor(0, glY, pw, ph);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-
-      gl.useProgram(activeUnionProg.p);
-      gl.bindVertexArray(vao);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, sharpTex);
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, frostTex ?? fallbackTex);
-
-      gl.uniform1i(activeUnionProg.u("uBackdrop"), 0);
-      gl.uniform1i(activeUnionProg.u("uFrost"), 1);
-      gl.uniform1i(activeUnionProg.u("uHasFrost"), frostTex ? 1 : 0);
-      gl.uniform2f(activeUnionProg.u("uOriginPx"), 0, glY);
-      gl.uniform2f(activeUnionProg.u("uSizePx"), pw, ph);
-      gl.uniform1f(activeUnionProg.u("uScale"), effScale);
-      gl.uniform1i(activeUnionProg.u("uCapCount"), capCount);
-      gl.uniform4fv(activeUnionProg.u("uCaps"), unionCapsBuf);
-      gl.uniform1fv(activeUnionProg.u("uCapRadii"), unionRadiiBuf);
-      gl.uniform1f(activeUnionProg.u("uMergeK"), mergeK);
-      gl.uniform4f(
-        activeUnionProg.u("uCropMeta"),
-        params.padCss,
-        params.cropWidthCss,
-        params.cropHeightCss,
-        0,
+      return runUnionCapsules(
+        backdrop,
+        destCanvas,
+        destCtx,
+        null,
+        capsules,
+        mergeK,
+        params,
+        cacheKey,
+        sourceSignature,
       );
-      gl.uniform4f(
-        activeUnionProg.u("uOptics"),
-        bezel,
-        params.thickness,
-        params.ior,
-        params.minJacobian,
-      );
-      gl.uniform4f(
-        activeUnionProg.u("uDisp"),
-        profileToId(params.profile),
-        Math.max(0, params.strength),
-        params.dispersion > 0.01 ? spectralDelta(params.dispersion) : 0,
-        frostTex ? 0 : Math.max(0, params.blurCss),
-      );
-      gl.uniform4f(
-        activeUnionProg.u("uTone"),
-        params.saturate,
-        params.brightness,
-        params.contrast,
-        0,
-      );
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      gl.disable(gl.SCISSOR_TEST);
+    },
 
-      if (destCanvas.width !== pw || destCanvas.height !== ph) {
-        destCanvas.width = pw;
-        destCanvas.height = ph;
-      }
-      destCtx.clearRect(0, 0, pw, ph);
-      destCtx.drawImage(glCanvas, 0, 0, pw, ph, 0, 0, pw, ph);
-      frostCache?.sweep();
-      return "ok";
+    renderUnionCapsulesAsync(
+      backdrop,
+      destCanvas,
+      destCtx,
+      destBitmapCtx,
+      capsules,
+      mergeK,
+      params,
+      cacheKey,
+      sourceSignature,
+      canCommit,
+      onComplete,
+    ) {
+      runUnionCapsules(
+        backdrop,
+        destCanvas,
+        destCtx,
+        destBitmapCtx,
+        capsules,
+        mergeK,
+        params,
+        cacheKey,
+        sourceSignature,
+        canCommit,
+        onComplete,
+      );
     },
 
     releaseKey(key) {

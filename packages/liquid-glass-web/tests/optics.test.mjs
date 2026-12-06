@@ -235,7 +235,7 @@ test("5-band spectral weights sum to (1,1,1) white and order monotonically red -
     regular.loupeStrength *
     (SPECTRAL_BANDS[4].offset - SPECTRAL_BANDS[0].offset) *
     delta;
-  assert.ok(spread >= 0.8 && spread <= 1.85, `regular loupe spread ${spread.toFixed(2)}px in [0.8, 1.85]`);
+  assert.ok(spread >= 1.5 && spread <= 2.85, `regular loupe spread ${spread.toFixed(2)}px in [1.5, 2.85]`);
 });
 
 test("Aave content-path 5-band premultiplied alpha preserves #ffffff, AA strokes, and A=0", () => {

@@ -74,7 +74,7 @@ const LOUPE_BRIGHTNESS = 1.03;
 const LOUPE_RING_BUMP = 0.04;
 const LOUPE_RING_MAX = 0.2;
 const REDUCED_MOTION_STRENGTH = 0.5;
-const FILTER_PIPELINE_VERSION = 4;
+const FILTER_PIPELINE_VERSION = 5;
 
 const GREY_X_PARTS: readonly Exclude<LensPart, "neutral" | "top" | "bottom">[] = [
   "left",
@@ -204,7 +204,7 @@ function buildFilterNode(
   });
 
   const displacements: DisplacementPass[] = [];
-  if (greySplit && dispersionMode === "single" && !boxUnits) {
+  if (greySplit && !boxUnits) {
     const greyNeutral = document.createElementNS(SVG_NS, "feImage");
     setAttrs(greyNeutral, { preserveAspectRatio: "none", result: "n" });
     filter.append(greyNeutral);
@@ -259,26 +259,97 @@ function buildFilterNode(
       values: "0 0 0 0 0.5  0 1 0 0 0  0 0 0 0 0.5  0 0 0 1 0",
       result: "my",
     });
+    filter.append(mergeX, mergeY, mx, my);
 
-    const dispX = document.createElementNS(SVG_NS, "feDisplacementMap");
-    setAttrs(dispX, {
-      in: "SourceGraphic",
-      in2: "mx",
-      scale: 0,
-      xChannelSelector: "R",
-      yChannelSelector: "G",
-      result: "dx",
-    });
-    const dispY = document.createElementNS(SVG_NS, "feDisplacementMap");
-    setAttrs(dispY, {
-      in: "dx",
-      in2: "my",
-      scale: 0,
-      xChannelSelector: "R",
-      yChannelSelector: "G",
-    });
-    filter.append(mergeX, mergeY, mx, my, dispX, dispY);
-    displacements.push({ el: dispX, band: -1, axis: "xy" }, { el: dispY, band: -1, axis: "xy" });
+    if (dispersionMode === "single") {
+      const dispX = document.createElementNS(SVG_NS, "feDisplacementMap");
+      setAttrs(dispX, {
+        in: "SourceGraphic",
+        in2: "mx",
+        scale: 0,
+        xChannelSelector: "R",
+        yChannelSelector: "G",
+        result: "dx",
+      });
+      const dispY = document.createElementNS(SVG_NS, "feDisplacementMap");
+      setAttrs(dispY, {
+        in: "dx",
+        in2: "my",
+        scale: 0,
+        xChannelSelector: "R",
+        yChannelSelector: "G",
+      });
+      filter.append(dispX, dispY);
+      displacements.push({ el: dispX, band: -1, axis: "xy" }, { el: dispY, band: -1, axis: "xy" });
+    } else {
+      // Display-P3-invariant 5-band chromatic dispersion (Rule W7): every band reuses the
+      // pure-greyscale `mx`/`my` maps at its Cauchy-offset scale and blends smoothly via
+      // normalized channel weights that sum to (1, 1, 1), keeping flat areas exact.
+      let accumResult = "";
+      for (let i = 0; i < SPECTRAL_BANDS.length; i++) {
+        const band = SPECTRAL_BANDS[i];
+        const dxId = `dx_${band.id}`;
+        const dId = `d_${band.id}`;
+        const colId = `c_${band.id}`;
+
+        const dispX = document.createElementNS(SVG_NS, "feDisplacementMap");
+        setAttrs(dispX, {
+          in: "SourceGraphic",
+          in2: "mx",
+          scale: 0,
+          xChannelSelector: "R",
+          yChannelSelector: "G",
+          result: dxId,
+        });
+        const dispY = document.createElementNS(SVG_NS, "feDisplacementMap");
+        setAttrs(dispY, {
+          in: dxId,
+          in2: "my",
+          scale: 0,
+          xChannelSelector: "R",
+          yChannelSelector: "G",
+          result: dId,
+        });
+        const mat = document.createElementNS(SVG_NS, "feColorMatrix");
+        setAttrs(mat, {
+          in: dId,
+          type: "matrix",
+          values: `${band.r} 0 0 0 0  0 ${band.g} 0 0 0  0 0 ${band.b} 0 0  0 0 0 1 0`,
+          result: colId,
+        });
+        filter.append(dispX, dispY, mat);
+        displacements.push(
+          { el: dispX, band: i, axis: "xy" },
+          { el: dispY, band: i, axis: "xy" },
+        );
+
+        if (i === 0) {
+          accumResult = colId;
+        } else {
+          const nextResult = `acc_${i}`;
+          const comp = document.createElementNS(SVG_NS, "feComposite");
+          setAttrs(comp, {
+            in: accumResult,
+            in2: colId,
+            operator: "arithmetic",
+            k1: 0,
+            k2: 1,
+            k3: 1,
+            k4: 0,
+            result: nextResult,
+          });
+          filter.append(comp);
+          accumResult = nextResult;
+        }
+      }
+      const alphaClamp = document.createElementNS(SVG_NS, "feColorMatrix");
+      setAttrs(alphaClamp, {
+        in: accumResult,
+        type: "matrix",
+        values: "1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0 1",
+      });
+      filter.append(alphaClamp);
+    }
 
     return {
       filter,
@@ -798,15 +869,18 @@ export function useLiquidGlass(
       el.style.setProperty("--lgw-body-inset", `${borderWidth}px`);
     }
 
-    // Tier 1 (Chromium backdrop): pure-grey 2-pass X/Y maps (Display-P3 invariant, Rule W7).
+    // Tier 1 (Chromium backdrop): pure-grey X/Y maps (Display-P3 invariant, Rule W7),
+    // with 5-band spectral dispersion when `activeDispersion > 0.01` (e.g. lifted loupes).
     // Tier 2 Gecko: 5 spectral bands on content/SVG-fallback.
     // Tier 2 WebKit (`boxUnits`): cap at 1 tap (2 axis passes, Rule W5) so CPU SVG filters stay fast;
     // primary backdrop bending on WebKit, Gecko, and opt-in `gpu-scene` runs on GPU WebGL2 with 0 SVG passes.
     const useBackdropUrl = !frostOnly && !contentPath && isChromium && !forceTier2;
     const useContentFilter = !frostOnly && (contentPath || mirrorNeedsSvg);
     const dispersionMode: DispersionMode =
-      !boxUnits && useContentFilter && activeDispersion > 0.01 ? "spectral5" : "single";
-    const greySplit = useBackdropUrl && dispersionMode === "single" && !boxUnits;
+      !boxUnits && (useBackdropUrl || useContentFilter) && activeDispersion > 0.01
+        ? "spectral5"
+        : "single";
+    const greySplit = useBackdropUrl && !boxUnits;
     const buildSvgLens = (useBackdropUrl || useContentFilter) && !!host;
 
     let dMax = 0;

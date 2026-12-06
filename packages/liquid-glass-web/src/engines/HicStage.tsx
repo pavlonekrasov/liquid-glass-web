@@ -11,8 +11,10 @@ import {
   MAX_HIC_SURFACES,
   VERT_FULL,
 } from "../core/hicShaders.ts";
+import { dualRimTerms } from "../core/optics.ts";
 import type { ResolvedGlassConfig } from "../core/presets.ts";
 import { getGlassTelemetry, GLASS_TELEMETRY_COUNTER } from "../core/telemetry.ts";
+import { FrostCache } from "./frostCache.ts";
 import {
   sceneTexelAt,
   type HicGlassBridge,
@@ -211,6 +213,63 @@ export function HicStage({
     gl.bindFramebuffer(gl.FRAMEBUFFER, barFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, barFboTex, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    let frostCache: FrostCache | null = null;
+    if (vao) {
+      try {
+        frostCache = new FrostCache(gl, vao, sceneTex);
+      } catch {
+        frostCache = null;
+      }
+    }
+    let sceneUploadEpoch = 0;
+
+    // Cache exact dualRimTerms solveDisplayGain calibration per config/DPR (0 per-frame cost).
+    let rimGainKey = "";
+    let barRimGains: readonly [number, number] = [2.25, 1.45];
+    let loupeRimGains: readonly [number, number] = [2.25, 1.45];
+    const resolveRimGains = (c: ResolvedGlassConfig) => {
+      const pixel = 1 / Math.max(1, dpr);
+      const key = `${c.profile}|${c.bezel}|${c.thickness}|${c.loupeBezel}|${c.loupeThickness}|${c.ior}|${c.lightAngleDeg}|${c.lightLift}|${c.lightExponent}|${c.backBounce}|${c.highlightColor.a}|${c.shadeColor.a}|${pixel.toFixed(4)}`;
+      if (key === rimGainKey) return;
+      rimGainKey = key;
+      const spec = {
+        angleDeg: c.lightAngleDeg,
+        lift: c.lightLift,
+        exponent: c.lightExponent,
+        backBounce: c.backBounce,
+        highlight: c.highlightColor,
+        shade: c.shadeColor,
+      };
+      const barTerms = dualRimTerms(
+        {
+          bezel: c.bezel,
+          thickness: c.thickness,
+          ior: c.ior,
+          profile: c.profile,
+          minJacobian: c.minJacobian,
+        },
+        spec,
+        pixel,
+      );
+      barRimGains = [barTerms.highlightGain, barTerms.shadeGain];
+      if (c.loupeBezel === c.bezel && c.loupeThickness === c.thickness) {
+        loupeRimGains = barRimGains;
+      } else {
+        const loupeTerms = dualRimTerms(
+          {
+            bezel: c.loupeBezel,
+            thickness: c.loupeThickness,
+            ior: c.ior,
+            profile: c.profile,
+            minJacobian: c.minJacobian,
+          },
+          spec,
+          pixel,
+        );
+        loupeRimGains = [loupeTerms.highlightGain, loupeTerms.shadeGain];
+      }
+    };
 
     const surfRect = new Float32Array(MAX_HIC_SURFACES * 4);
     const surfMeta = new Float32Array(MAX_HIC_SURFACES * 4);
@@ -431,9 +490,32 @@ export function HicStage({
         surfTouch[o + 3] = s.touchRadius ?? 56;
       }
 
+      resolveRimGains(c);
+
+      // Separable Gaussian FrostCache on sceneTex (0.00 ms on cache hit; eliminates 13-tap Poisson stippling).
+      let frostTex: WebGLTexture | null = null;
+      if (c.blur > 0.08 && frostCache) {
+        frostCache.beginFrame();
+        // Unbind TEXTURE2 before FrostCache renders so previous frame's frost target never forms a feedback loop.
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        const fr = frostCache.ensure(
+          "hic-scene",
+          sceneTex,
+          sceneTexW,
+          sceneTexH,
+          vw,
+          vh,
+          c.blur,
+          String(sceneUploadEpoch),
+        );
+        if (fr) frostTex = fr.texture;
+      }
+
       // Pass 1: scene and glass nodes into the framebuffer
       gl.bindFramebuffer(gl.FRAMEBUFFER, barFbo);
       gl.viewport(0, 0, pw, ph);
+      gl.bindVertexArray(vao);
       gl.useProgram(barProg.p);
 
       gl.uniform2f(barProg.u("uViewportCss"), vw, vh);
@@ -447,6 +529,11 @@ export function HicStage({
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, chromeTex);
       gl.uniform1i(barProg.u("uChromeTex"), 1);
+
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, frostTex ?? sceneTex);
+      gl.uniform1i(barProg.u("uFrostTex"), 2);
+      gl.uniform1i(barProg.u("uHasFrost"), frostTex ? 1 : 0);
 
       gl.uniform1i(barProg.u("uSurfaceCount"), sCount);
       gl.uniform4fv(barProg.u("uSurfRect"), surfRect);
@@ -471,6 +558,7 @@ export function HicStage({
         leg.adaptiveA11y ? leg.scrimAlpha : 0,
       );
       gl.uniform4f(barProg.u("uLightGeom"), angleRad, c.lightLift, c.lightExponent, c.backBounce);
+      gl.uniform2f(barProg.u("uRimGains"), barRimGains[0], barRimGains[1]);
       gl.uniform4f(
         barProg.u("uHiColor"),
         c.highlightColor.r / 255,
@@ -534,6 +622,10 @@ export function HicStage({
       gl.bindTexture(gl.TEXTURE_2D, barFboTex);
       gl.uniform1i(loupeProg.u("uBarFbo"), 0);
 
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, frostTex ?? sceneTex);
+      gl.uniform1i(loupeProg.u("uEnvTex"), 1);
+
       gl.uniform1i(loupeProg.u("uLoupeCount"), lCount);
       gl.uniform4fv(loupeProg.u("uLoupeGeom"), loupeGeom);
       gl.uniform4fv(loupeProg.u("uLoupeAnim"), loupeAnim);
@@ -551,6 +643,7 @@ export function HicStage({
       gl.uniform1i(loupeProg.u("uProfile"), profileId);
       gl.uniform3f(loupeProg.u("uBodyColor"), bodyRgb[0] / 255, bodyRgb[1] / 255, bodyRgb[2] / 255);
       gl.uniform4f(loupeProg.u("uLightGeom"), angleRad, c.lightLift, c.lightExponent, c.backBounce);
+      gl.uniform2f(loupeProg.u("uRimGains"), loupeRimGains[0], loupeRimGains[1]);
       gl.uniform4f(
         loupeProg.u("uHiColor"),
         c.highlightColor.r / 255,
@@ -767,6 +860,7 @@ export function HicStage({
             gl.texElementSubImage2D(gl.TEXTURE_2D, 0, 0, 0, sceneEl);
             if (uploadSucceeded()) {
               sceneUploaded = true;
+              sceneUploadEpoch += 1;
             } else {
               uploadThrew = true;
             }
@@ -823,6 +917,11 @@ export function HicStage({
       }
 
       uploadedOnce = true;
+      // Coalesce any pending rAF draw so onpaint never double-draws out of phase with rAF.
+      if (drawRaf) {
+        cancelAnimationFrame(drawRaf);
+        drawRaf = 0;
+      }
       drawWebGL();
     };
 
@@ -848,6 +947,7 @@ export function HicStage({
       ro.disconnect();
       window.removeEventListener("resize", resize);
       canvas.onpaint = null;
+      frostCache?.dispose();
       gl.deleteTexture(sceneTex);
       gl.deleteTexture(chromeTex);
       gl.deleteTexture(barFboTex);

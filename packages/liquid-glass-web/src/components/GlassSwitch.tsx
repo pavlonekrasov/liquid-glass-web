@@ -17,12 +17,14 @@ import {
   blendSpringVelocity,
   clamp01,
   decideSwitchRelease,
+  decayDragVelocity,
   GLASS_PHYSICS,
   glassDeformationForSize,
   resolveGlassTransitionMode,
   rubberband,
   smoothDragVelocity,
   smoothstep,
+  stepDragStretch,
   tapFlightBell,
   velocityStretch,
   type InteractionSource,
@@ -176,6 +178,8 @@ export function GlassSwitch({
   });
   const anims = useRef<AnimationPlaybackControls[]>([]);
   const glowAnim = useRef<AnimationPlaybackControls | null>(null);
+  const dragStretchRafRef = useRef(0);
+  const dragStretchLastRef = useRef(0);
   const dragRef = useRef({
     active: false,
     pointerId: -1,
@@ -305,10 +309,18 @@ export function GlassSwitch({
     useContentPath,
   ]);
 
+  const stopDragStretch = useCallback(() => {
+    if (dragStretchRafRef.current) {
+      cancelAnimationFrame(dragStretchRafRef.current);
+      dragStretchRafRef.current = 0;
+    }
+  }, []);
+
   const stopAnims = useCallback(() => {
+    stopDragStretch();
     for (const c of anims.current) c.stop();
     anims.current = [];
-  }, []);
+  }, [stopDragStretch]);
 
   const animateTouchGlow = useCallback(
     (target: number) => {
@@ -620,12 +632,42 @@ export function GlassSwitch({
     d.lastTime = now;
 
     if (!stage.reducedMotion && baseConfig.interactive) {
-      const stretch = velocityStretch(
-        vxPxPerMs,
+      const targetStretch = velocityStretch(
+        d.vxPxPerSec / 1000,
         deform.maxVelocityStretch * baseConfig.motion.elasticity,
       );
-      live.current.stretchX = 1 + stretch;
-      live.current.stretchY = 1 - stretch * deform.crossAxisRatio;
+      const nextStretch = stepDragStretch(live.current.stretchX - 1, targetStretch, dt);
+      live.current.stretchX = 1 + nextStretch;
+      live.current.stretchY = 1 - nextStretch * deform.crossAxisRatio;
+
+      if (!dragStretchRafRef.current) {
+        dragStretchLastRef.current = now;
+        const tickStretch = (ts: number) => {
+          dragStretchRafRef.current = 0;
+          const dr = dragRef.current;
+          if (!dr.active || !dr.moved) return;
+          const stepDt = Math.max(4, ts - dragStretchLastRef.current);
+          dragStretchLastRef.current = ts;
+          const idleMs = ts - dr.lastTime;
+          const effVx = decayDragVelocity(dr.vxPxPerSec, idleMs);
+          if (idleMs > 20) dr.vxPxPerSec = effVx;
+          const goal = velocityStretch(
+            effVx / 1000,
+            deform.maxVelocityStretch * baseConfig.motion.elasticity,
+          );
+          const cur = live.current.stretchX - 1;
+          const next = stepDragStretch(cur, goal, stepDt);
+          if (Math.abs(next - cur) > 1e-5) {
+            live.current.stretchX = 1 + next;
+            live.current.stretchY = 1 - next * deform.crossAxisRatio;
+            paint();
+          }
+          if (Math.abs(next) > 0.0005 || Math.abs(dr.vxPxPerSec) > 8) {
+            dragStretchRafRef.current = requestAnimationFrame(tickStretch);
+          }
+        };
+        dragStretchRafRef.current = requestAnimationFrame(tickStretch);
+      }
     }
 
     live.current.cx = cx;
@@ -636,6 +678,7 @@ export function GlassSwitch({
   const finishPointer = (e: PointerEvent<HTMLButtonElement>) => {
     const d = dragRef.current;
     if (!d.active || d.pointerId !== e.pointerId) return;
+    stopDragStretch();
     const wasMoved = d.moved;
     const stale = performance.now() - d.lastTime > 120;
     const vx = wasMoved && !stale ? d.vxPxPerSec : 0;

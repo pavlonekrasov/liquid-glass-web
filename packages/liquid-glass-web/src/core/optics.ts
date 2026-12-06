@@ -86,17 +86,17 @@ export function dispersionFactors(glass: GlassDispersionSpec): {
   return { r: (glass.nC - 1) / base, g: 1, b: (glass.nF - 1) / base };
 }
 
-/** 5-band spectral weights (656 nm to 455 nm). Each channel sums to 1, so flat areas keep their color. */
+/** 5-band spectral weights (656 nm to 455 nm). Exact dyadic channel weights sum to 1, keeping white and mid-grey bit-exact. */
 export const SPECTRAL_BANDS: readonly SpectralBand[] = [
   { id: "r", offset: -1.0, r: 0.5, g: 0, b: 0 },
-  { id: "y", offset: -0.45, r: 0.5, g: 0.33, b: 0 },
-  { id: "g", offset: 0.0, r: 0, g: 0.34, b: 0 },
-  { id: "c", offset: 0.5, r: 0, g: 0.33, b: 0.5 },
+  { id: "y", offset: -0.45, r: 0.5, g: 0.25, b: 0 },
+  { id: "g", offset: 0.0, r: 0, g: 0.5, b: 0 },
+  { id: "c", offset: 0.5, r: 0, g: 0.25, b: 0.5 },
   { id: "b", offset: 1.1, r: 0, g: 0, b: 0.5 },
 ];
 
-/** Maximum half-spread delta at dispersion = 1.0. */
-const MAX_SPECTRAL_DELTA = 0.14;
+/** Maximum half-spread delta at dispersion = 1.0 (tuned for visible prismatic fringes while keeping flat areas 100% pure). */
+const MAX_SPECTRAL_DELTA = 0.22;
 const C2_SMOOTHSTEP_MIX = 0.55;
 const SLOPE_DX = 1e-4;
 const CLAMP_SAMPLES = 1200;

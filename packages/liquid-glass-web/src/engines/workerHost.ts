@@ -37,8 +37,8 @@ import RENDER_WORKER_SOURCE from "./worker/renderWorker.ts?worker-source";
 
 /** The worker must be drawing within this long of starting, or the main thread draws instead. */
 const READY_TIMEOUT_MS = 2500;
-/** Frames sent and not yet drawn; one more frame waits (Glass-HQ keeps the same limit). */
-const MAX_IN_FLIGHT = 2;
+/** Keep at most 1 worker frame in flight so slow readback batches never pile up in Gecko's OffscreenCanvas IPC queue or add 2-frame drag lag. */
+const MAX_IN_FLIGHT = 1;
 
 /** Bitmaps keep the canvas's own straight values: no premultiply, no color conversion. */
 const BITMAP_OPTIONS: ImageBitmapOptions = { premultiplyAlpha: "none", colorSpaceConversion: "none" };

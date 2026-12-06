@@ -21,11 +21,27 @@ import {
   onSharedLensContextRestored,
   type BatchLensJob,
   type LensBackdropSource,
+  type LensBitmapContext,
   type LensRenderOutcome,
   type LensRenderParams,
   type LensSurfaceCanvas,
   type LensSurfaceContext,
 } from "./lensWebgl.ts";
+
+/**
+ * Inside a Gecko (Firefox) Web Worker, transferred OffscreenCanvas 2D contexts hit a one-time
+ * 30-70 ms accelerated-surface promotion stall per mirror (~450 ms across 12 mirrors during
+ * initial scroll). Using `bitmaprenderer` + one `glCanvas.transferToImageBitmap()` + parallel
+ * `createImageBitmap` slices eliminates all promotion stalls (~7.2 ms/frame). WebKit's 2D copy
+ * is GPU-to-GPU (~0.12 ms/frame) and supports `{ desynchronized: true }` for ProMotion 120 Hz,
+ * so WebKit, Chromium, and main-thread hosts keep `"2d"`.
+ */
+function shouldUseWorkerBitmapRenderer(): boolean {
+  if (typeof document !== "undefined") return false;
+  if (typeof OffscreenCanvas === "undefined" || typeof createImageBitmap !== "function") return false;
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  return /Gecko\/\d/i.test(ua) && !/AppleWebKit|Chrome|Chromium/i.test(ua);
+}
 
 export interface HostLensJob {
   /** The mirror: its surface, and the key of its pooled backdrop texture and frost. */
@@ -85,13 +101,17 @@ export interface RenderHost {
 
 interface Surface {
   readonly canvas: LensSurfaceCanvas;
-  readonly ctx: LensSurfaceContext;
+  readonly ctx: LensSurfaceContext | null;
+  readonly bitmapCtx: LensBitmapContext | null;
+  gen: number;
 }
 
 export class LocalRenderHost implements RenderHost {
   readonly kind = "local" as const;
   private readonly surfaces = new Map<string, Surface>();
   private sceneGpu: SceneGpu | null = null;
+  private blitScratch: OffscreenCanvas | null = null;
+  private blitScratchCtx: OffscreenCanvasRenderingContext2D | null = null;
 
   pending(): boolean {
     return false;
@@ -125,6 +145,22 @@ export class LocalRenderHost implements RenderHost {
   }
 
   attachSurface(id: string, canvas: LensSurfaceCanvas, options?: SurfaceAttachOptions): boolean {
+    if (
+      !options?.desynchronized &&
+      shouldUseWorkerBitmapRenderer() &&
+      typeof OffscreenCanvas !== "undefined" &&
+      canvas instanceof OffscreenCanvas
+    ) {
+      try {
+        const bitmapCtx = canvas.getContext("bitmaprenderer") as LensBitmapContext | null;
+        if (bitmapCtx) {
+          this.surfaces.set(id, { canvas, ctx: null, bitmapCtx, gen: 0 });
+          return true;
+        }
+      } catch {
+        // Fall back to standard 2D context below.
+      }
+    }
     let ctx: LensSurfaceContext | null = null;
     if (options?.desynchronized) {
       try {
@@ -135,7 +171,7 @@ export class LocalRenderHost implements RenderHost {
     }
     ctx ??= canvas.getContext("2d") as LensSurfaceContext | null;
     if (!ctx) return false;
-    this.surfaces.set(id, { canvas, ctx });
+    this.surfaces.set(id, { canvas, ctx, bitmapCtx: null, gen: 0 });
     return true;
   }
 
@@ -146,7 +182,17 @@ export class LocalRenderHost implements RenderHost {
 
   clearSurface(id: string): void {
     const surface = this.surfaces.get(id);
-    surface?.ctx.clearRect(0, 0, surface.canvas.width, surface.canvas.height);
+    if (!surface) return;
+    surface.gen += 1;
+    if (surface.bitmapCtx) {
+      try {
+        surface.bitmapCtx.transferFromImageBitmap(null);
+      } catch {
+        // Older implementations may reject null; zero-size reset is safe fallback.
+      }
+      return;
+    }
+    surface.ctx?.clearRect(0, 0, surface.canvas.width, surface.canvas.height);
   }
 
   blitSurface(
@@ -161,7 +207,31 @@ export class LocalRenderHost implements RenderHost {
   ): void {
     const surface = this.surfaces.get(id);
     if (!surface) return;
-    const { canvas, ctx } = surface;
+    surface.gen += 1;
+    const { canvas, ctx, bitmapCtx } = surface;
+    if (bitmapCtx && typeof OffscreenCanvas !== "undefined") {
+      if (!this.blitScratch) {
+        this.blitScratch = new OffscreenCanvas(Math.max(1, width), Math.max(1, height));
+        this.blitScratchCtx = this.blitScratch.getContext("2d");
+      }
+      if (!this.blitScratchCtx) return;
+      const w = Math.max(1, width);
+      const h = Math.max(1, height);
+      if (this.blitScratch.width !== w) this.blitScratch.width = w;
+      if (this.blitScratch.height !== h) this.blitScratch.height = h;
+      this.blitScratchCtx.clearRect(0, 0, w, h);
+      this.blitScratchCtx.drawImage(source, sx, sy, sw, sh, 0, 0, w, h);
+      if (canvas.width !== w) canvas.width = w;
+      if (canvas.height !== h) canvas.height = h;
+      const bmp = this.blitScratch.transferToImageBitmap();
+      try {
+        bitmapCtx.transferFromImageBitmap(bmp);
+      } finally {
+        bmp.close();
+      }
+      return;
+    }
+    if (!ctx) return;
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
     ctx.clearRect(0, 0, width, height);
@@ -189,20 +259,35 @@ export class LocalRenderHost implements RenderHost {
       } else {
         backdrop = job.backdrop;
       }
+      surface.gen += 1;
+      const expectedGen = surface.gen;
+      const surfaceId = job.surface;
       batch.push({
-        key: job.surface,
+        key: surfaceId,
         backdrop,
         destCanvas: surface.canvas,
         destCtx: surface.ctx,
+        destBitmapCtx: surface.bitmapCtx,
+        canCommit: () => this.surfaces.get(surfaceId) === surface && surface.gen === expectedGen,
         params: job.params,
         sourceSignature: job.sourceSignature,
       });
       order.push(i);
     }
-    if (batch.length > 0) {
-      const results = lens.renderBatch(batch);
-      for (let k = 0; k < results.length; k++) outcomes[order[k]] = results[k];
+    if (batch.length === 0) {
+      done(outcomes);
+      return;
     }
+    const usesBitmap = batch.some((job) => Boolean(job.destBitmapCtx));
+    if (usesBitmap) {
+      lens.renderBatchAsync(batch, (results) => {
+        for (let k = 0; k < results.length; k++) outcomes[order[k]] = results[k];
+        done(outcomes);
+      });
+      return;
+    }
+    const results = lens.renderBatch(batch);
+    for (let k = 0; k < results.length; k++) outcomes[order[k]] = results[k];
     done(outcomes);
   }
 
@@ -232,16 +317,20 @@ export class LocalRenderHost implements RenderHost {
     } else {
       backdrop = backdropSource;
     }
-    const outcome = lens.renderUnionCapsules(
+    surface.gen += 1;
+    const expectedGen = surface.gen;
+    lens.renderUnionCapsulesAsync(
       backdrop,
       surface.canvas,
       surface.ctx,
+      surface.bitmapCtx,
       capsules,
       mergeK,
       params,
       surfaceId,
       sourceSignature,
+      () => this.surfaces.get(surfaceId) === surface && surface.gen === expectedGen,
+      done,
     );
-    done(outcome);
   }
 }

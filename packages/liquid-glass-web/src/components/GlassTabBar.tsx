@@ -26,6 +26,7 @@ import {
 import {
   blendSpringVelocity,
   clamp01,
+  decayDragVelocity,
   GLASS_PHYSICS,
   glassDeformationForSize,
   projectMomentum,
@@ -33,6 +34,7 @@ import {
   rubberband,
   smoothDragVelocity,
   smoothstep,
+  stepDragStretch,
   tapFlightBell,
   velocityStretch,
   type InteractionSource,
@@ -460,6 +462,8 @@ export function GlassTabBar({
   const anims = useRef<AnimationPlaybackControls[]>([]);
   const flyingRef = useRef(false);
   const barGlowAnim = useRef<AnimationPlaybackControls | null>(null);
+  const dragStretchRafRef = useRef(0);
+  const dragStretchLastRef = useRef(0);
   const releaseVelocityRef = useRef(0);
   const wasLiftedRef = useRef(false);
   const liftedByDragOrParkRef = useRef(false);
@@ -528,7 +532,8 @@ export function GlassTabBar({
       const nextTransform = leanActive ? `translate3d(${barLeanX.toFixed(2)}px, 0, 0)` : "";
       if (pill.style.transform !== nextTransform) {
         pill.style.transform = nextTransform;
-        if (!stage.hicBridge) notifyUnionMove();
+        if (stage.hicBridge) requestChromePaint();
+        else notifyUnionMove();
       }
     }
 
@@ -555,7 +560,7 @@ export function GlassTabBar({
       if (useContentPath) {
         const sig =
           loupeOpacity > 0.01
-            ? `${(cx + barLeanX).toFixed(1)},${sx.toFixed(3)},${sy.toFixed(3)},1`
+            ? `${(cx + barLeanX).toFixed(2)},${sx.toFixed(4)},${sy.toFixed(4)},1`
             : "0";
         if (sig !== lastLoupeMirrorSigRef.current) {
           lastLoupeMirrorSigRef.current = sig;
@@ -699,16 +704,25 @@ export function GlassTabBar({
     isRefractingLoupe,
     notifyUnionMove,
     pillDeform.touchGlowRadius,
+    requestChromePaint,
     stage.hicBridge,
     stage.reducedMotion,
     useContentPath,
   ]);
 
+  const stopDragStretch = useCallback(() => {
+    if (dragStretchRafRef.current) {
+      cancelAnimationFrame(dragStretchRafRef.current);
+      dragStretchRafRef.current = 0;
+    }
+  }, []);
+
   const stopAnims = useCallback(() => {
+    stopDragStretch();
     for (const c of anims.current) c.stop();
     anims.current = [];
     flyingRef.current = false;
-  }, []);
+  }, [stopDragStretch]);
 
   const animateBarTouchGlow = useCallback(
     (target: number) => {
@@ -1255,6 +1269,8 @@ export function GlassTabBar({
       }
       // Start from where the pill is and close the gap to the finger on the critically damped
       // spring instead of jumping there; once closed, the pill tracks the finger exactly.
+      s.lastX = e.clientX;
+      s.lastTime = performance.now();
       const gap = live.current.cx - (e.clientX - wrap.getBoundingClientRect().left + s.grabOffsetX);
       if (Math.abs(gap) > 0.5) {
         s.catchUpX = gap;
@@ -1278,21 +1294,52 @@ export function GlassTabBar({
     const vxPxPerMs = (e.clientX - s.lastX) / dt;
     s.vxPxPerSec = smoothDragVelocity(s.vxPxPerSec, vxPxPerMs * 1000);
     const effMaxStretch = pillDeform.maxVelocityStretch * config.motion.elasticity;
-    const stretch =
+    const targetStretch =
       stage.reducedMotion || !config.interactive
         ? 0
-        : velocityStretch(vxPxPerMs, effMaxStretch);
+        : velocityStretch(s.vxPxPerSec / 1000, effMaxStretch);
     s.lastX = e.clientX;
     s.lastTime = now;
 
-    live.current.stretchX = 1 + stretch;
-    live.current.stretchY = 1 - stretch * pillDeform.crossAxisRatio;
+    // Follow smoothed drag velocity gently so uneven mouse polling never vibrates the loupe,
+    // and relax back to 1.0 whenever the pointer pauses mid-drag.
+    const nextStretch = stepDragStretch(live.current.stretchX - 1, targetStretch, dt);
+    live.current.stretchX = 1 + nextStretch;
+    live.current.stretchY = 1 - nextStretch * pillDeform.crossAxisRatio;
     paintIndicators();
+
+    if (!stage.reducedMotion && config.interactive && !dragStretchRafRef.current) {
+      dragStretchLastRef.current = now;
+      const tickStretch = (ts: number) => {
+        dragStretchRafRef.current = 0;
+        const sc = scrubRef.current;
+        if (!sc.active || !sc.moved) return;
+        const stepDt = Math.max(4, ts - dragStretchLastRef.current);
+        dragStretchLastRef.current = ts;
+        const idleMs = ts - sc.lastTime;
+        const effVx = decayDragVelocity(sc.vxPxPerSec, idleMs);
+        if (idleMs > 20) sc.vxPxPerSec = effVx;
+        const maxS = pillDeform.maxVelocityStretch * config.motion.elasticity;
+        const goal = velocityStretch(effVx / 1000, maxS);
+        const cur = live.current.stretchX - 1;
+        const next = stepDragStretch(cur, goal, stepDt);
+        if (Math.abs(next - cur) > 1e-5) {
+          live.current.stretchX = 1 + next;
+          live.current.stretchY = 1 - next * pillDeform.crossAxisRatio;
+          paintIndicators();
+        }
+        if (Math.abs(next) > 0.0005 || Math.abs(sc.vxPxPerSec) > 8) {
+          dragStretchRafRef.current = requestAnimationFrame(tickStretch);
+        }
+      };
+      dragStretchRafRef.current = requestAnimationFrame(tickStretch);
+    }
   };
 
   const finishScrub = (e: PointerEvent<HTMLDivElement>) => {
     const s = scrubRef.current;
     if (!s.active || s.pointerId !== e.pointerId) return;
+    stopDragStretch();
     scrubCleanupRef.current?.();
     scrubCleanupRef.current = null;
     const wasMoved = s.moved;

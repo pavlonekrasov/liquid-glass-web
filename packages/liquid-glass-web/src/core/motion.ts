@@ -388,3 +388,39 @@ export function smoothDragVelocity(
   if (Math.sign(clampedInst) !== Math.sign(prevVxPxPerSec)) return clampedInst;
   return Math.max(-maxVelocity, Math.min(maxVelocity, clampedInst * 0.55 + prevVxPxPerSec * 0.45));
 }
+
+/**
+ * Critically damped exponential follower for drag-time loupe stretch so uneven mouse/touch
+ * polling never makes the stretched loupe vibrate or snap. Snaps cleanly to `target` once
+ * within 0.0005 so animation loops can sleep at rest.
+ */
+export function stepDragStretch(
+  current: number,
+  target: number,
+  dtMs: number,
+  tauMs = 46,
+): number {
+  if (!Number.isFinite(current)) return Number.isFinite(target) ? target : 0;
+  if (!Number.isFinite(target)) return current;
+  if (!Number.isFinite(dtMs) || dtMs <= 0) return current;
+  const tau = Number.isFinite(tauMs) && tauMs > 1 ? tauMs : 46;
+  const alpha = 1 - Math.exp(-Math.min(100, dtMs) / tau);
+  const next = current + (target - current) * alpha;
+  return Math.abs(target - next) < 0.0005 ? target : next;
+}
+
+/**
+ * Decays tracked drag velocity toward 0 while the pointer pauses mid-drag so velocity
+ * stretch relaxes smoothly back to 1.0 instead of staying frozen on hold.
+ */
+export function decayDragVelocity(
+  vxPxPerSec: number,
+  idleMs: number,
+  halfLifeMs = 34,
+): number {
+  if (!Number.isFinite(vxPxPerSec) || vxPxPerSec === 0) return 0;
+  if (!Number.isFinite(idleMs) || idleMs <= 20) return vxPxPerSec;
+  const hl = Number.isFinite(halfLifeMs) && halfLifeMs > 1 ? halfLifeMs : 34;
+  const decayed = vxPxPerSec * Math.pow(0.5, (idleMs - 20) / hl);
+  return Math.abs(decayed) < 8 ? 0 : decayed;
+}
