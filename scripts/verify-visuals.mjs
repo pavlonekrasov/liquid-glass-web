@@ -751,7 +751,7 @@ try {
       buffers: [shotPlasmaParked, shotPlasmaResting],
     },
     {
-      title: "Daylight Feed (WCAG AA + tint parity) | Tier 2 Aave 5-Band Ribbon",
+      title: "Daylight Feed (WCAG AA + tint parity) | Tier 2 Content-Path 5-Band Ribbon",
       buffers: [shotDaylightFeed, shotRibbonAave],
     },
     {

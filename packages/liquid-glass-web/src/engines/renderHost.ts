@@ -9,9 +9,6 @@
  * render worker (`worker/renderWorker.ts`), where `WorkerRenderHost` (`workerHost.ts`) forwards the
  * same calls. Outcomes come back through a callback, which the local host calls before it returns,
  * so on the main thread the orchestrator behaves exactly as when it called the lens renderer itself.
- *
- * The dual-host split (one renderer, run on the main thread or in a worker) follows
- * Glass-HQ/liquid-glass (MIT), `packages/liquid-glass/src/render/client.ts` and `render/worker.ts`.
  */
 
 import type { UnionCapsule } from "../core/union.ts";

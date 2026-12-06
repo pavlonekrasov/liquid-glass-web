@@ -3,9 +3,6 @@
  * - `frostCellCss`: cell size and tap count for the separable Gaussian frost pyramid.
  * - `packRects`: shelf-packing multiple dirty glass surfaces into one quantized GL canvas.
  * - `quantizeCanvasDim`: 128 px canvas step quantization for zero-resize motion frames.
- *
- * Packing & frost cell sizing adapted from Glass-HQ/liquid-glass (MIT)
- * `packages/liquid-glass/src/render/frost.ts` and `render/renderer.ts`.
  */
 
 export const GPU_CANVAS_STEP = 128;

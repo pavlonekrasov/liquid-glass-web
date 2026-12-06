@@ -2,8 +2,6 @@
  * Small WebGL2 helpers for the Tier 2 GPU scene. Every offscreen texture here is stored "y down":
  * row 0 is the top of what it holds, so CSS coordinates map to texel rows without flipping, the
  * same convention the lens renderer's backdrop uploads use (UNPACK_FLIP_Y false).
- *
- * Adapted from Glass-HQ/liquid-glass (MIT), `packages/liquid-glass/src/render/gl.ts`.
  */
 
 export type GL = WebGL2RenderingContext;

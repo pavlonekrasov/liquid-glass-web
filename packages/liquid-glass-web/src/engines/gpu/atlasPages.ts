@@ -4,15 +4,14 @@
  * Placement itself is the planner's (`GpuAtlas` on the main thread); this class only executes,
  * so it can run wherever the renderer's context lives (the main thread or a render worker).
  *
- * Adapted from Glass-HQ/liquid-glass (MIT), `packages/liquid-glass/src/render/atlas.ts`
- * (pages, straight-alpha probe, GPU premultiply). Compaction copies texels page to page with
- * `blitFramebuffer` instead of re-uploading retained sources.
+ * Compaction copies texels page to page with `blitFramebuffer` instead of re-uploading retained
+ * sources.
  *
  * Alpha: every page holds premultiplied color (the item painter blends ONE, 1 - SRC_ALPHA).
- * Sources are uploaded with UNPACK_PREMULTIPLY_ALPHA_WEBGL. Glass-HQ found WebKit uploading
- * some canvas sources with straight alpha regardless, which leaves a dark fringe around
- * anti-aliased text; the first upload probes for that (10% white reads back 26 premultiplied,
- * 255 straight) and, if so, premultiplies on the GPU as each bitmap is placed.
+ * Sources are uploaded with UNPACK_PREMULTIPLY_ALPHA_WEBGL. WebKit can still upload some canvas
+ * sources with straight alpha regardless, which leaves a dark fringe around anti-aliased text;
+ * the first upload probes for that (10% white reads back 26 premultiplied, 255 straight) and,
+ * if so, premultiplies on the GPU as each bitmap is placed.
  */
 
 import { createProgram, type WebGLProgramHandle } from "../webgl.ts";

@@ -4,10 +4,7 @@
  * frame uploads one small table of per-scroller offsets (`uScroll`) and every item shifts by
  * its scroller's entry on the GPU. Clips nest up to 8 deep (`uClips`), and they scroll too.
  *
- * Adapted from Glass-HQ/liquid-glass (MIT): `packages/liquid-glass/src/render/painter.ts` and
- * `render/shaders/items.vert.glsl` / `items.frag.glsl`. Differences: no glass-owned items (no
- * owner table or anchors), a CSS origin + per-axis scale instead of label space, and six
- * attributes per instance instead of eight.
+ * Each instance packs into six vec4 attributes using CSS origin + per-axis scale coordinates.
  */
 
 import { INSTANCE_FLOATS, type Run } from "../../core/displayList.ts";

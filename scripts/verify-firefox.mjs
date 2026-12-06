@@ -519,7 +519,7 @@ try {
 
     // Measure live tab-switch spring frames:
     // 1) coldFirstClick (includes headless SWGL one-time shader compile on fresh profile)
-    // 2) warmTabSwitch (steady-state 5-band Tier 2 Aave animation performance)
+    // 2) warmTabSwitch (steady-state 5-band Tier 2 content-path animation performance)
     const measureClick = async (tabEl) => {
       const dts = [];
       let visibleLoupeFrames = 0;

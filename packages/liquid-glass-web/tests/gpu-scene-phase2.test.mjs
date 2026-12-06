@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { assignOrders, paintSequence } from "../src/core/paintOrder.ts";
 
 // ---------------------------------------------------------------------------------------------
-// Paint order (adapted from Glass-HQ/liquid-glass capture/order.ts)
+// Paint order
 // ---------------------------------------------------------------------------------------------
 
 const draft = (name) => ({ name, order: Number.NaN });
@@ -86,8 +86,7 @@ test("assignOrders falls back to a full renumber when the gap between kept order
 });
 
 // ---------------------------------------------------------------------------------------------
-// Ledger diff + display list (adapted from Glass-HQ/liquid-glass capture/ledger.ts and
-// render/display-list.ts)
+// Ledger diff + display list
 // ---------------------------------------------------------------------------------------------
 
 import { DisplayList, INSTANCE_FLOATS, KIND_BITMAP, KIND_BOX, KIND_SHADOW, SceneLedger } from "../src/core/displayList.ts";
@@ -259,7 +258,7 @@ test("DisplayList pageStamp only moves for changes that touch the area a mirror 
 });
 
 // ---------------------------------------------------------------------------------------------
-// Atlas planner (adapted from Glass-HQ/liquid-glass render/atlas.ts): shelves, 1024 -> 2048
+// Atlas planner: shelves, 1024 -> 2048
 // pages, a hard 32 MiB budget, and compaction of space released by content scrolled away.
 // ---------------------------------------------------------------------------------------------
 

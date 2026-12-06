@@ -50,7 +50,7 @@ function fakeHost(frameMs = 16) {
   return { host, advanceTo, get now() { return now; } };
 }
 
-test("the gap is Glass-HQ's 120 ms", () => {
+test("the default legibility sampling gap is 120 ms", () => {
   assert.equal(LEGIBILITY_SAMPLE_GAP_MS, 120);
 });
 

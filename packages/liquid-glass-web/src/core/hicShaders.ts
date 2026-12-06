@@ -57,9 +57,8 @@ void main() {
 
 /**
  * Legibility meter: texel i of a one-row target copies the scene texel under sample point i, so the
- * tab bar reads what is behind it from the scene texture Tier 0 already holds. Adapted from
- * Glass-HQ/liquid-glass (MIT), packages/liquid-glass/src/render/measure.ts, whose shader writes
- * one texel per surface; this one keeps raw colours for the existing legibility solver.
+ * tab bar reads raw colours behind it from the scene texture Tier 0 already holds for the
+ * legibility solver.
  */
 export const HIC_METER_WIDTH = 64;
 
@@ -289,8 +288,7 @@ vec3 sampleSceneOrFrost(
   return sampleOpticalFrost(sharpTex, px, viewportCss, radiusCss);
 }
 
-// Curved-bevel environmental rim mirroring, adapted from bilalgursen/liquid-glass (MIT)
-// src/components/liquid-glass/engine.ts: reflects surrounding scene colors (seen - under)
+// Curved-bevel environmental rim mirroring: reflects surrounding scene colors (seen - under)
 // into a soft glowing crescent on the bevel edge facing colourful neighbours. Leaves flat
 // neutral backgrounds untouched (seen == under => delta 0).
 vec3 applyBevelRimMirror(

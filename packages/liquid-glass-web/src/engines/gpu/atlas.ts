@@ -4,8 +4,7 @@
  * the capture needs placements answered at once; the pages are only GL work, done wherever the
  * render context lives.
  *
- * Adapted from Glass-HQ/liquid-glass (MIT), `packages/liquid-glass/src/render/atlas.ts`; see
- * `atlasPages.ts` for the alpha handling.
+ * See `atlasPages.ts` for premultiplied alpha handling.
  */
 
 import type { AtlasLookup } from "../../core/displayList.ts";

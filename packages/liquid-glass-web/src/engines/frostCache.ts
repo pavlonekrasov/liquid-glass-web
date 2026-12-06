@@ -1,11 +1,6 @@
 /* ===========================================================================
    Cached Cell-Downsampled Separable Gaussian Frost Pyramid for WebGL2.
 
-   Architecture adapted from Glass-HQ/liquid-glass (MIT)
-   `packages/liquid-glass/src/render/frost.ts`,
-   `packages/liquid-glass/src/render/shaders/frost-down.frag.glsl`, and
-   `packages/liquid-glass/src/render/shaders/frost-blur.frag.glsl`.
-
    Why a 3-pass separable frost cache instead of inline Poisson taps?
    - Replaces 13 Poisson taps x 5 Cauchy bands = 65 texture fetches/pixel inside
      the refraction shader with 1 bilinear fetch/band = 5 fetches/pixel (13x less

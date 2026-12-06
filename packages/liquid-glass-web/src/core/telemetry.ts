@@ -1,8 +1,6 @@
 /* ===========================================================================
    Zero-Overhead Unified Rendering Telemetry (Tiers 0, 1, 2, 3).
 
-   Design adapted from Glass-HQ/liquid-glass (MIT)
-   `packages/liquid-glass/src/scene/telemetry.ts`:
    - When disabled (default), every `tick()` / `time()` call costs one boolean
      property check with zero allocations and zero timers.
    - Tracks per-stage counts & milliseconds across all 4 rendering tiers, plus

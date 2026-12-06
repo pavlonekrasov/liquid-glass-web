@@ -10,22 +10,21 @@
  * - Opacity multiplies down the tree; outer box-shadows are drawn (analytically, on the GPU).
  * - Per-corner radii and per-side border widths (one color: the first visible side's).
  *
- * Geometry is stored "normalised", as in Glass-HQ/liquid-glass (MIT) `capture/types.ts`: in
- * viewport coordinates as they were when each scroller was first seen. A rect read now is
- * shifted by how far its scroller chain has moved since, so a recapture after scrolling finds
- * the same rects (and sends nothing), and every frame only uploads per-scroller offsets: no DOM
- * walk while the page scrolls.
+ * Geometry is stored "normalised": in viewport coordinates as they were when each scroller was
+ * first seen. A rect read now is shifted by how far its scroller chain has moved since, so a
+ * recapture after scrolling finds the same rects (and sends nothing), and every frame only uploads
+ * per-scroller offsets: no DOM walk while the page scrolls.
  *
  * A capture is a full walk, run only when something may have changed (DOM mutation, resize,
  * pointer, image or font load, visibility), when a sticky element's scroller moved, or when
- * scrolling nears the edge of the captured window (the viewport plus one viewport on each side,
- * Glass-HQ's culling window). Bitmaps are content-keyed, so a recapture re-rasterises only text,
- * gradients or images whose content changed.
+ * scrolling nears the edge of the captured window (the viewport plus one viewport on each side).
+ * Bitmaps are content-keyed, so a recapture re-rasterises only text, gradients or images whose
+ * content changed.
  *
  * A stage's first capture rasterises every bitmap at once (129-215 ms in Firefox). Called with
  * `defer`, a capture only walks: new bitmaps are queued (text measured now, drawn later) and
- * `drain` draws and uploads them in slices, as Glass-HQ's `putAsync` produces bitmaps after the
- * walk (`capture/bitmaps.ts`); the stage shows the display list once the queue is empty.
+ * `drain` draws and uploads them in slices after the walk; the stage shows the display list once
+ * the queue is empty.
  *
  * Not supported here (the mirror falls back to scenePainter for the stage): `mix-blend-mode`
  * other than normal, and pixels the page cannot read (cross-origin media without CORS).

@@ -2,8 +2,6 @@
    Shared Zero-Resize Packed-Pass Hardware WebGL2 Lens Renderer for Tier 2
    (Safari, every iOS browser, and Firefox).
 
-   Packing & single-pass batching architecture adapted from Glass-HQ/liquid-glass
-   (MIT) `packages/liquid-glass/src/render/renderer.ts`:
    - Packs all dirty surfaces in a frame into ONE 128 px-quantized shared WebGL2
      canvas (with 60-frame shrink hysteresis), eliminating per-surface backbuffer
      reallocations (`glCanvas.width = pw`) and mid-frame GPU pipeline stalls.
@@ -196,8 +194,7 @@ vec3 applyTone(vec3 col, float sat, float bright, float cont) {
   return clamp(c, 0.0, 1.0);
 }
 
-// Curved-bevel environmental rim mirroring, adapted from bilalgursen/liquid-glass (MIT)
-// src/components/liquid-glass/engine.ts: the outer curved bevel reflects surrounding scene
+// Curved-bevel environmental rim mirroring: the outer curved bevel reflects surrounding scene
 // colors (seen - under) into a soft crescent facing colourful neighbours, while leaving
 // flat uniform backgrounds strictly untouched (delta = 0).
 vec3 applyBevelRimMirror(
@@ -906,8 +903,15 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
         if (!slot) continue;
         const { destCanvas, destCtx, destBitmapCtx, canCommit } = p.job;
         if (destBitmapCtx) {
+          // Gecko's ImageBitmapRenderingContext.transferFromImageBitmap ignores the lazy
+          // sub-rect crop on ImageBitmaps unless resizeWidth/resizeHeight forces a cropped surface.
+          const cropOpts: ImageBitmapOptions = {
+            resizeWidth: slot.w,
+            resizeHeight: slot.h,
+            resizeQuality: "pixelated",
+          };
           tasks.push(
-            createImageBitmap(glBmp, slot.x, slot.y, slot.w, slot.h).then(
+            createImageBitmap(glBmp, slot.x, slot.y, slot.w, slot.h, cropOpts).then(
               (bmp) => {
                 try {
                   if (!canCommit || canCommit()) {
@@ -1158,7 +1162,11 @@ function createSharedLensRenderer(): SharedLensRenderer | null {
         return "ok";
       }
       if (onComplete && typeof createImageBitmap === "function") {
-        createImageBitmap(glBmp, 0, 0, pw, ph).then(
+        createImageBitmap(glBmp, 0, 0, pw, ph, {
+          resizeWidth: pw,
+          resizeHeight: ph,
+          resizeQuality: "pixelated",
+        }).then(
           (bmp) => {
             try {
               if (!canCommit || canCommit()) {

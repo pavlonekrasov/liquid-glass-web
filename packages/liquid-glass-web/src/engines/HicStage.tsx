@@ -65,7 +65,7 @@ export interface HicStageProps {
   chromeChildren: ReactNode;
 }
 
-/** Meter readbacks in flight at once (Glass-HQ measure.ts uses 3 pixel-pack buffers). */
+/** Meter readbacks in flight at once (3 pixel-pack buffers). */
 const METER_BUFFERS = 3;
 
 function surfaceKindCode(kind: HicSurfaceKind): number {
@@ -293,11 +293,10 @@ export function HicStage({
     let fallbackTriggered = false;
     const probePx = new Uint8Array(4);
 
-    // Legibility meter, adapted from Glass-HQ/liquid-glass (MIT),
-    // packages/liquid-glass/src/render/measure.ts: copy the scene texels under the requested points
-    // into one row, read the row into a pixel-pack buffer, fence it, and collect it on a later frame
-    // once the fence has signalled. The main thread never waits on the GPU, where reading a canvas
-    // under the tab bar back cost 12-14 ms per sample.
+    // Legibility meter: copy the scene texels under the requested points into one row, read the
+    // row into a pixel-pack buffer, fence it, and collect it on a later frame once the fence has
+    // signalled. The main thread never waits on the GPU, where reading a canvas under the tab bar
+    // back cost 12-14 ms per sample.
     interface MeterRequest {
       points: readonly HicPoint[];
       done: (colors: HicMeterColors | null) => void;

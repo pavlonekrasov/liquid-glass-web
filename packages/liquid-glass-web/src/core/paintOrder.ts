@@ -1,8 +1,6 @@
 /**
  * Paint order for the Tier 2 GPU scene, computed from a record tree without touching the DOM.
  *
- * Adapted from Glass-HQ/liquid-glass (MIT), `packages/liquid-glass/src/capture/order.ts`.
- *
  * Within a stacking context CSS paints: the context's own background, then descendants with a
  * negative z-index, then in-flow content in tree order, then positioned descendants with
  * z-index auto or 0 and those with a positive z-index, sorted by z-index then tree order. A

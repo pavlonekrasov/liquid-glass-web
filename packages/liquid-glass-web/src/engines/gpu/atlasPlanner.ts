@@ -4,12 +4,10 @@
  * binds. This is the pure bookkeeping half: no WebGL, so it is unit-tested in Node. `atlas.ts`
  * mirrors its pages as textures and executes its compaction plans on the GPU.
  *
- * Adapted from Glass-HQ/liquid-glass (MIT), `packages/liquid-glass/src/render/atlas.ts`
- * (`shelfFit`, growing pages, dead-space compaction). Differences, per the approved Phase 2 plan:
- * pages are 1024 then 2048 (not 4096) and all pages share one hard 32 MiB budget (a mobile
- * Safari tab is killed well before desktop limits); there are no dedicated oversize pages (the
- * capture scales sources down to fit 2048); a page whose bitmaps were all released is dropped
- * at once; and compaction moves texels on the GPU instead of re-uploading retained bitmaps.
+ * Pages grow from 1024 to 2048 (never 4096) and share one hard 32 MiB budget (a mobile Safari
+ * tab is killed well before desktop limits); there are no dedicated oversize pages (the capture
+ * scales sources down to fit 2048); a page whose bitmaps were all released is dropped at once;
+ * and compaction moves texels on the GPU instead of re-uploading retained bitmaps.
  */
 
 export const ATLAS_PAGE_SIZES = [1024, 2048] as const;

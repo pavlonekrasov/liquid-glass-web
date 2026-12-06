@@ -177,10 +177,9 @@ const WARM_SLICE_MS = 8;
 
 /**
  * Run `step` between frames, with a time budget in ms: in idle time where the browser has
- * `requestIdleCallback` (with a 250 ms timeout, as Glass-HQ/liquid-glass (MIT) schedules its
- * capture in `packages/liquid-glass/src/capture/index.ts`), else in a task right after the next
- * frame. Safari has no idle callback; Glass-HQ's 50 ms timer there, one per slice, put the
- * switch-over 1.3-1.75 s after the first glass frame in WebKit.
+ * `requestIdleCallback` (with a 250 ms timeout), else in a task right after the next frame
+ * (Safari has no idle callback, and a 50 ms per-slice timer delayed switch-over by 1.3-1.75 s
+ * after the first glass frame in WebKit).
  */
 function betweenFrames(step: (budgetMs: number) => void): void {
   if (typeof requestIdleCallback === "function") {

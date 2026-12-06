@@ -219,6 +219,10 @@ export function GlassTabBar({
     [config.pressCompression],
   );
 
+  const activeLegibility = localLegibility ?? stage.legibility;
+  const activeContentInk: "light" | "dark" =
+    config.adaptiveContrast && activeLegibility ? activeLegibility.polarity : config.foreground;
+
   const { diag: barDiag } = useLiquidGlass(pillRef, svgRef, config, {
     role: "surface",
     enabled: !useHic,
@@ -229,6 +233,7 @@ export function GlassTabBar({
     role: "loupe",
     enabled: !useHic && isRefractingLoupe,
     contentPath: useContentPath,
+    contentInk: activeContentInk,
     mirrorBackdrop: useContentPath,
     frostOnly,
     scaleMultiplier: 1.0,
@@ -431,8 +436,6 @@ export function GlassTabBar({
       },
     };
   }, [useHic, size, config]);
-
-  const activeLegibility = localLegibility ?? stage.legibility;
 
   useEffect(() => {
     onDiagnostics?.({

@@ -21,7 +21,7 @@
 //      pill on a critically damped spring, with no loupe, lift or stretch. A drag that starts away
 //      from the pill glides to the finger, then tracks it exactly.
 //  11. Legibility sampling (Phase 3): while the feed scrolls, the tab bar samples what is behind it
-//      at most every 120 ms (Glass-HQ READBACK_GAP_MS) and once more after the scroll stops (Chrome
+//      at most every 120 ms and once more after the scroll stops (Chrome
 //      Tier 0, WebKit, Firefox). Chrome Tier 0 reads a live <canvas> under the bar through its
 //      scene texture with 0 synchronous readbacks, and picks the same text colour and contrast as
 //      Tier 1 on the daylight feed (top and stripes).
@@ -1116,8 +1116,7 @@ async function measureCanvasLegibility(page) {
 
 // Legibility samples while the feed scrolls (Phase 3). The tab bar used to hit-test its 10 points
 // (and read back any canvas under them) on every scroll frame: 1-3.8 ms per frame in Tier 2.
-// Glass-HQ/liquid-glass (MIT) spaces its backdrop readings 120 ms apart
-// (packages/liquid-glass/src/render/measure.ts, READBACK_GAP_MS). A sample starts when it reads the
+// Backdrop readings are spaced 120 ms apart (LEGIBILITY_SAMPLE_GAP_MS). A sample starts when it reads the
 // backdrop: in Tier 2 its burst of elementsFromPoint calls at the bar's 10 grid points, in Tier 0
 // the meter's readback (its fence; the hit tests follow when the colours come back). Scrolls 40
 // frames of 6 px, then rests 700 ms.
@@ -1432,21 +1431,41 @@ async function verifyTier2Engine(engineName, browser) {
   await page.goto(`${base}/lab?backdrop=grid&paused=1&fused=1`, { waitUntil: "networkidle" });
   await hideLabControls(page);
   await waitFrames(page, 24);
-  await page.waitForTimeout(450);
+  await page
+    .waitForFunction(
+      () => {
+        const um = document.querySelector(".lgw-container .lgw-container__union-mirror");
+        return Boolean(um && !um.hidden);
+      },
+      null,
+      { timeout: 2500 },
+    )
+    .catch(() => {});
+  await waitFrames(page, 6);
   const fusedMeta = await page.evaluate(() => {
     const c = document.querySelector(".lgw-container");
     const um = c?.querySelector(".lgw-container__union-mirror");
+    const r = c?.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
     return {
       fused: c?.getAttribute("data-lgw-union"),
       unionMirrorHidden: um?.hidden ?? true,
       unionMirrorSize: um ? [um.width, um.height] : null,
+      expectedSize: r ? [Math.round(r.width * dpr), Math.round(r.height * dpr)] : null,
       hostKind: window.__lgwRenderHost?.kind() ?? null,
     };
   });
   check(
     engineName,
-    "Fused GlassContainer activates GPU meniscus mirror",
-    fusedMeta.fused === "true" && fusedMeta.unionMirrorHidden === false,
+    "Fused GlassContainer activates GPU meniscus mirror with exact pixel dimensions",
+    fusedMeta.fused === "true" &&
+      fusedMeta.unionMirrorHidden === false &&
+      Boolean(
+        fusedMeta.unionMirrorSize &&
+          fusedMeta.expectedSize &&
+          Math.abs(fusedMeta.unionMirrorSize[0] - fusedMeta.expectedSize[0]) <= 2 &&
+          Math.abs(fusedMeta.unionMirrorSize[1] - fusedMeta.expectedSize[1]) <= 2,
+      ),
     JSON.stringify(fusedMeta),
   );
   await page.locator(".lgw-container").first().screenshot({ path: path.join(out, `${engineName}-grid-fused.png`) });
@@ -1455,7 +1474,17 @@ async function verifyTier2Engine(engineName, browser) {
   await page.goto(`${base}/lab?backdrop=grid&paused=1&bench=fusion`, { waitUntil: "networkidle" });
   await hideLabControls(page);
   await waitFrames(page, 24);
-  await page.waitForTimeout(450);
+  await page
+    .waitForFunction(
+      () => {
+        const um = document.querySelector('[data-lgw-container="fusion-bench"] .lgw-container__union-mirror');
+        return Boolean(um && !um.hidden);
+      },
+      null,
+      { timeout: 2500 },
+    )
+    .catch(() => {});
+  await waitFrames(page, 6);
   const fusion5 = await page.evaluate(() => {
     const c = document.querySelector('[data-lgw-container="fusion-bench"]');
     const um = c?.querySelector(".lgw-container__union-mirror");
@@ -1487,6 +1516,10 @@ async function verifyTier2Engine(engineName, browser) {
 
   const loupeMeta = await page.evaluate(() => {
     const loupe = document.querySelector(".lgw-loupe");
+    const clip = loupe?.querySelector(".lgw-loupe__content-clip");
+    const clipFilter = clip ? getComputedStyle(clip).filter : "";
+    const filterId = /url\(["']?#([^"')]+)/.exec(clipFilter)?.[1] ?? null;
+    const filterEl = filterId ? document.getElementById(filterId) : null;
     const realLabel = document.querySelector(".lgw-tabbar .lgw-tab .lgw-tab__label");
     const ghostLabel = document.querySelector(".lgw-loupe__ghost-bar .lgw-tab .lgw-tab__label");
     const r1 = realLabel?.getBoundingClientRect();
@@ -1495,6 +1528,8 @@ async function verifyTier2Engine(engineName, browser) {
       loupeMirror: loupe?.getAttribute("data-lgw-mirror"),
       loupeMode: loupe?.getAttribute("data-lgw-mirror-mode"),
       baselineDeltaY: r1 && r2 ? +Math.abs(r1.top - r2.top).toFixed(2) : null,
+      dispMaps: filterEl ? filterEl.querySelectorAll("feDisplacementMap").length : 0,
+      hasAspectMatrix: Boolean(filterEl?.querySelector('feColorMatrix[result="map_aspect"]')),
     };
   });
   check(
@@ -1505,6 +1540,39 @@ async function verifyTier2Engine(engineName, browser) {
       loupeMeta.baselineDeltaY !== null &&
       loupeMeta.baselineDeltaY <= 1.5,
     JSON.stringify(loupeMeta),
+  );
+  const loupeShot = await page.locator(".lgw-loupe").first().screenshot();
+  const loupeChroma = await page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement("canvas");
+    c.width = img.width;
+    c.height = img.height;
+    const cx = c.getContext("2d");
+    cx.drawImage(img, 0, 0);
+    const { data, width, height } = cx.getImageData(0, 0, c.width, c.height);
+    // Inspect upper icon band (y: 16..52% of loupe) where black icons sit on pure white grid.
+    let chromaPixels = 0;
+    let maxRgbSpread = 0;
+    const y0 = Math.floor(height * 0.16);
+    const y1 = Math.floor(height * 0.52);
+    for (let y = y0; y < y1; y++) {
+      for (let x = 2; x < width - 2; x++) {
+        const i = (y * width + x) * 4;
+        const spread = Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]);
+        if (spread > maxRgbSpread) maxRgbSpread = spread;
+        if (spread >= 40) chromaPixels += 1;
+      }
+    }
+    return { chromaPixels, maxRgbSpread };
+  }, loupeShot.toString("base64"));
+  const expectedDispMaps = engineName === "webkit" ? loupeMeta.dispMaps === 2 && loupeMeta.hasAspectMatrix : loupeMeta.dispMaps === 5;
+  check(
+    engineName,
+    "Lifted loupe renders chromatic dispersion within engine pass budget (Rule W5 <= 2 on WebKit)",
+    expectedDispMaps && loupeChroma.maxRgbSpread >= 100 && loupeChroma.chromaPixels >= 40,
+    JSON.stringify({ ...loupeMeta, ...loupeChroma }),
   );
   await page.locator(".lgw-container").first().screenshot({ path: path.join(out, `${engineName}-grid-parked.png`) });
 

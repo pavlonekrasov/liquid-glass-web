@@ -95,6 +95,17 @@ export const SPECTRAL_BANDS: readonly SpectralBand[] = [
   { id: "b", offset: 1.1, r: 0, g: 0, b: 0.5 },
 ];
 
+/**
+ * 2-band Warm/Cool complementary spectral pair for WebKit bounding-box loupes.
+ * Offsets (-0.78 / +0.82) match the red/blue optical centroids of `SPECTRAL_BANDS`,
+ * and exact dyadic RGB weights (1, 0.5, 0) + (0, 0.5, 1) sum to (1, 1, 1) bit-exact,
+ * delivering vivid dispersion in exactly 2 `feDisplacementMap` passes (Rule W5).
+ */
+export const SPECTRAL_BANDS_2: readonly SpectralBand[] = [
+  { id: "w", offset: -0.78, r: 1, g: 0.5, b: 0 },
+  { id: "c", offset: 0.82, r: 0, g: 0.5, b: 1 },
+];
+
 /** Maximum half-spread delta at dispersion = 1.0 (tuned for visible prismatic fringes while keeping flat areas 100% pure). */
 const MAX_SPECTRAL_DELTA = 0.22;
 const C2_SMOOTHSTEP_MIX = 0.55;
@@ -116,7 +127,7 @@ export function maxSpectralFactor(dispersion: number): number {
   return 1 + blueOffset * spectralDelta(dispersion);
 }
 
-/** Normalized per-band alpha weight for Aave content-path `filter: url()` refraction. */
+/** Normalized per-band alpha weight for SVG content-path `filter: url()` refraction. */
 export function contentSpectralBandAlpha(band: SpectralBand): number {
   void band;
   return 1 / SPECTRAL_BANDS.length;
@@ -933,17 +944,37 @@ export function lensRectInBoxUnits(
 
 /**
  * Displacement scale for one pass. In bounding-box units WebKit scales horizontal
- * displacement by width and vertical displacement by height; `"xy"` keeps CSS px.
+ * displacement by width and vertical displacement by height; `"min"` pairs with
+ * `boxAspectMapMatrix` for exact X+Y displacement in a single pass; `"xy"` keeps CSS px.
  */
 export function boxDisplacementScale(
   scalePx: number,
-  axis: "x" | "y" | "xy",
+  axis: "x" | "y" | "xy" | "min",
   width: number,
   height: number,
 ): number {
   if (axis === "xy") return scalePx;
-  const extent = axis === "x" ? width : height;
+  const extent = axis === "x" ? width : axis === "y" ? height : Math.min(width, height);
   return extent > 0 ? scalePx / extent : 0;
+}
+
+/**
+ * `feColorMatrix` values normalizing an RG displacement map for a single WebKit
+ * `objectBoundingBox` `feDisplacementMap` pass (`scale = scalePx / min(width, height)`).
+ * Scales the longer axis toward neutral `128 / 255` so both axes displace identically in
+ * CSS pixels without clipping (`kX, kY <= 1`) in one pass instead of two.
+ */
+export function boxAspectMapMatrix(width: number, height: number): string {
+  const w = Math.max(1, width);
+  const h = Math.max(1, height);
+  const minDim = Math.min(w, h);
+  const kX = minDim / w;
+  const kY = minDim / h;
+  const neutral = 128 / 255;
+  const offX = neutral * (1 - kX);
+  const offY = neutral * (1 - kY);
+  const f = (n: number) => String(Math.round(n * 1e6) / 1e6);
+  return `${f(kX)} 0 0 0 ${f(offX)}  0 ${f(kY)} 0 0 ${f(offY)}  0 0 1 0 0  0 0 0 1 0`;
 }
 
 /**

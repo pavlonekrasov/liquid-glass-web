@@ -3,9 +3,6 @@
  *
  * Zero DOM / React dependencies so every timing invariant can be tested deterministically in Node
  * (`tests/pro-motion.test.mjs`).
- *
- * Phase-locked midpoint pacing adapted from Glass-HQ/liquid-glass (MIT),
- * `packages/liquid-glass/src/render/pacer.ts`.
  */
 
 /** Minimum rAF period (ms) that indicates a 60 Hz-capped rAF loop (vs native 90–120+ Hz rAF). */

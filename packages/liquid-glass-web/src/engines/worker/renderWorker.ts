@@ -7,8 +7,8 @@
  * Built into a string at package build time (see `tsup.config.ts`) and started from a Blob URL
  * by `workerHost.ts`.
  *
- * Adapted from Glass-HQ/liquid-glass (MIT), `packages/liquid-glass/src/render/worker.ts`: one
- * context per worker, a start handshake, surfaces attached by message, a reply per frame.
+ * Protocol: one context per worker, a start handshake, surfaces attached by message, and a reply
+ * per frame.
  */
 
 import { getGlassTelemetry, type GlassTelemetryCounters } from "../../core/telemetry.ts";

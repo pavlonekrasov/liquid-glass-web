@@ -3,10 +3,9 @@
  * and, in Tier 0, reads them back from the GPU, so a sample on every scroll frame is wasted work:
  * the 220 ms polarity dwell decides when the text switches anyway.
  *
- * Glass-HQ/liquid-glass (MIT) spaces its backdrop readings 120 ms apart
- * (packages/liquid-glass/src/render/measure.ts, READBACK_GAP_MS). Same gap here, counted between
- * the moments samples start reading, plus one more sample after the last request, so the text
- * colour settles on where a scroll stopped rather than on a sample taken mid-scroll.
+ * Backdrop readings are spaced 120 ms apart, counted between the moments samples start reading,
+ * plus one more sample after the last request, so the text colour settles on where a scroll
+ * stopped rather than on a sample taken mid-scroll.
  *
  * A new text colour only commits once a sample at least the polarity dwell (220 ms) later agrees.
  * `confirmAt` makes sure that sample happens even when nothing else asks for one (a still

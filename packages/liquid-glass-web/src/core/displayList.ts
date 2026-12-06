@@ -1,12 +1,7 @@
 /**
  * The Tier 2 GPU scene's display list: what the scene capture says is drawn behind glass, and
  * the instance data the item painter draws it from. Everything here is CPU-side and survives a
- * lost WebGL context (the painter re-uploads it).
- *
- * Adapted from Glass-HQ/liquid-glass (MIT): `packages/liquid-glass/src/capture/ledger.ts` (diff
- * by key) and `packages/liquid-glass/src/render/display-list.ts` (instances, clip table, scroll
- * offsets, damage stamps). Differences: no worker boundary and no glass-owned items (owner and
- * anchor attributes are gone), so an instance is six vec4 attributes instead of eight.
+ * lost WebGL context (the painter re-uploads it). Each instance packs into six vec4 attributes.
  *
  * Units: CSS px. Positions are viewport coordinates at the moment of capture; every frame a
  * scroller's content shifts by how far it has scrolled since (`scrollOffsets`). Colors are

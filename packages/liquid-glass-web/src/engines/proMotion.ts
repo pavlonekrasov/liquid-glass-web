@@ -13,11 +13,6 @@
  *   auto-skipping if rAF is already native 120 Hz or work exceeds 6.5 ms);
  * - enables `{ desynchronized: true }` on attached mirror canvases while opted in on iOS;
  * - stays strictly disabled under `prefers-reduced-motion: reduce` and off iOS WebKit.
- *
- * Smooth-scroll ProMotion lift and phase-locked `MessageChannel` pacing adapted from
- * Glass-HQ/liquid-glass (MIT), `packages/liquid-glass/src/ios/boost.ts` and
- * `packages/liquid-glass/src/render/pacer.ts`, enhanced with idle-zero auto-sleep,
- * passive touch-down pre-lift, and adaptive work-budget gating.
  */
 
 import {

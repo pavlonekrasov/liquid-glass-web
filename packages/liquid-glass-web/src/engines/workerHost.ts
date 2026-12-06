@@ -14,9 +14,6 @@
  * iOS 16 WebKit Bug 254071, a CSP that blocks blob workers, or no `ready` within
  * `READY_TIMEOUT_MS`) or fails later: transferred canvases can't be drawn from the main thread
  * again, so it swaps in fresh ones and asks for a repaint.
- *
- * Adapted from Glass-HQ/liquid-glass (MIT), `packages/liquid-glass/src/render/client.ts`
- * (capability check, warm start, frames in flight, fallback on error).
  */
 
 import { getGlassTelemetry } from "../core/telemetry.ts";

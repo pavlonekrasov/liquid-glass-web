@@ -18,7 +18,9 @@ import {
 } from "../src/core/backdrop.ts";
 import {
   LENS_ORDER,
+  SPECTRAL_BANDS_2,
   boundingBoxFilterUnits,
+  boxAspectMapMatrix,
   boxDisplacementScale,
   lensLayout,
   lensPartRect,
@@ -177,7 +179,44 @@ test("WebKit bounding-box filter helpers avoid empty slices and compute per-axis
   });
   assert.equal(boxDisplacementScale(20, "x", 200, 50), 0.1);
   assert.equal(boxDisplacementScale(20, "y", 200, 50), 0.4);
+  assert.equal(boxDisplacementScale(20, "min", 200, 50), 0.4);
   assert.equal(boxDisplacementScale(20, "xy", 200, 50), 20);
+
+  // Aspect-normalized WebKit map matrix keeps neutral 128/255 exact and scales both axes to exact CSS px.
+  const neutral = 128 / 255;
+  for (const [w, h] of [
+    [94, 64],
+    [64, 94],
+    [64, 64],
+  ]) {
+    const vals = boxAspectMapMatrix(w, h).trim().split(/\s+/).map(Number);
+    assert.equal(vals.length, 20);
+    const kX = vals[0];
+    const offX = vals[4];
+    const kY = vals[6];
+    const offY = vals[9];
+    assert.ok(kX > 0 && kX <= 1 && kY > 0 && kY <= 1, "scale factors must stay in (0, 1] without clipping");
+    assert.ok(Math.abs(kX * neutral + offX - neutral) < 1e-5, "X neutral must stay exact");
+    assert.ok(Math.abs(kY * neutral + offY - neutral) < 1e-5, "Y neutral must stay exact");
+    const sc = boxDisplacementScale(14, "min", w, h);
+    assert.ok(Math.abs(sc * w * kX - 14) < 1e-4, "X displacement must match CSS px");
+    assert.ok(Math.abs(sc * h * kY - 14) < 1e-4, "Y displacement must match CSS px");
+  }
+
+  // 2-band WebKit spectral weights sum bit-exact to (1, 1, 1) in 2 passes.
+  assert.equal(SPECTRAL_BANDS_2.length, 2);
+  assert.equal(
+    SPECTRAL_BANDS_2.reduce((s, b) => s + b.r, 0),
+    1,
+  );
+  assert.equal(
+    SPECTRAL_BANDS_2.reduce((s, b) => s + b.g, 0),
+    1,
+  );
+  assert.equal(
+    SPECTRAL_BANDS_2.reduce((s, b) => s + b.b, 0),
+    1,
+  );
 
   // Circle has zero straight edges: avoidEmpty must never return null or 0-size.
   const circle = lensLayout(60, 60, 30, 16);
@@ -187,10 +226,12 @@ test("WebKit bounding-box filter helpers avoid empty slices and compute per-axis
   }
 });
 
-test("WebKit SVG filter fallback obeys Rule W5 pass budget (never 10 CPU passes)", () => {
+test("WebKit SVG filter obeys Rule W5 pass budget (<= 2 CPU passes, never 10)", () => {
   const hook = read("src/engines/useLiquidGlass.ts");
-  // When boxUnits is true (WebKit), dispersionMode must not run 5x2=10 CPU passes.
+  // When boxUnits is true (WebKit), spectral5 (5x2=10 CPU passes) is forbidden; only small
+  // lifted loupes run aspect-normalized 2-band spectral2 (strictly 2 feDisplacementMap passes).
   assert.match(hook, /const dispersionMode: DispersionMode =\s*!boxUnits\s*&&/);
+  assert.match(hook, /boxUnits && contentPath && role === "loupe"/);
 });
 
 test("styles.css hides child backdrop mirrors when GlassContainer is fused and keeps mirror below tint", () => {
