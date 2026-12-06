@@ -4,7 +4,7 @@
 
 **Live demo:** [liquidglass.pavlonekrasov.com](https://liquidglass.pavlonekrasov.com) · **Material Lab:** [liquidglass.pavlonekrasov.com/lab](https://liquidglass.pavlonekrasov.com/lab)
 
-Most "glass" on the web is a blurred box. `liquid-glass-web` bends the content behind it the way real glass does, with soft rainbow edges and highlights that catch the light, so it looks like the glass in iOS 26. Shapes melt into each other when they get close, controls spring like native ones, and text on top stays readable while the page scrolls. It works in every major browser and picks the best rendering each one supports.
+Most "glass" on the web is a blurred box. `liquid-glass-web` bends the content behind it the way real glass does, with subtle rainbow prism edges on lifted controls and soft highlights that catch the light, so it looks and feels like the glass in iOS 26. Up to 8 shapes can melt into one piece of glass when they get close, controls spring and stretch like native ones, and text on top stays readable while the page scrolls. It works in every major browser — including Safari, every iOS browser, and Firefox — and picks the best rendering each one supports.
 
 ---
 
@@ -90,7 +90,7 @@ export function NavigationShell() {
             <GlassContainer id="nav" mergeRadius={22}>
               <GlassTabBar
                 variant="regular"       // "regular" | "clear" | "tinted"
-                interactive             // glows and squishes when pressed
+                interactive             // lifts, squishes, and stretches on touch or drag
                 adaptiveContrast        // keeps labels readable over any background
                 items={tabs}
                 value={activeTab}
@@ -117,7 +117,7 @@ export function NavigationShell() {
 
 `GlassStage.Chrome` doesn't position anything by itself: without the `overlay` layer, the controls would sit at the bottom of the page instead of floating over it. The layer is `fixed` to the screen, except in Chrome's newest engine (`"html-in-canvas"`), which already draws the controls in a screen-sized layer. Keep `GlassStage.Chrome` a direct child of `GlassStage`, not wrapped in a fragment or another component, or it's treated as page content.
 
-Shapes inside a `GlassContainer` merge into one piece of glass when they come within `mergeRadius` of each other.
+Up to 8 sibling shapes inside a `GlassContainer` merge into one continuous piece of glass when they come within `mergeRadius` of each other.
 
 With server rendering (Next.js App Router, Remix), add this script to `<head>` so Chromium gets the full effect from the first frame:
 
@@ -129,7 +129,23 @@ import { CHROMIUM_REFRACT_INIT_SCRIPT } from "@pavlonekrasov/liquid-glass-web/co
 
 ---
 
-## Variants
+## Components
+
+| Component | What it does |
+| --- | --- |
+| `GlassStage` | Wraps your scrolling page and floating `GlassStage.Chrome` controls so every browser bends what sits behind them. |
+| `GlassContainer` | Groups up to 8 sibling glass shapes so nearby controls fuse into one liquid shape as they move. |
+| `GlassSurface` | General-purpose glass panel or bar for custom toolbars, popovers, and floating cards. |
+| `GlassTabBar` | Floating navigation bar with a draggable, lifting lens pill and scroll-adaptive text contrast. |
+| `GlassOrb` | Circular floating action button that can dock onto or pull away from a sibling bar. |
+| `GlassButton` | Pill-shaped glass action button with press compression and elastic drag feel. |
+| `GlassSwitch` | iOS-style toggle whose thumb lifts into a refracting droplet while pressed or dragged. |
+| `GlassSlider` | Range slider whose thumb lifts into a refracting lens as you scrub. |
+| `GlassScrollEdge` | Soft top or bottom edge fade where page content scrolls under floating bars. |
+
+---
+
+## Variants & Customization
 
 | Variant | Look | Best for |
 | --- | --- | --- |
@@ -137,7 +153,9 @@ import { CHROMIUM_REFRACT_INIT_SCRIPT } from "@pavlonekrasov/liquid-glass-web/co
 | `clear` | Barely frosted, the most see-through | Photos, video, dark scenes |
 | `tinted` | Heavily frosted, closer to solid | Text-heavy or very bright pages |
 
-Fine-tune the look with `refraction`, `dispersion`, `frost` or `optics={{ ... }}`, and tune the spring feel with `motion={{ preset: "snappy" | "smooth" | "bouncy", response, bounce, elasticity }}`.
+Fine-tune the look with top-level props — `shapeProfile` (`"circle"` | `"c2squircle"` | `"squircle"`), `refraction`, `dispersion`, `frost`, `interactive`, `adaptiveContrast`, or `optics={{ ... }}` — and tune the spring feel with `motion={{ preset: "snappy" | "smooth" | "bouncy", response, bounce, elasticity }}`.
+
+On ProMotion iPhones and iPads, you can also opt into 120 Hz pacing while glass moves or scrolls with `<GlassStage proMotion120Hz>` (off by default, sleeps when idle, and stays off under Reduce Motion).
 
 ---
 
@@ -147,14 +165,15 @@ Fine-tune the look with `refraction`, `dispersion`, `frost` or `optics={{ ... }}
 
 | Engine | Browser | What you get |
 | --- | --- | --- |
-| `html-in-canvas` | Chrome 157+ | The full effect, rendered with WebGL |
-| `svg-backdrop` | Other Chromium browsers (Chrome, Edge, Arc…) | Full refraction of the live page |
-| `svg-content` | Safari, every iOS browser, and Firefox | GPU refraction of the page scene behind the glass, including grids, gradients, SVGs, photos, video, and fused controls |
+| `html-in-canvas` | Chrome 157+ | The full effect rendered in WebGL, including smooth frost, prism edges, and multi-shape fusion |
+| `svg-backdrop` | Other Chromium browsers (Chrome, Edge, Arc…) | Full refraction of the live page with consistent color on Display-P3 screens and prism dispersion on lifted lenses |
+| `svg-content` | Safari, every iOS browser, and Firefox | Shared GPU refraction of the page scene behind the glass (running off the main thread in a worker when supported), including grids, gradients, SVGs, photos, video, prism lenses, and up to 8 fused controls |
+| `gpu-scene` | Any browser (opt-in) | Uses the same shared GPU scene and background worker renderer everywhere, including Chromium and Electron |
 | `frost` | Reduced transparency, high contrast or forced colors | Solid, high-contrast surfaces |
 
 ### Bending backgrounds in Safari, iOS, and Firefox
 
-Inside `<GlassStage>`, glass surfaces and fused `<GlassContainer>` controls automatically refract the scene behind them in Safari, every iOS browser, and Firefox — including CSS backgrounds, grids, gradients, inline SVGs, images, video, canvases, and text — with zero extra configuration.
+Inside `<GlassStage>`, glass surfaces and fused `<GlassContainer>` controls automatically refract the scene behind them in Safari, every iOS browser, and Firefox — including CSS backgrounds, grids, gradients, inline SVGs, images, video, canvases, and text — with zero extra configuration. Stationary controls do zero redraws when nothing is moving, and browsers that support off-main-thread rendering keep the work in a background worker (falling back seamlessly on older iOS or strict CSP).
 
 If you place a standalone `<GlassSurface>` outside `<GlassStage>` over a photo, video, or canvas, add `data-lgw-backdrop` to that media element so Safari and Firefox bend it too:
 
@@ -166,7 +185,7 @@ If you place a standalone `<GlassSurface>` outside `<GlassStage>` over a photo, 
 ```
 
 - Glass larger than about 120,000 px² (roughly 350 × 350 px) stays frost-only to keep scrolling smooth on phones.
-- Chrome and Edge ignore `data-lgw-backdrop` since they already bend the live page directly.
+- Chrome and Edge ignore `data-lgw-backdrop` when using `engine="auto"` since they already bend the live page directly.
 
 ---
 
@@ -174,7 +193,7 @@ If you place a standalone `<GlassSurface>` outside `<GlassStage>` over a photo, 
 
 - **Real controls:** proper HTML and ARIA roles with full keyboard support for the tab bar, switch and slider, and touch targets of at least 44×44 px.
 - **Readable text:** labels keep WCAG AA contrast (4.5:1) as content scrolls behind the glass, without flickering.
-- **Respects user settings:** reduced motion, reduced transparency, increased contrast and forced colors.
+- **Respects user settings:** reduced motion (controls glide smoothly without lifting, bouncing, or stretching), reduced transparency, increased contrast and forced colors.
 
 ---
 
@@ -190,14 +209,20 @@ pnpm publint         # Check the package's exports
 pnpm dev             # Run the demo site (/) and Material Lab (/lab)
 ```
 
-Visual checks in real browsers at several screen densities:
+Visual and cross-browser checks in real browsers at several screen densities (run with the demo site running):
 
 ```bash
-# Chrome
-CHANNEL=chrome node scripts/verify-visuals.mjs
+# Chrome (Tier 0 & Tier 1 visual gates)
+pnpm verify:visuals
 
 # Firefox
 pnpm verify:firefox
+
+# Safari / old-WebKit mask parity
+pnpm verify:safari
+
+# Full matrix: Chrome (sRGB + Display-P3), WebKit, and Firefox
+pnpm verify:cross-browser
 ```
 
 Curious how it works under the hood? See [docs/architecture.md](docs/architecture.md).

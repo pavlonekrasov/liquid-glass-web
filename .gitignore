@@ -20,3 +20,8 @@ apps/web/public/textures/paper-scan.jpg
 
 # Internal verification notes
 docs/verification.md
+
+# Local agent instructions
+AGENTS.md
+CLAUDE.md
+GEMINI.md
