@@ -811,13 +811,29 @@ export function useLiquidGlass(
 
     const ro = new ResizeObserver(measure);
     ro.observe(el, { box: "border-box" });
+
+    const readRadiusAttrKey = () =>
+      `${el.style.borderRadius}|${el.style.borderTopLeftRadius}|${el.style.getPropertyValue("border-start-start-radius")}|${el.className}`;
+    let lastRadiusAttrKey = readRadiusAttrKey();
+    const mo =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => {
+            const nextKey = readRadiusAttrKey();
+            if (nextKey !== lastRadiusAttrKey) {
+              lastRadiusAttrKey = nextKey;
+              measure();
+            }
+          })
+        : null;
+    mo?.observe(el, { attributes: true, attributeFilter: ["style", "class"] });
+
     measure();
 
-    const onResize = () => setDpr(window.devicePixelRatio || 1);
-    window.addEventListener("resize", onResize);
+    window.addEventListener("resize", measure);
     return () => {
       ro.disconnect();
-      window.removeEventListener("resize", onResize);
+      mo?.disconnect();
+      window.removeEventListener("resize", measure);
     };
   }, [elRef, enabled]);
 

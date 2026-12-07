@@ -82,6 +82,42 @@ test("GlassStage marks interactive and adaptiveContrast as explicit props and ke
   );
 });
 
+test("useLiquidGlass and GlassSurface re-measure corner radius when border-radius changes without resizing", () => {
+  const hookSrc = read(path.join(pkgRoot, "src/engines/useLiquidGlass.ts"));
+  assert.match(
+    hookSrc,
+    /new MutationObserver/,
+    "useLiquidGlass must observe style/class changes so border-radius updates without a resize re-bake overlays and refraction",
+  );
+  assert.match(
+    hookSrc,
+    /attributeFilter:\s*\["style",\s*"class"\]/,
+    "useLiquidGlass MutationObserver should filter to style/class attributes",
+  );
+  assert.match(
+    hookSrc,
+    /el\.style\.borderRadius[\s\S]*el\.className/,
+    "useLiquidGlass MutationObserver must guard against unrelated transform/--lgw-* style mutations",
+  );
+
+  const surfaceSrc = read(path.join(pkgRoot, "src/primitives/GlassSurface.tsx"));
+  assert.match(
+    surfaceSrc,
+    /Number\.isFinite\(parsedR\)/,
+    "GlassSurface Tier 0 radius parsing must handle 0px and percentage radii accurately",
+  );
+  assert.match(
+    surfaceSrc,
+    /notifyUnionMove\(\);\s*\},\s*\[\s*useHic,\s*frostOnly,\s*container\.mergeRadius,\s*notifyUnionMove,\s*radius,/,
+    "GlassSurface must notify GlassContainer when radius changes inside a fused union",
+  );
+  assert.match(
+    surfaceSrc,
+    /stage\.hicBridge,\s*stage\.layoutVersion,\s*pushHic,\s*radius,/,
+    "GlassSurface must re-push Tier 0 geometry when radius changes without resizing",
+  );
+});
+
 test("built dist ESM/CJS exports, banners, CSS parity, and pure-Node React SSR hold cleanly", async (t) => {
   const distIndexEsm = path.join(pkgRoot, "dist/index.js");
   const distIndexCjs = path.join(pkgRoot, "dist/index.cjs");

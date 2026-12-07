@@ -175,8 +175,14 @@ export function GlassSurface({
     const r = el.getBoundingClientRect();
     if (r.width <= 2 || r.height <= 2) return;
     const cs = getComputedStyle(el);
-    const parsedR = Number.parseFloat(cs.borderTopLeftRadius) || Math.min(r.width, r.height) / 2;
-    const effR = Math.min(parsedR, r.width / 2, r.height / 2);
+    const firstR = cs.borderTopLeftRadius.trim().split(/\s+/)[0] ?? "";
+    const parsedR = Number.parseFloat(firstR);
+    const cssR = Number.isFinite(parsedR)
+      ? firstR.endsWith("%")
+        ? (parsedR / 100) * r.width
+        : parsedR
+      : Math.min(r.width, r.height) / 2;
+    const effR = Math.max(0, Math.min(cssR, r.width / 2, r.height / 2));
     const deform = glassDeformationForSize(r.width, r.height, config.pressCompression);
     const cx = r.left + r.width / 2;
     const cy = r.top + r.height / 2;
@@ -207,6 +213,10 @@ export function GlassSurface({
     surfaceId,
   ]);
 
+  const styleBorderRadius = style?.borderRadius;
+  const styleTopLeftRadius = style?.borderTopLeftRadius;
+  const styleStartStartRadius = style?.borderStartStartRadius;
+
   useEffect(() => {
     if (useHic || frostOnly || container.mergeRadius <= 0) return;
     const key = `surface-${surfaceId}`;
@@ -219,14 +229,44 @@ export function GlassSurface({
   }, [useHic, frostOnly, container.mergeRadius, surfaceId, registerUnionElement, notifyUnionMove]);
 
   useEffect(() => {
+    if (useHic || frostOnly || container.mergeRadius <= 0) return;
+    notifyUnionMove();
+  }, [
+    useHic,
+    frostOnly,
+    container.mergeRadius,
+    notifyUnionMove,
+    radius,
+    styleBorderRadius,
+    styleTopLeftRadius,
+    styleStartStartRadius,
+    className,
+  ]);
+
+  useEffect(() => {
     const bridge = stage.hicBridge;
     if (!bridge) return;
     const el = elRef.current;
     const ro = el ? new ResizeObserver(pushHic) : null;
     if (el && ro) ro.observe(el);
+    let mo: MutationObserver | null = null;
+    if (el && typeof MutationObserver !== "undefined") {
+      const readRadiusKey = () =>
+        `${el.style.borderRadius}|${el.style.borderTopLeftRadius}|${el.style.getPropertyValue("border-start-start-radius")}|${el.className}`;
+      let lastKey = readRadiusKey();
+      mo = new MutationObserver(() => {
+        const nextKey = readRadiusKey();
+        if (nextKey !== lastKey) {
+          lastKey = nextKey;
+          pushHic();
+        }
+      });
+      mo.observe(el, { attributes: true, attributeFilter: ["style", "class"] });
+    }
     window.addEventListener("resize", pushHic);
     return () => {
       ro?.disconnect();
+      mo?.disconnect();
       window.removeEventListener("resize", pushHic);
       bridge.removeSurface(`surface-${surfaceId}`);
     };
@@ -237,7 +277,16 @@ export function GlassSurface({
     pushHic();
     const raf = requestAnimationFrame(pushHic);
     return () => cancelAnimationFrame(raf);
-  }, [stage.hicBridge, stage.layoutVersion, pushHic]);
+  }, [
+    stage.hicBridge,
+    stage.layoutVersion,
+    pushHic,
+    radius,
+    styleBorderRadius,
+    styleTopLeftRadius,
+    styleStartStartRadius,
+    className,
+  ]);
 
   const stopDeformAnims = useCallback(() => {
     for (const c of deformAnimsRef.current) c.stop();
