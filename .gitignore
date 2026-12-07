@@ -11,6 +11,9 @@ Thumbs.db
 
 # Landing page source stays private (the Lab and shared files are public)
 apps/web/src/app/page.tsx
+apps/web/src/app/components/
+apps/web/src/app/toolkit/
+apps/web/src/app/reference/
 apps/web/src/app/studies/
 apps/web/src/app/api/
 apps/web/src/components/ShowcaseExperience.tsx
@@ -20,7 +23,7 @@ apps/web/src/components/CodeEditor.css
 apps/web/src/components/studies/
 apps/web/src/lib/studiesCatalog.ts
 apps/web/src/lib/theme.ts
-apps/web/public/textures/paper-scan.jpg
+apps/web/public/textures/grain.jpg
 .vercel
 
 # Internal verification notes

@@ -140,7 +140,7 @@ Prefer the semantic top-level props over raw optical constants. Reach for `optic
 | `frost` | `0..16` CSS px | `1.4` for `"regular"`, `0.8` for `"clear"`, `6.0` for `"tinted"`. Avoid heavy blur (> 12 px) that erases bezel refraction. |
 | `interactive` | `boolean` (default `true`) | Enables touch-point illumination, press compression, and gelatinous pull/stretch on pointer input. |
 | `motion` | `{ preset?: "snappy" \| "smooth" \| "bouncy", response?, bounce?, elasticity? }` | Tunes the SwiftUI spring feel across `<GlassStage>` or per component: `"snappy"` (default), `"smooth"` (no overshoot), or `"bouncy"` (playful liquid). Set `elasticity: 0` for rigid glass with no pull or stretch. |
-| `adaptiveContrast` | `boolean` (default `true`) | Keeps foreground ink and seamless capsule scrim at `≥ 4.5:1` WCAG AA as dark and light content scrolls behind glass. |
+| `adaptiveContrast` | `boolean` (default `true`) | Adapts foreground color and capsule scrim to maintain `≥ 4.5:1` WCAG AA contrast as dark and light content scrolls behind glass. |
 | `engine` | `"auto"` (default), `"html-in-canvas"`, `"svg-backdrop"`, `"svg-content"`, `"gpu-scene"`, `"frost"` | Leave `"auto"` in production so every browser gets its fastest verified tier. Pass `"gpu-scene"` in Chromium/Electron if you want the same WebGL2 GPU scene & worker renderer everywhere. |
 | `proMotion120Hz` | `boolean` (default `false`, on `<GlassStage>`) | Opt-in iOS / iPadOS ProMotion 120 Hz pacing while glass moves or scrolls (auto-sleeps at rest, ignored under reduced motion). |
 
@@ -159,7 +159,7 @@ To make sibling surfaces fuse and split like real liquid droplets:
 1. Place up to 8 sibling `<GlassTabBar>`, `<GlassOrb>`, `<GlassButton>`, or `<GlassSurface>` elements inside one `<GlassContainer id="nav" mergeRadius={22}>` (supports full capsules and custom-radius `<GlassSurface radius={...}>` cards).
 2. Keep the resting gap around `14 px` (cleanly detached because `polySmin(7, 7, 22) > 0`).
 3. Toggle `merged` on `<GlassOrb>` (pulls `-11 px` to a `3 px` bridge, crossing the exact kiss threshold `gap = mergeRadius / 2 = 11 px`) to form a real full-DPR `polySmin` liquid meniscus across **every** optical tier: Tier 0 renders it in full-stage WebGL2, while Tier 1–2 render the unified Fresnel rim and analytical Gaussian contact shadow in WebGL2 at full DPR with a synchronous inline DOM `<mask>` (plus live zero-bake translating Snell refraction during spring motion in Tier 1).
-4. Add `<GlassScrollEdge position="bottom" tintColor="var(--paper)" />` for an iOS progressive-blur scroll edge that fades automatically as content reaches the scroll boundary.
+4. Add `<GlassScrollEdge position="bottom" />` for an iOS progressive-blur scroll edge that fades automatically as content reaches the scroll boundary. Set `tintColor` to the page background when using a custom surface.
 5. Stay within the glass budget below.
 
 ## Glass Budget per Stage

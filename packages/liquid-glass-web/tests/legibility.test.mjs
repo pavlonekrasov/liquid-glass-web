@@ -33,7 +33,7 @@ test("scroll-adaptive legibility guarantees >= 4.5:1 WCAG AA across dark, light,
 });
 
 test("anti-flash regressions: gold plasma crest and 2-of-10 card gaps never flash dark glass to white", () => {
-  // Dark Alpine card over daylight UI flips cleanly to light ink on dark glass
+  // Dark Alpine card over daylight UI flips cleanly to light text on dark glass
   const alpine = solveAdaptiveLegibility(
     [
       [29, 62, 114],
@@ -88,7 +88,7 @@ test("temporal polarity dwell prevents rapid chatter across scroll boundaries", 
   assert.equal(init.committed, "light");
   state = init.state;
 
-  // Brief dark-ink observation at t=100ms does not commit immediately
+  // Brief dark foreground observation at t=100ms does not commit immediately
   const step1 = stabilizePolarity(state, "dark", 100);
   assert.equal(step1.committed, null);
   assert.equal(step1.state.committed, "light");

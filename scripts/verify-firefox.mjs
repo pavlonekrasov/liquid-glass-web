@@ -460,7 +460,7 @@ try {
     };
   }`);
 
-  // At the top the bar sits over the bright Citrus and Paper cards, so it should use
+  // At the top the bar sits over the bright Citrus and White cards, so it should use
   // dark text. Scrolling 620px moves it over the striped barcode block, whose sample
   // colors are mostly dark: any polarity is fine there as long as the text stays
   // readable and the bar and orb tints still match. The wait covers the polarity

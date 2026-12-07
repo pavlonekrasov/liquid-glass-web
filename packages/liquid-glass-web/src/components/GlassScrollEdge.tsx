@@ -26,7 +26,7 @@ export interface GlassScrollEdgeProps {
 export function GlassScrollEdge({
   position = "bottom",
   height = 112,
-  tintColor = "var(--paper, #faf8f4)",
+  tintColor = "var(--bg, #faf8f4)",
   alwaysVisible = false,
   fadeDistance = 72,
   className,

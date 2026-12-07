@@ -56,7 +56,7 @@ export interface UseLiquidGlassOptions {
   readonly scaleMultiplier?: number;
   /** Tier 2: refract content through `filter: url(#...)` (Safari, Firefox). */
   readonly contentPath?: boolean;
-  /** Ink polarity of refracted content on Tier 2 ("dark" enables subtractive cyan/orange fringes over light glass). */
+  /** Foreground polarity of refracted content on Tier 2 ("dark" enables subtractive cyan/orange fringes over light glass). */
   readonly contentInk?: "light" | "dark";
   /** Tier 2: refract the live scene/backdrop behind this surface via GPU WebGL2 (defaults to true for surfaces). */
   readonly mirrorBackdrop?: boolean;
@@ -452,7 +452,7 @@ function buildFilterNode(
   if (dispersionMode === "spectral2") {
     // Aspect-normalize the RG map once so each spectral band takes 1 `feDisplacementMap`
     // pass instead of 2 (2 CPU passes total on WebKit, obeying Rule W5). Grounding RGB
-    // over white (dark ink) or black (light ink) and masking with the alpha union produces
+    // over white (dark foreground) or black (light foreground) and masking with the alpha union produces
     // full-chroma orange & electric-blue fringes in normal blend mode with zero clamping.
     aspectMatrix = document.createElementNS(SVG_NS, "feColorMatrix");
     setAttrs(aspectMatrix, {

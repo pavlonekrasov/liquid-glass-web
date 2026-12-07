@@ -39,8 +39,8 @@
   white-space: nowrap;
   cursor: pointer;
   transition:
-    color var(--dur-hover) var(--ease-out),
-    background-color var(--dur-hover) var(--ease-out),
+    color var(--duration-hover) var(--ease-out),
+    background-color var(--duration-hover) var(--ease-out),
     transform 120ms cubic-bezier(0.2, 0, 0, 1);
 }
 

@@ -24,7 +24,7 @@ export const FEED_CARDS = [
     samples: "255,81,47;240,152,25;255,224,0",
   },
   {
-    title: "Paper",
+    title: "White",
     subtitle: "Thin ruled lines on white",
     theme: "mono",
     samples: "255,255,255;242,242,242",

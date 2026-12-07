@@ -207,6 +207,7 @@ export function GlassTabBar({
   const useHic = Boolean(stage.hicBridge);
   const frostOnly = stage.tier === "frost" || config.engine === "frost";
   const isRefractingLoupe = config.activePill === "refracting-loupe";
+  const isSolidPill = config.activePill === "solid";
   const loupeLifted = isRefractingLoupe && (scrubbing || barPressed || parkedLoupe);
   const useContentPath =
     !useHic &&
@@ -580,9 +581,8 @@ export function GlassTabBar({
       const ly = loupe?.clientTop ?? 0;
       const offsetX = -(cx - loupeW / 2) - lx;
       const offsetY = (loupeH - barH) / 2 - ly;
-      // Use left/top rather than transform so WebKit's objectBoundingBox filter doesn't inflate.
-      ghostBar.style.left = `${offsetX.toFixed(2)}px`;
-      ghostBar.style.top = `${offsetY.toFixed(2)}px`;
+      ghostBar.style.marginLeft = `${offsetX.toFixed(2)}px`;
+      ghostBar.style.marginTop = `${offsetY.toFixed(2)}px`;
     }
 
     const track = trackRef.current;
@@ -1429,7 +1429,7 @@ export function GlassTabBar({
                 tabIndex={isSelected ? 0 : -1}
                 aria-selected={isSelected}
                 aria-label={tab.ariaLabel ?? tab.label}
-                className={`lgw-tab${isActive ? " is-active" : ""}${config.activePill === "ink" && isActive ? " is-inverted" : ""}`}
+                className={`lgw-tab${isActive ? " is-active" : ""}${isSolidPill && isActive ? " is-inverted" : ""}`}
                 onClick={() => {
                   lastSourceRef.current = "pointer";
                   onChange(tab.id);
@@ -1469,7 +1469,7 @@ export function GlassTabBar({
                     return (
                       <div
                         key={tab.id}
-                        className={`lgw-tab${isActive ? " is-active" : ""}${config.activePill === "ink" && isActive ? " is-inverted" : ""}`}
+                        className={`lgw-tab${isActive ? " is-active" : ""}${isSolidPill && isActive ? " is-inverted" : ""}`}
                       >
                         {size !== "text" && tab.icon !== undefined && (
                           <span className="lgw-tab__icon">

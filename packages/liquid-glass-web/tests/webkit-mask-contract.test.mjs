@@ -109,15 +109,15 @@ test("loupe cutout mask carries a transparent hole via SVG <mask>, not a black l
   assert.match(svg, /mask="url\(#c\)"/);
 });
 
-test("Tier 2 loupe ghost tracks use left/top instead of transform so WebKit objectBoundingBox stays tight (Rule W10)", () => {
+test("Tier 2 loupe copies stay in normal flow so WebKit uses the clip's filter bounds (Rule W10)", () => {
   for (const rel of [
     "src/components/GlassTabBar.tsx",
     "src/components/GlassSwitch.tsx",
     "src/components/GlassSlider.tsx",
   ]) {
     const src = read(rel);
-    assert.doesNotMatch(src, /ghost(?:Bar|TrackRef)\.current\.style\.transform\s*=/);
-    assert.doesNotMatch(src, /ghostBar\.style\.transform\s*=/);
+    assert.match(src, /(?:ghostBar|ghostTrackRef\.current)\.style\.marginLeft\s*=/);
+    assert.match(src, /(?:ghostBar|ghostTrackRef\.current)\.style\.marginTop\s*=/);
   }
   const css = read("src/styles/styles.css");
   for (const sel of [
@@ -128,6 +128,7 @@ test("Tier 2 loupe ghost tracks use left/top instead of transform so WebKit obje
     const escaped = sel.replace(".", "\\.");
     const m = css.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
     assert.ok(m, `missing CSS rule for ${sel}`);
+    assert.doesNotMatch(m[1], /position\s*:\s*(?:absolute|relative|fixed|sticky)/i);
     assert.doesNotMatch(m[1], /will-change\s*:\s*[^;]*transform/i, `${sel} must not set will-change: transform`);
     assert.doesNotMatch(m[1], /(?:^|[\s;])transform\s*:/i, `${sel} must not set transform`);
   }

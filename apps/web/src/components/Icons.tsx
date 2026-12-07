@@ -262,9 +262,9 @@ export function SlidersIcon({ size = 15, ...rest }: IconProps) {
         strokeWidth="1.6"
         strokeLinecap="round"
       />
-      <circle cx="9" cy="6" r="2.25" fill="var(--paper)" stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="16" cy="12" r="2.25" fill="var(--paper)" stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="11" cy="18" r="2.25" fill="var(--paper)" stroke="currentColor" strokeWidth="1.6" />
+      <circle cx="9" cy="6" r="2.25" fill="var(--bg)" stroke="currentColor" strokeWidth="1.6" />
+      <circle cx="16" cy="12" r="2.25" fill="var(--bg)" stroke="currentColor" strokeWidth="1.6" />
+      <circle cx="11" cy="18" r="2.25" fill="var(--bg)" stroke="currentColor" strokeWidth="1.6" />
     </svg>
   );
 }

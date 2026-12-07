@@ -229,11 +229,11 @@ test("GlassContainer polySmin meniscus kisses cleanly at gap = k/2", () => {
   assert.equal(orbMotion.tile.data[orbCenter], NEUTRAL, "orb motion center R is exact neutral 128");
   assert.equal(orbMotion.tile.data[orbCenter + 3], 255, "orb motion center alpha is opaque");
 
-  // Top rim on Paper stays bright white (Fresnel painted OVER 1px border, matching CSS stacking order)
-  const paperTopRimIdx = (28 * paddedTile.width + (28 + 120)) * 4;
+  // Top rim on the neutral backdrop stays bright white (Fresnel painted OVER 1px border, matching CSS stacking order)
+  const topRimIdx = (28 * paddedTile.width + (28 + 120)) * 4;
   assert.ok(
-    paddedTile.data[paperTopRimIdx] > 215 && paddedTile.data[paperTopRimIdx + 3] > 140,
-    `Paper top rim stays luminous white (got rgb=${paddedTile.data[paperTopRimIdx]}, a=${paddedTile.data[paperTopRimIdx + 3]})`,
+    paddedTile.data[topRimIdx] > 215 && paddedTile.data[topRimIdx + 3] > 140,
+    `Neutral backdrop top rim stays luminous white (got rgb=${paddedTile.data[topRimIdx]}, a=${paddedTile.data[topRimIdx + 3]})`,
   );
 
   // Non-capsule rounded rectangles (r < hh) emit exact corner arcs + vertical side segments

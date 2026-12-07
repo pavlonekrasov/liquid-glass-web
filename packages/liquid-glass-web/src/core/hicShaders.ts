@@ -411,7 +411,7 @@ uniform vec4 uSurfKnob[MAX_SURFACES];   // (knobCx, knobScaleX, knobScaleY, knob
 uniform vec4 uSurfKnobH[MAX_SURFACES];  // (knobH, 0, 0, 0)
 uniform vec4 uSurfTouch[MAX_SURFACES];  // (touchX, touchY, touchGlow, touchRadius)
 
-uniform int uActivePillMode; // 0 = refracting-loupe, 1 = tint, 2 = ink
+uniform int uActivePillMode; // 0 = refracting-loupe, 1 = tint, 2 = solid
 uniform int uProfile;
 uniform vec4 uBarOptics;    // (bezel, thickness, ior, minJacobian)
 uniform vec4 uBarFx;        // (strength, dispersion, blur, saturate)

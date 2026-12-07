@@ -46,7 +46,7 @@ Detailed physical laws, browser compositor invariants, and advanced `optics` ove
 | Tier 1 SVG | Mutating `feDisplacementMap[scale]` per frame rebuilds Skia DAG | Static SVG `scale` during springs; animate GPU `transform` & `opacity` only |
 | Tier 1 SVG | Animating `background-color` on `::before` with `-webkit-mask-box-image` flashes solid white | Animate `opacity` on dedicated `.lgw-scrim` element only |
 | Tier 1–2 Union | `data:image/svg+xml` `mask-image` lags 1–2 frames behind motion & `destination-out` shadows leave a dark AA fringe | Use synchronous inline DOM `<svg><mask id="...">` and pure analytical Gaussian half-plane SDF outer shadow inside full-DPR WebGL2 (`unionWebgl.ts`) |
-| Tier 1–2 Union | Compositing 1 px outer border over Fresnel darkens Paper top rims by ~27 luma | Match exact W3C CSS stacking order inside `isolation: isolate`: `1px border` → body tint → scrim → 3D Fresnel on top |
+| Tier 1–2 Union | Compositing 1 px outer border over Fresnel darkens Neutral backdrop top rims by ~27 luma | Match exact W3C CSS stacking order inside `isolation: isolate`: `1px border` → body tint → scrim → 3D Fresnel on top |
 | Tier 1–2 Input | `.lgw-chrome .lgw-glass-surface { pointer-events: auto }` overriding `.lgw-loupe { pointer-events: none }` swallows active-tab drag events | Exclude `:not(.lgw-loupe):not(.lgw-switch__loupe):not(.lgw-slider__loupe)` on `.lgw-chrome` |
 | Tier 2 WebKit | `mask-mode: luminance` is partial in WebKit (opaque slabs & doubled labels on iOS 16–17) and inline SVG `<mask>` downscales to 1× blocky rims in WebKit | Carry real alpha everywhere (zero `mask-mode: luminance`), bake direct Retina RGBA PNG masks on WebKit (`rasterizeAlphaSheetTile`), and use real-alpha `loupeCutoutMaskSvg` |
 | Tier 2 WebKit | `userSpaceOnUse` SVG filters land off HTML elements, zero-size capsule edge slices drop filters, transformed overflowing ghost tracks inflate `objectBoundingBox`, and 5-band × 2-axis CPU `feDisplacementMap` stalls ~105 ms/frame | Primary backdrop bending runs on one shared WebGL2 context (`lensWebgl.ts`, `gl.disable(gl.DITHER)`, ~0.5–0.8 ms GPU, 0 idle rAF/sec); SVG loupe filters use `objectBoundingBox` + non-empty `lensPartRect` + `left`/`top` ghost positioning + 1-tap (2-axis) WebKit budget |
@@ -82,6 +82,6 @@ Pass via `optics={{ ... }}` on `<GlassStage>`, `<GlassSurface>`, `<GlassTabBar>`
 | `shadowStrength` | `number` | `0.13` | Two-layer tucked Gaussian elevation shadow (`0..0.25`) |
 | `edgeRingAlpha` | `number` | `0.14` | Low-alpha 1 px containment ring (`0..0.4`) |
 | `edgeRingLight` | `boolean` | `true` | White vs dark containment ring polarity |
-| `foreground` | `"light" \| "dark"` | `"light"` | Static foreground ink when `adaptiveContrast={false}` |
-| `activePill` | `"refracting-loupe" \| "tint" \| "ink"` | `"refracting-loupe"` | Active tab indicator style |
+| `foreground` | `"light" \| "dark"` | `"light"` | Fixed foreground color when `adaptiveContrast={false}` |
+| `activePill` | `"refracting-loupe" \| "tint" \| "solid"` | `"refracting-loupe"` | Active tab indicator style |
 | `pressCompression` | `boolean` | `true` | Enables `1.12x` optical press compression |

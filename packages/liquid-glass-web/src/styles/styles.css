@@ -498,7 +498,7 @@
   background-color: rgb(12 16 24 / 0.095);
 }
 
-.lgw-tabbar__thumb--ink {
+.lgw-tabbar__thumb--solid {
   background-color: rgb(23 26 33);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.14),
@@ -550,16 +550,20 @@
   filter: var(--lgw-content-filter, none);
 }
 
+/* A positioned copy wider than the loupe expands WebKit's SVG filter bounds.
+   Keep the copies in normal flow and offset them with margins inside the clip. */
 .lgw-loupe__ghost-bar {
-  position: absolute;
-  top: 0;
-  left: 0;
   padding: 5px;
   box-sizing: border-box;
   border-radius: 999px;
   border: 1px solid var(--lgw-edge-color, rgb(255 255 255 / 0.14));
   pointer-events: none;
-  will-change: left, top;
+}
+
+.lgw-loupe__ghost-bar .lgw-tabbar__track,
+.lgw-loupe__ghost-bar .lgw-tab {
+  position: static;
+  z-index: auto;
 }
 
 /* GlassOrb */
@@ -875,9 +879,7 @@
 }
 
 .lgw-switch__ghost-track {
-  position: absolute;
-  top: 0;
-  left: 0;
+  display: grid;
   width: 64px;
   height: 30px;
   border-radius: 999px;
@@ -885,7 +887,13 @@
   border: 1px solid rgb(255 255 255 / 0.22);
   overflow: hidden;
   pointer-events: none;
-  will-change: left, top;
+}
+
+.lgw-switch__ghost-track > *,
+.lgw-slider__ghost-track > .lgw-slider__fill {
+  position: static;
+  grid-area: 1 / 1;
+  will-change: auto;
 }
 
 /* GlassSlider */
@@ -994,16 +1002,13 @@
 }
 
 .lgw-slider__ghost-track {
-  position: absolute;
-  top: 0;
-  left: 0;
+  display: grid;
   width: 156px;
   height: 6px;
   border-radius: 999px;
   background-color: rgb(255 255 255 / 0.34);
   overflow: hidden;
   pointer-events: none;
-  will-change: left, top;
 }
 
 [data-fg="dark"] .lgw-slider__ghost-track {

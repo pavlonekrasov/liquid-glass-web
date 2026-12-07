@@ -17,7 +17,8 @@ export type GlassEnginePreference =
   | "svg-content"
   | "gpu-scene"
   | "frost";
-export type GlassActivePillStyle = "refracting-loupe" | "tint" | "ink";
+/** Use "solid" for an opaque indicator. */
+export type GlassActivePillStyle = "refracting-loupe" | "tint" | "solid";
 
 /** Raw optical overrides for art direction. */
 export interface GlassOpticsOverride {
@@ -264,6 +265,8 @@ export function resolveGlassConfig(
   const thickness =
     opt?.thickness !== undefined ? clamp(opt.thickness, 8, 40, seed.thickness) : seed.thickness;
 
+  const activePill = opt?.activePill ?? seed.activePill;
+
   return {
     variant,
     profile: props?.shapeProfile ?? seed.profile,
@@ -342,7 +345,7 @@ export function resolveGlassConfig(
         : seed.shadowAlpha,
 
     foreground: opt?.foreground ?? seed.foreground,
-    activePill: opt?.activePill ?? seed.activePill,
+    activePill: activePill === "solid" || activePill === "tint" ? activePill : "refracting-loupe",
     interactive,
     pressCompression: opt?.pressCompression ?? (interactive ? seed.pressCompression : false),
     adaptiveContrast: props?.adaptiveContrast ?? seed.adaptiveContrast,

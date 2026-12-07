@@ -974,12 +974,27 @@ async function verifyFirstGlassFrame(engineName, browser) {
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 })).newPage();
   await page.addInitScript(() => {
     let tel = null;
+    const timing = { firstFrame: null, firstSceneFrame: null };
+    window.__glassTiming = timing;
     Object.defineProperty(window, "__lgwTelemetry", {
       configurable: true,
       get: () => tel,
       set: (v) => {
         tel = v;
         v.setEnabled(true);
+        // Timestamp the submitted frames themselves. A cold first frame can spend hundreds
+        // of milliseconds in setup after the preceding animation-frame callback.
+        const tick = v.tick;
+        let drewScene = false;
+        v.tick = (name, ...args) => {
+          tick(name, ...args);
+          if (name === "tier2.sceneDraw") drewScene = true;
+          if (name === "tier2.frame" && timing.firstSceneFrame === null) {
+            const now = performance.now();
+            timing.firstFrame ??= now;
+            if (drewScene) timing.firstSceneFrame = now;
+          }
+        };
       },
     });
     const GL = WebGL2RenderingContext.prototype;
@@ -1007,7 +1022,6 @@ async function verifyFirstGlassFrame(engineName, browser) {
       };
     }
     window.__firstGlass = [];
-    const t0 = performance.now();
     let last = 0;
     let prev = {};
     const grew = (snap, key) => (snap[key]?.count ?? 0) - (prev[key]?.count ?? 0);
@@ -1016,7 +1030,6 @@ async function verifyFirstGlassFrame(engineName, browser) {
       const snap = tel ? tel.snapshot() : {};
       if (last) {
         window.__firstGlass.push({
-          at: Math.round(last - t0),
           gap: Math.round(now - last),
           itemMs: +itemMs.toFixed(1),
           captureMs: +((snap["tier2.capture"]?.ms ?? 0) - (prev["tier2.capture"]?.ms ?? 0)).toFixed(1),
@@ -1028,29 +1041,30 @@ async function verifyFirstGlassFrame(engineName, browser) {
       itemMs = 0;
       prev = snap;
       last = now;
-      if (now - t0 < 4000) requestAnimationFrame(loop);
+      if (timing.firstFrame === null || now - timing.firstFrame < 4000) requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);
   });
   await page.goto(`${base}/lab?backdrop=feed`, { waitUntil: "networkidle" });
   await page.waitForTimeout(3500);
-  const frames = await page.evaluate(() => window.__firstGlass);
+  const { frames, timing } = await page.evaluate(() => ({ frames: window.__firstGlass, timing: window.__glassTiming }));
   await browser.close();
   const firstIndex = frames.findIndex((f) => f.tier2Frames > 0);
   const first = frames[firstIndex];
   const takeover = frames.find((f, i) => i >= firstIndex && f.sceneDraws > 0);
+  const gpuSceneAfterMs = timing.firstSceneFrame === null ? null : timing.firstSceneFrame - timing.firstFrame;
   const longestAfter = Math.max(0, ...frames.slice(Math.max(0, firstIndex)).map((f) => f.gap));
   // Until the GPU scene takes over, the setup (shader calls + capture work) is spread over frames.
   const setupFrames = takeover ? frames.slice(firstIndex, frames.indexOf(takeover) + 1) : [];
   const worstSetupMs = Math.max(0, ...setupFrames.map((f) => +(f.itemMs + f.captureMs).toFixed(1)));
   const detail = first
     ? JSON.stringify({
-        firstGlassAt: first.at,
+        firstGlassAt: timing.firstFrame,
         firstGlassFrameMs: first.gap,
         itemShaderMs: first.itemMs,
         captureMs: first.captureMs,
         copyMs: first.copyMs,
-        gpuSceneAfterMs: takeover ? takeover.at - first.at : null,
+        gpuSceneAfterMs,
         worstSetupFrameMs: worstSetupMs,
         longestFrameFromFirstGlass: longestAfter,
       })
@@ -1070,7 +1084,7 @@ async function verifyFirstGlassFrame(engineName, browser) {
   check(
     engineName,
     "G1: the GPU scene takes over within 1.5 s of the first glass frame",
-    Boolean(first && takeover) && takeover.at - first.at <= 1500,
+    Boolean(first && takeover) && gpuSceneAfterMs !== null && gpuSceneAfterMs <= 1500,
     detail,
   );
 }

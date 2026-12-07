@@ -391,7 +391,7 @@ export const ACCESSIBILITY_PILLARS = [
   },
   {
     title: "Automatic contrast",
-    body: "Samples what scrolls beneath floating glass and switches ink polarity smoothly to hold 4.5:1 WCAG AA legibility.",
+    body: "Samples what scrolls beneath floating glass and switches between light and dark foreground colors to hold 4.5:1 WCAG AA legibility.",
   },
   {
     title: "System preferences",

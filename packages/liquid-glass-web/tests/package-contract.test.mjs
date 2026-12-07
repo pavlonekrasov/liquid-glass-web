@@ -57,12 +57,39 @@ test("GlassScrollEdge tracks stage scroll container on Tier 0 as well as window 
   );
 });
 
-test("GlassTabBar scrub release re-syncs even when activePill is tint/ink or parkedLoupe is true", () => {
+test("solid tab indicators use the same appearance through props and material optics", async () => {
+  const { GlassTabBar } = await import("../dist/index.js");
+  const props = {
+    items: [{ id: "one", label: "One" }],
+    value: "one",
+    onChange: () => {},
+  };
+  const render = (options) => renderToString(React.createElement(GlassTabBar, { ...props, ...options }));
+  const solid = render({ activePill: "solid" });
+  assert.match(solid, /lgw-tabbar__thumb--solid/);
+  assert.match(solid, /lgw-tab is-active is-inverted/);
+  assert.equal(render({ optics: { activePill: "solid" } }), solid);
+  assert.equal(render({ activePill: "obsolete" }), render({}));
+});
+
+test("scroll edge uses the page background and accepts a local tint override", async () => {
+  const { GlassScrollEdge } = await import("../dist/index.js");
+  const defaults = renderToString(React.createElement(GlassScrollEdge));
+  assert.match(defaults, /--lgw-edge-tint:var\(--bg, #faf8f4\)/);
+  const custom = renderToString(React.createElement(GlassScrollEdge, {
+    tintColor: "red",
+    style: { "--lgw-edge-tint": "blue" },
+  }));
+  assert.match(custom, /--lgw-edge-tint:blue/);
+  assert.doesNotMatch(custom, /--lgw-edge-tint:red/);
+});
+
+test("GlassTabBar scrub release re-syncs even when activePill is tint or solid or parkedLoupe is true", () => {
   const src = read(path.join(pkgRoot, "src/components/GlassTabBar.tsx"));
   assert.match(
     src,
     /\[\s*activeIdx\s*,\s*loupeLifted\s*,\s*parkedLoupe\s*,\s*scrubbing\s*,\s*syncIndicators\s*\]/,
-    "GlassTabBar sync effect must include scrubbing so releasing a same-tab scrub on tint/ink/parkedLoupe always settles back",
+    "GlassTabBar sync effect must include scrubbing so releasing a same-tab scrub with a tint, solid or parked loupe indicator always settles back",
   );
 });
 
