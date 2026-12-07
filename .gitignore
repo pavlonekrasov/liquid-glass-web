@@ -11,10 +11,15 @@ Thumbs.db
 
 # Landing page source stays private (the Lab and shared files are public)
 apps/web/src/app/page.tsx
+apps/web/src/app/studies/
+apps/web/src/app/api/
 apps/web/src/components/ShowcaseExperience.tsx
 apps/web/src/components/ShowcaseExperience.css
 apps/web/src/components/CodeEditor.tsx
 apps/web/src/components/CodeEditor.css
+apps/web/src/components/studies/
+apps/web/src/lib/studiesCatalog.ts
+apps/web/src/lib/theme.ts
 apps/web/public/textures/paper-scan.jpg
 .vercel
 
@@ -25,3 +30,4 @@ docs/verification.md
 AGENTS.md
 CLAUDE.md
 GEMINI.md
+.claude/

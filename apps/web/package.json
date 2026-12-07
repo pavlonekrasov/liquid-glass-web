@@ -10,8 +10,9 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "dialkit": "^2.2.1",
     "@pavlonekrasov/liquid-glass-web": "workspace:*",
+    "dialkit": "^2.2.1",
+    "geist": "^1.9.2",
     "motion": "^12.0.0",
     "next": "^16.0.0",
     "react": "^19.1.0",

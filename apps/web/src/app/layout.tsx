@@ -1,42 +1,16 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
+import { GeistMono } from "geist/font/mono";
+import { GeistSerifRegular } from "geist/font/serif/regular";
 import { CHROMIUM_REFRACT_INIT_SCRIPT } from "@pavlonekrasov/liquid-glass-web/core";
 import "@pavlonekrasov/liquid-glass-web/styles.css";
 import "dialkit/styles.css";
+import { GITHUB_URL, NPM_URL, PACKAGE_VERSION, SITE_URL } from "@/lib/github";
+import { THEME_INIT_SCRIPT } from "@/lib/themeScript";
 import "./fonts/fallbacks.css";
 import "./globals.css";
 
-/* Self-hosted Lora (headings) and Geist (body and UI). */
-const lora = localFont({
-  src: [
-    { path: "./fonts/Lora.woff2", weight: "400 700", style: "normal" },
-    { path: "./fonts/Lora-Italic.woff2", weight: "400 700", style: "italic" },
-  ],
-  variable: "--font-lora",
-  display: "swap",
-  adjustFontFallback: false,
-  fallback: ["Lora Ext", "Lora Fallback"],
-});
-
-const loraExt = localFont({
-  src: [
-    { path: "./fonts/Lora-Ext.woff2", weight: "400 700", style: "normal" },
-    { path: "./fonts/Lora-Italic-Ext.woff2", weight: "400 700", style: "italic" },
-  ],
-  declarations: [
-    { prop: "font-family", value: "Lora Ext" },
-    {
-      prop: "unicode-range",
-      value:
-        "U+100-130, U+132-151, U+154-292, U+2C7-2C9, U+2DD-300, U+302-303, U+307, U+309-327, U+393-3C0, U+462-48F, U+492-4AF, U+4B2-1EF9, U+2074, U+20AE-2113, U+2126-212E, U+2202-2211, U+2219-27E9",
-    },
-  ],
-  variable: "--font-lora-ext",
-  display: "swap",
-  preload: false,
-  adjustFontFallback: false,
-});
-
+/* Self-hosted Geist Sans (400/500), plus Geist Serif and Geist Mono from Vercel's geist package. */
 const geist = localFont({
   src: [
     { path: "./fonts/Geist.woff2", weight: "400", style: "normal" },
@@ -67,12 +41,69 @@ const geistExt = localFont({
   adjustFontFallback: false,
 });
 
-const fontVariables = [lora, loraExt, geist, geistExt].map((f) => f.variable).join(" ");
+const fontVariables = [GeistSerifRegular, geist, geistExt, GeistMono]
+  .map((f) => f.variable)
+  .join(" ");
 
 export const metadata: Metadata = {
-  title: "liquid-glass-web: Liquid Glass for the web",
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: "liquid-glass-web — Liquid Glass material engine for the web",
+    template: "%s — liquid-glass-web",
+  },
   description:
-    "Apple's Liquid Glass for the web. React components that refract and light whatever is behind them, like real glass, in every major browser.",
+    "Apple's Liquid Glass material engine for the web. React primitives, controls, and an interactive Material Lab that refract and light what sits behind them in every major browser.",
+  keywords: [
+    "liquid glass",
+    "liquid-glass-web",
+    "Apple Liquid Glass",
+    "React glass components",
+    "WebGL2 refraction",
+    "Material Lab",
+    "iOS 26 glass UI",
+    "design engineering",
+  ],
+  authors: [{ name: "Pavlo Nekrasov", url: "https://www.pavlonekrasov.com" }],
+  creator: "Pavlo Nekrasov",
+  alternates: {
+    canonical: "/",
+    types: {
+      "text/markdown": "/llms.txt",
+    },
+  },
+  openGraph: {
+    type: "website",
+    url: SITE_URL,
+    siteName: "liquid-glass-web",
+    title: "liquid-glass-web — Liquid Glass material engine for the web",
+    description:
+      "React primitives, controls, and a live Material Lab that refract and light whatever is behind them, like real glass, in every major browser.",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "liquid-glass-web — Liquid Glass material engine for the web",
+    description:
+      "Apple's Liquid Glass material engine for the web. Real refraction, liquid shape fusion, adaptive contrast, and a live Material Lab.",
+  },
+};
+
+const SOFTWARE_JSON_LD = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareSourceCode",
+  name: "liquid-glass-web",
+  version: PACKAGE_VERSION,
+  description:
+    "Apple's Liquid Glass material engine for the web: React primitives and controls that refract and light whatever is behind them across Chrome, Safari, iOS, and Firefox.",
+  url: SITE_URL,
+  codeRepository: GITHUB_URL,
+  sameAs: [GITHUB_URL, NPM_URL],
+  license: "https://opensource.org/licenses/MIT",
+  programmingLanguage: ["TypeScript", "React", "GLSL"],
+  author: {
+    "@type": "Person",
+    name: "Pavlo Nekrasov",
+    url: "https://www.pavlonekrasov.com",
+  },
 };
 
 export default function RootLayout({
@@ -83,10 +114,20 @@ export default function RootLayout({
   return (
     <html lang="en" className={fontVariables} suppressHydrationWarning>
       <head>
+        <link rel="alternate" type="text/markdown" href="/llms.txt" title="LLM Documentation" />
         <script
           dangerouslySetInnerHTML={{
             __html: CHROMIUM_REFRACT_INIT_SCRIPT,
           }}
+        />
+        <script
+          dangerouslySetInnerHTML={{
+            __html: THEME_INIT_SCRIPT,
+          }}
+        />
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(SOFTWARE_JSON_LD) }}
         />
       </head>
       <body>{children}</body>
