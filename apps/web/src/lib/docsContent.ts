@@ -15,56 +15,56 @@ export const DOC_SECTIONS: readonly DocSectionLink[] = [
     num: "01",
     label: "Overview",
     group: "Engine",
-    note: "Live optics, motion, and adaptive contrast.",
+    note: "Live optics, motion, and adaptive contrast",
   },
   {
     id: "install",
     num: "02",
     label: "Installation",
     group: "Engine",
-    note: "Package setup, peer dependency, and agent skill.",
+    note: "Package setup, peer dependency, and agent skill",
   },
   {
     id: "stage",
     num: "03",
     label: "Stage & Surface",
     group: "Engine",
-    note: "GlassStage, GlassContainer, and GlassSurface.",
+    note: "GlassStage, GlassContainer, and GlassSurface",
   },
   {
     id: "controls",
     num: "04",
     label: "Controls",
     group: "Toolkit",
-    note: "Tab bar, orb, button, switch, slider, scroll edge.",
+    note: "Tab bar, orb, button, switch, slider, scroll edge",
   },
   {
     id: "lab",
     num: "05",
     label: "Material Lab",
     group: "Toolkit",
-    note: "Tune every optical slider live and export code.",
+    note: "Tune every optical slider live and export code",
   },
   {
     id: "engines",
     num: "06",
     label: "How it renders",
     group: "Reference",
-    note: "Automatic 4-tier rendering across every browser.",
+    note: "Automatic 4-tier rendering across every browser",
   },
   {
     id: "api",
     num: "07",
     label: "Props & Defaults",
     group: "Reference",
-    note: "Shared material props and motion presets.",
+    note: "Shared material props and motion presets",
   },
   {
     id: "accessibility",
     num: "08",
     label: "Accessibility",
     group: "Reference",
-    note: "WCAG AA contrast, keyboard navigation, and reduced motion.",
+    note: "WCAG AA contrast, keyboard navigation, and reduced motion",
   },
 ];
 
@@ -165,7 +165,7 @@ export const COMPONENT_ENTRIES: readonly ComponentEntry[] = [
     layer: "Primitive",
     role: "Scene host",
     summary:
-      "Wraps scrollable page content and GlassStage.Chrome so every browser refracts what sits behind floating controls.",
+      "Wraps scrollable page content and GlassStage.Chrome so every browser refracts what sits behind floating controls",
     keyProps: "engine, variant, fullscreen, proMotion120Hz, onTierChange",
   },
   {
@@ -173,7 +173,7 @@ export const COMPONENT_ENTRIES: readonly ComponentEntry[] = [
     layer: "Primitive",
     role: "Fusion group",
     summary:
-      "Groups up to 8 sibling shapes so nearby controls melt into one continuous surface within mergeRadius.",
+      "Groups up to 8 sibling shapes so nearby controls melt into one continuous surface within mergeRadius",
     keyProps: "id, mergeRadius",
   },
   {
@@ -181,7 +181,7 @@ export const COMPONENT_ENTRIES: readonly ComponentEntry[] = [
     layer: "Primitive",
     role: "Base surface",
     summary:
-      "Refracting body for custom toolbars, bars, and popovers with configurable corner radius and bezel curve.",
+      "Refracting body for custom toolbars, bars, and popovers with configurable corner radius and bezel curve",
     keyProps: "radius, variant, shapeProfile, applyScrim, optics",
   },
   {
@@ -189,7 +189,7 @@ export const COMPONENT_ENTRIES: readonly ComponentEntry[] = [
     layer: "Control",
     role: "Tabs",
     summary:
-      "Floating tab bar with a draggable lifting lens pill, flick momentum, and scroll-adaptive WCAG AA text contrast.",
+      "Floating tab bar with a draggable lifting lens pill, flick momentum, and scroll-adaptive WCAG AA text contrast",
     keyProps: 'items, value, onChange, size ("compact" | "icons" | "text"), activePill',
   },
   {
@@ -197,7 +197,7 @@ export const COMPONENT_ENTRIES: readonly ComponentEntry[] = [
     layer: "Control",
     role: "Circular action",
     summary:
-      "Round action button that docks into or detaches from a sibling bar inside GlassContainer.",
+      "Round action button that docks into or detaches from a sibling bar inside GlassContainer",
     keyProps: 'merged, mergeOffsetPx, size ("sm" | "md" | "lg")',
   },
   {
@@ -205,7 +205,7 @@ export const COMPONENT_ENTRIES: readonly ComponentEntry[] = [
     layer: "Control",
     role: "Action button",
     summary:
-      "Pill button with a 44 px minimum target, press compression, and elastic drag yield.",
+      "Pill button with a 44 px minimum target, press compression, and elastic drag yield",
     keyProps: 'size ("sm" | "md" | "lg"), variant, interactive',
   },
   {
@@ -213,7 +213,7 @@ export const COMPONENT_ENTRIES: readonly ComponentEntry[] = [
     layer: "Control",
     role: "Switch",
     summary:
-      "Solid pill thumb at rest that lifts into a refracting glass droplet while pressed or dragged.",
+      "Solid pill thumb at rest that lifts into a refracting glass droplet while pressed or dragged",
     keyProps: "checked, onCheckedChange, disabled, aria-label",
   },
   {
@@ -221,7 +221,7 @@ export const COMPONENT_ENTRIES: readonly ComponentEntry[] = [
     layer: "Control",
     role: "Slider",
     summary:
-      "Range track whose thumb stays crisp at rest and lifts into a refracting bead as you scrub.",
+      "Range track whose thumb stays solid at rest and lifts into a refracting bead as you scrub",
     keyProps: "value, onValueChange, min, max, step, disabled",
   },
   {
@@ -229,7 +229,7 @@ export const COMPONENT_ENTRIES: readonly ComponentEntry[] = [
     layer: "Control",
     role: "Scroll fade",
     summary:
-      "Progressive top or bottom blur-and-tint fade where page content scrolls under floating bars.",
+      "Progressive top or bottom blur-and-tint fade where page content scrolls under floating bars",
     keyProps: 'position ("bottom" | "top"), height, tintColor, alwaysVisible',
   },
 ];
@@ -268,28 +268,28 @@ export const MATERIAL_PROPS: readonly PropRow[] = [
     values: "0 .. 1.0",
     defaultValue: "0.62",
     description:
-      "Subtle rainbow prism spread on lifted lenses and droplets. Resting bars stay crisp and dispersion-free.",
+      "Rainbow prism spread on lifted lenses and droplets. Resting bars stay dispersion-free.",
   },
   {
     prop: "frost",
     values: "0 .. 16 (px)",
     defaultValue: "1.4",
     description:
-      "Soft diffusion behind the glass. Keeps busy backgrounds calm without washing out edge refraction.",
+      "Blur behind the glass. Quiets busy backgrounds without washing out edge refraction.",
   },
   {
     prop: "interactive",
     values: "boolean",
     defaultValue: "true",
     description:
-      "Enables pointer illumination, press compression, and elastic yield on touch or mouse input.",
+      "Enables pointer illumination, press compression, and elastic yield on touch or mouse input",
   },
   {
     prop: "adaptiveContrast",
     values: "boolean",
     defaultValue: "true",
     description:
-      "Monitors the brightness behind glass and flips text polarity with a soft scrim to hold 4.5:1 WCAG AA.",
+      "Monitors the brightness behind glass and flips text polarity with a scrim to hold 4.5:1 WCAG AA",
   },
   {
     prop: "motion",
@@ -337,28 +337,28 @@ export const ENGINE_TIERS: readonly {
     tier: "html-in-canvas",
     index: "0",
     name: "HTML in canvas",
-    summary: "Full-stage WebGL refraction, prism lenses, and multi-shape liquid fusion.",
+    summary: "Full-stage WebGL refraction, prism lenses, and multi-shape liquid fusion",
     cells: ["used", "no", "no", "no"],
   },
   {
     tier: "svg-backdrop",
     index: "1",
     name: "SVG backdrop",
-    summary: "Live page refraction with consistent Display-P3 color and fused container shapes.",
+    summary: "Live page refraction with consistent Display-P3 color and fused container shapes",
     cells: ["fallback", "used", "no", "no"],
   },
   {
     tier: "svg-content",
     index: "2",
     name: "Content path",
-    summary: "Shared WebGL2 scene refraction in a background worker with idle-zero redraws.",
+    summary: "Shared WebGL2 scene refraction in a background worker with idle-zero redraws",
     cells: ["fallback", "fallback", "used", "used"],
   },
   {
     tier: "frost",
     index: "3",
     name: "Frost",
-    summary: "High-contrast solid surface for reduced transparency, more contrast, or forced colors.",
+    summary: "High-contrast solid surface for reduced transparency, more contrast, or forced colors",
     cells: ["asked", "asked", "asked", "asked"],
   },
 ];
@@ -368,34 +368,34 @@ export const VARIANT_GUIDE = [
     id: "regular" as const,
     name: "Regular",
     look: "Light frost with clear bent edges",
-    bestFor: "Navigation bars, floating toolbars, and mixed scrolling pages.",
+    bestFor: "Navigation bars, floating toolbars, and mixed scrolling pages",
   },
   {
     id: "clear" as const,
     name: "Clear",
     look: "Minimal frost, maximum see-through refraction",
-    bestFor: "Rich photos, video, or dark scenes. Dim bright media beneath it so labels stay crisp.",
+    bestFor: "Rich photos, video, or dark scenes. Dim bright media beneath it so labels stay legible.",
   },
   {
     id: "tinted" as const,
     name: "Tinted",
     look: "Heavier frost and stronger body fill",
-    bestFor: "Dense daylight typography or high-contrast reading pages.",
+    bestFor: "Dense daylight typography or high-contrast reading pages",
   },
 ];
 
 export const ACCESSIBILITY_PILLARS = [
   {
     title: "Keyboard & semantics",
-    body: "Real HTML buttons, tabs, switches, and range sliders with roving focus, arrow-key navigation, and 44 × 44 px minimum targets.",
+    body: "Controls are real HTML buttons, tabs, switches, and range inputs with roving focus and arrow-key navigation. Every target is at least 44 × 44 px.",
   },
   {
     title: "Automatic contrast",
-    body: "Samples what scrolls beneath floating glass and switches between light and dark foreground colors to hold 4.5:1 WCAG AA legibility.",
+    body: "Glass samples what scrolls beneath it and switches between light and dark foreground colors to hold 4.5:1 WCAG AA legibility.",
   },
   {
     title: "System preferences",
-    body: "Reduced motion swaps spring bounce for calm fades. Reduced transparency, increased contrast, and forced colors switch cleanly to solid surfaces.",
+    body: "Reduced motion swaps spring bounce for short fades. Reduced transparency, increased contrast, and forced colors switch to solid surfaces.",
   },
 ];
 
@@ -425,7 +425,7 @@ export function buildLlmsTxt(): string {
     ``,
     `## Browser Engines (engine="auto")`,
     ``,
-    ...ENGINE_TIERS.map((t) => `- **Tier ${t.index} — ${t.name}** (\`${t.tier}\`): ${t.summary}`),
+    ...ENGINE_TIERS.map((t) => `- **Tier ${t.index}: ${t.name}** (\`${t.tier}\`): ${t.summary}`),
     ``,
     `## Key Rules`,
     ``,
