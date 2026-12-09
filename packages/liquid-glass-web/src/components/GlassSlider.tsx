@@ -35,6 +35,7 @@ import {
 import { paintTouchGlow } from "../engines/touchGlow.ts";
 import { useLiquidGlass } from "../engines/useLiquidGlass.ts";
 import { useGlassStage } from "../primitives/context.tsx";
+import { hasIcon, iconSlotContent, type GlassIconInput } from "./iconSlot.ts";
 
 const TRACK_W = 156;
 const TRACK_H = 6;
@@ -60,6 +61,21 @@ export interface GlassSliderProps extends GlassMaterialProps {
   readonly disabled?: boolean;
   readonly className?: string;
   readonly style?: CSSProperties;
+  /**
+   * Glyph before the track (a quiet speaker, a dim sun). Decorative unless `onMinIconClick` is
+   * given. With either icon, `className` and `style` go on the row that holds icons and slider.
+   */
+  readonly minIcon?: GlassIconInput;
+  /** Glyph after the track (a loud speaker, a bright sun). Decorative unless `onMaxIconClick` is given. */
+  readonly maxIcon?: GlassIconInput;
+  /** Makes the min icon a button that sets the value to `min`, then calls this. */
+  readonly onMinIconClick?: () => void;
+  /** Makes the max icon a button that sets the value to `max`, then calls this. */
+  readonly onMaxIconClick?: () => void;
+  /** Accessible name of the min icon button. Default: `Minimum ${aria-label}`. */
+  readonly minIconLabel?: string;
+  /** Accessible name of the max icon button. Default: `Maximum ${aria-label}`. */
+  readonly maxIconLabel?: string;
 }
 
 /**
@@ -86,6 +102,12 @@ export function GlassSlider({
   optics,
   className,
   style,
+  minIcon,
+  maxIcon,
+  onMinIconClick,
+  onMaxIconClick,
+  minIconLabel,
+  maxIconLabel,
 }: GlassSliderProps) {
   const stage = useGlassStage();
   const instanceId = useId();
@@ -662,7 +684,11 @@ export function GlassSlider({
 
   const pct = Math.round(normalized * 100);
 
-  return (
+  const showMin = hasIcon(minIcon);
+  const showMax = hasIcon(maxIcon);
+  const withIcons = showMin || showMax;
+
+  const slider = (
     <div
       ref={wrapRef}
       role="slider"
@@ -673,8 +699,8 @@ export function GlassSlider({
       aria-valuemax={safeMax}
       aria-valuenow={Number(safeValue.toFixed(3))}
       aria-valuetext={`${pct}%`}
-      className={className ? `lgw-slider ${className}` : "lgw-slider"}
-      style={style}
+      className={className && !withIcons ? `lgw-slider ${className}` : "lgw-slider"}
+      style={withIcons ? undefined : style}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={finishPointer}
@@ -700,6 +726,39 @@ export function GlassSlider({
           </div>
         )}
       </div>
+    </div>
+  );
+
+  if (!withIcons) return slider;
+
+  // Icons sit outside the slider's own box, so the track, thumb travel and value mapping are the
+  // same with or without them. Each icon box is 44 px, the minimum hit area, clickable or not, so
+  // making an icon a button never shifts the layout.
+  const iconBox = (end: "min" | "max", icon: GlassIconInput, onClick: (() => void) | undefined, label: string | undefined) => {
+    const content = iconSlotContent(icon, `${instanceId}-${end}`);
+    const cls = `lgw-slider__icon lgw-slider__icon--${end}`;
+    if (!onClick) return <span className={cls} aria-hidden="true" {...content} />;
+    return (
+      <button
+        type="button"
+        className={cls}
+        aria-label={label ?? `${end === "min" ? "Minimum" : "Maximum"} ${ariaLabel}`}
+        disabled={disabled}
+        onClick={() => {
+          onValueChange(end === "min" ? safeMin : safeMax);
+          onClick();
+        }}
+      >
+        <span className="lgw-slider__icon-glyph" aria-hidden="true" {...content} />
+      </button>
+    );
+  };
+
+  return (
+    <div className={className ? `lgw-slider-control ${className}` : "lgw-slider-control"} style={style}>
+      {showMin && iconBox("min", minIcon, onMinIconClick, minIconLabel)}
+      {slider}
+      {showMax && iconBox("max", maxIcon, onMaxIconClick, maxIconLabel)}
     </div>
   );
 }

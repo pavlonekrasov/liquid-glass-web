@@ -9,6 +9,7 @@ import {
   useState,
   type ButtonHTMLAttributes,
   type CSSProperties,
+  type ReactElement,
   type ReactNode,
 } from "react";
 import { animate, type AnimationPlaybackControls } from "motion/react";
@@ -22,6 +23,7 @@ import { resolveGlassConfig, type GlassMaterialProps } from "../core/presets.ts"
 import { paintTouchGlow } from "../engines/touchGlow.ts";
 import { useLiquidGlass } from "../engines/useLiquidGlass.ts";
 import { useGlassContainer, useGlassStage } from "../primitives/context.tsx";
+import { hasIcon, iconSlotContent, type GlassAccessibleName, type GlassIconInput } from "./iconSlot.ts";
 
 export type GlassOrbSize = "sm" | "md" | "lg";
 
@@ -37,11 +39,20 @@ export interface GlassOrbProps
   size?: GlassOrbSize;
 }
 
+/**
+ * An orb drawn from an icon. The orb is icon-only, so it needs an accessible name: `aria-label`
+ * or `aria-labelledby`. `children`, when given, win over `icon`.
+ */
+export type GlassOrbIconProps = GlassOrbProps & { readonly icon: GlassIconInput } & GlassAccessibleName;
+
 const ORB_SIZES: Record<GlassOrbSize, number> = { sm: 52, md: 56, lg: 60 };
 
 /** Circular action button that can merge with sibling surfaces inside <GlassContainer>. */
+export function GlassOrb(props: GlassOrbIconProps): ReactElement;
+export function GlassOrb(props: GlassOrbProps & { readonly icon?: undefined }): ReactElement;
 export function GlassOrb({
   children,
+  icon,
   merged = false,
   mergeOffsetPx = -11,
   size = "lg",
@@ -63,7 +74,7 @@ export function GlassOrb({
   onPointerLeave,
   onPointerCancel,
   ...rest
-}: GlassOrbProps) {
+}: GlassOrbProps & { readonly icon?: GlassIconInput }): ReactElement {
   const stage = useGlassStage();
   const container = useGlassContainer();
   const orbId = useId();
@@ -520,7 +531,11 @@ export function GlassOrb({
       )}
       <span className="lgw-scrim" style={scrimStyle} aria-hidden="true" />
       <span ref={glowRef} className="lgw-touch-glow" aria-hidden="true" />
-      {children}
+      {children === undefined && hasIcon(icon) ? (
+        <span className="lgw-orb__icon" aria-hidden="true" {...iconSlotContent(icon, `${orbId}-icon`)} />
+      ) : (
+        children
+      )}
     </button>
   );
 }

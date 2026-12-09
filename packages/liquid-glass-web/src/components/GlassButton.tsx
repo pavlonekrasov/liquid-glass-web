@@ -9,6 +9,7 @@ import {
   useState,
   type ButtonHTMLAttributes,
   type CSSProperties,
+  type ReactElement,
   type ReactNode,
 } from "react";
 import { animate, type AnimationPlaybackControls } from "motion/react";
@@ -17,6 +18,7 @@ import { resolveGlassConfig, type GlassMaterialProps } from "../core/presets.ts"
 import { paintTouchGlow } from "../engines/touchGlow.ts";
 import { useLiquidGlass } from "../engines/useLiquidGlass.ts";
 import { useGlassContainer, useGlassStage } from "../primitives/context.tsx";
+import { hasIcon, iconSlotContent, type GlassAccessibleName, type GlassIconInput } from "./iconSlot.ts";
 
 export type GlassButtonSize = "sm" | "md" | "lg";
 
@@ -25,12 +27,27 @@ export interface GlassButtonProps
     Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children"> {
   children?: ReactNode;
   size?: GlassButtonSize;
+  /** Icon before the label: a React node or a `GlassIconDescriptor`. */
+  leadingIcon?: GlassIconInput;
+  /** Icon after the label. */
+  trailingIcon?: GlassIconInput;
 }
 
+/**
+ * A square, icon-only button. Its icon is `aria-hidden`, so it needs an accessible name:
+ * `aria-label` or `aria-labelledby`.
+ */
+export type GlassIconOnlyButtonProps = GlassButtonProps & { readonly iconOnly: true } & GlassAccessibleName;
+
 /** Capsule button with a 44px minimum touch target and press feedback. */
+export function GlassButton(props: GlassIconOnlyButtonProps): ReactElement;
+export function GlassButton(props: GlassButtonProps & { readonly iconOnly?: false }): ReactElement;
 export function GlassButton({
   children,
   size = "md",
+  leadingIcon,
+  trailingIcon,
+  iconOnly = false,
   variant,
   shapeProfile,
   refraction,
@@ -49,7 +66,7 @@ export function GlassButton({
   onPointerLeave,
   onPointerCancel,
   ...rest
-}: GlassButtonProps) {
+}: GlassButtonProps & { readonly iconOnly?: boolean }): ReactElement {
   const stage = useGlassStage();
   const container = useGlassContainer();
   const btnId = useId();
@@ -352,11 +369,16 @@ export function GlassButton({
         }
       : { opacity: 0 };
 
+  const showLeading = hasIcon(leadingIcon);
+  // An icon-only button shows one icon: the leading one, else the trailing one.
+  const showTrailing = hasIcon(trailingIcon) && !(iconOnly && showLeading);
+  const iconClasses = `${showLeading || showTrailing ? " lgw-button--has-icon" : ""}${iconOnly ? " lgw-button--icon-only" : ""}`;
+
   return (
     <button
       ref={btnRef}
       type={rest.type ?? "button"}
-      className={`lgw-glass-surface lgw-button lgw-button--${size}${className ? ` ${className}` : ""}`}
+      className={`lgw-glass-surface lgw-button lgw-button--${size}${iconClasses}${className ? ` ${className}` : ""}`}
       style={style}
       onPointerDown={(e) => {
         live.current.pressed = true;
@@ -418,7 +440,21 @@ export function GlassButton({
       )}
       <span className="lgw-scrim" style={scrimStyle} aria-hidden="true" />
       <span ref={glowRef} className="lgw-touch-glow" aria-hidden="true" />
+      {showLeading && (
+        <span
+          className="lgw-button__icon lgw-button__icon--leading"
+          aria-hidden="true"
+          {...iconSlotContent(leadingIcon, `${btnId}-lead`)}
+        />
+      )}
       {children}
+      {showTrailing && (
+        <span
+          className="lgw-button__icon lgw-button__icon--trailing"
+          aria-hidden="true"
+          {...iconSlotContent(trailingIcon, `${btnId}-trail`)}
+        />
+      )}
     </button>
   );
 }

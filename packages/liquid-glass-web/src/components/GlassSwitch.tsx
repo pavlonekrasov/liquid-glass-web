@@ -37,6 +37,7 @@ import {
 import { paintTouchGlow } from "../engines/touchGlow.ts";
 import { useLiquidGlass } from "../engines/useLiquidGlass.ts";
 import { useGlassStage } from "../primitives/context.tsx";
+import { hasIcon, iconSlotContent, type GlassIconInput } from "./iconSlot.ts";
 
 const TRACK_W = 64;
 const TRACK_H = 30;
@@ -58,6 +59,14 @@ export interface GlassSwitchProps extends GlassMaterialProps {
   readonly disabled?: boolean;
   readonly className?: string;
   readonly style?: CSSProperties;
+  /**
+   * Glyph on the "on" side of the track, in place of the built-in bar. Off by default, as on iOS,
+   * where On/Off glyphs appear only with the On/Off Labels setting. The thumb covers whichever
+   * glyph is inactive.
+   */
+  readonly onIcon?: GlassIconInput;
+  /** Glyph on the "off" side of the track, in place of the built-in ring. */
+  readonly offIcon?: GlassIconInput;
 }
 
 /**
@@ -81,6 +90,8 @@ export function GlassSwitch({
   optics,
   className,
   style,
+  onIcon,
+  offIcon,
 }: GlassSwitchProps) {
   const stage = useGlassStage();
   const instanceId = useId();
@@ -728,6 +739,23 @@ export function GlassSwitch({
     onCheckedChange(!checked);
   };
 
+  // The track's On/Off markers. A glyph replaces its built-in marker (bar or ring) and keeps the
+  // marker's show/hide rule, so the base track and the loupe ghost always draw the same thing.
+  const markers = (idScope: string) => (
+    <span className="lgw-switch__markers">
+      {hasIcon(onIcon) ? (
+        <span className="lgw-switch__glyph lgw-switch__glyph--on" {...iconSlotContent(onIcon, `${idScope}-on`)} />
+      ) : (
+        <span className="lgw-switch__marker-on" />
+      )}
+      {hasIcon(offIcon) ? (
+        <span className="lgw-switch__glyph lgw-switch__glyph--off" {...iconSlotContent(offIcon, `${idScope}-off`)} />
+      ) : (
+        <span className="lgw-switch__marker-off" />
+      )}
+    </span>
+  );
+
   return (
     <button
       ref={wrapRef}
@@ -750,10 +778,7 @@ export function GlassSwitch({
       )}
       <span className="lgw-switch__track" aria-hidden="true">
         <span ref={trackFillRef} className="lgw-switch__track-fill" />
-        <span className="lgw-switch__markers">
-          <span className="lgw-switch__marker-on" />
-          <span className="lgw-switch__marker-off" />
-        </span>
+        {markers(instanceId)}
       </span>
 
       <span ref={thumbRef} className="lgw-switch__thumb" aria-hidden="true" />
@@ -764,10 +789,7 @@ export function GlassSwitch({
           <div className="lgw-switch__content-clip" aria-hidden="true">
             <div ref={ghostTrackRef} className="lgw-switch__ghost-track" aria-hidden="true">
               <span ref={ghostFillRef} className="lgw-switch__track-fill" />
-              <span className="lgw-switch__markers">
-                <span className="lgw-switch__marker-on" />
-                <span className="lgw-switch__marker-off" />
-              </span>
+              {markers(`${instanceId}-ghost`)}
             </div>
           </div>
         )}
