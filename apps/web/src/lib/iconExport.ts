@@ -143,7 +143,7 @@ export class IconCode {
   /** The upload consts, one block, or "" when there are none. */
   declarations(): string {
     if (this.customs.size === 0) return "";
-    const header = "// Your uploaded icons, drawn in currentColor: SVGs as sanitised markup, images as an alpha mask.";
+    const header = "// Your uploaded icons: SVGs as sanitised markup in their own colours, images as an alpha mask in currentColor.";
     return [header, ...[...this.customs.values()].flatMap((c) => c.lines)].join("\n");
   }
 }
