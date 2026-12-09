@@ -82,3 +82,14 @@ test("library CSS enforces -webkit-backdrop-filter order, border-radius: inherit
     "light-mode .lgw-touch-glow must not add a white wash over dark labels",
   );
 });
+
+test("--lgw-icon-stroke reaches strokes drawn at the default 1.9 weight inside SVG descriptors, and only those", () => {
+  const css = readFileSync(new URL("../src/styles/styles.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  // Path descriptors: the root carries the default weight (I-1).
+  assert.match(css, /svg\.lgw-icon\[data-lgw-icon-stroke\]\s*\{\s*stroke-width:\s*var\(--lgw-icon-stroke,\s*1\.9\);\s*\}/);
+  // SVG descriptors (the ./icons pack, uploads): children drawn at exactly 1.9. Unset, the var falls back to
+  // 1.9, the same value the attribute holds, so nothing changes until a page sets it.
+  assert.match(css, /svg\.lgw-icon \[stroke-width="1\.9"\]\s*\{\s*stroke-width:\s*var\(--lgw-icon-stroke,\s*1\.9\);\s*\}/);
+  // Strokes at any other weight keep it: no rule targets other stroke-width values.
+  assert.equal([...css.matchAll(/\[stroke-width=/g)].length, 1);
+});
