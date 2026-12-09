@@ -19,6 +19,7 @@
     "verify:firefox": "node scripts/verify-firefox.mjs",
     "verify:safari": "node scripts/verify-safari-path.mjs",
     "verify:cross-browser": "node scripts/verify-cross-browser.mjs",
+    "verify:controllers": "node scripts/verify-controllers.mjs",
     "verify:icons": "node scripts/verify-icon-slots.mjs"
   },
   "devDependencies": {
