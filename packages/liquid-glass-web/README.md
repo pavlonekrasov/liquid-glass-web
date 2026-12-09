@@ -30,6 +30,26 @@ import "@pavlonekrasov/liquid-glass-web/styles.css";
 
 The underlying math, with no React or DOM, is available at `@pavlonekrasov/liquid-glass-web/core`.
 
+## Icons
+
+Every icon slot (tab bar, orb, button, slider, switch) takes a React node or an icon descriptor.
+The optional icon pack ships 23 descriptors. Your bundler keeps only the ones you import, and
+the main entry never pulls them in.
+
+```tsx
+import { lgwHome, lgwHomeFilled, lgwSearch } from "@pavlonekrasov/liquid-glass-web/icons";
+
+<GlassTabBar
+  value={tab}
+  onChange={setTab}
+  items={[{ id: "home", label: "Home", icon: lgwHome, activeIcon: lgwHomeFilled }]}
+/>
+<GlassOrb aria-label="Search" icon={lgwSearch} />
+```
+
+Your own SVG works the same way: `{ kind: "svg", svg: "<svg …>…</svg>" }`. Set the size with
+`--lgw-icon-size` and the stroke of the pack icons with `--lgw-icon-stroke` (default 1.9).
+
 ## Tab indicators and scroll edges
 
 Use `activePill="solid"` for an opaque tab indicator. Target
