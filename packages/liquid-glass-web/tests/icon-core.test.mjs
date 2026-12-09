@@ -3,6 +3,7 @@ import test from "node:test";
 
 import * as icon from "../src/core/icon.ts";
 import * as core from "../src/core/index.ts";
+import { svgXssPayloads } from "./fixtures/svg-xss.mjs";
 
 const {
   GLASS_ICON_MAX_SVG_BYTES,
@@ -65,40 +66,7 @@ const GRADIENT_ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 2
 </svg>`;
 
 // Known SVG XSS / exfiltration payloads. None of them may survive as executable or fetching markup.
-const XSS_FIXTURES = [
-  `<svg onload="alert(1)"><path d="M0 0"/></svg>`,
-  `<svg><script>alert(1)</script><path d="M0 0"/></svg>`,
-  `<svg><script xlink:href="data:,alert(1)"/></svg>`,
-  `<svg><foreignObject><iframe src="javascript:alert(1)"></iframe></foreignObject></svg>`,
-  `<svg><foreignObject><img src=x onerror=alert(1)></foreignObject></svg>`,
-  `<svg><a href="javascript:alert(1)"><rect width="9" height="9"/></a></svg>`,
-  `<svg><a xlink:href="javascript:alert(1)"><text>x</text></a></svg>`,
-  `<svg><image href="https://evil.example/track.png"/></svg>`,
-  `<svg><image xlink:href="javascript:alert(1)"/></svg>`,
-  `<svg><use href="https://evil.example/sprite.svg#a"/></svg>`,
-  `<svg><use xlink:href="data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+"/></svg>`,
-  `<svg><style>@import url(https://evil.example/x.css); rect{fill:url(https://evil.example/f)}</style></svg>`,
-  `<svg><rect style="fill:url(https://evil.example/f)" width="9" height="9"/></svg>`,
-  `<svg><rect fill="url(https://evil.example/f#x)" width="9" height="9"/></svg>`,
-  `<svg><linearGradient id="a" href="https://evil.example/g.svg#b"/></svg>`,
-  `<svg><animate attributeName="href" to="javascript:alert(1)"/><set attributeName="onmouseover" to="alert(1)"/></svg>`,
-  `<svg><path d="M0 0" ONLOAD="alert(1)" OnClick="alert(1)"/></svg>`,
-  `<svg><path d="M0 0" onload&#x3D;"alert(1)"/></svg>`,
-  `<svg><g><g><g><script>alert(1)</script></g></g></g></svg>`,
-  `<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/passwd">]><svg><title>&x;</title></svg>`,
-  `<?xml-stylesheet href="https://evil.example/x.xsl"?><svg/>`,
-  `<svg><![CDATA[<script>alert(1)</script>]]></svg>`,
-  `<svg><!--<script>alert(1)</script>--><path d="M0 0"/></svg>`,
-  `<svg><title><script>alert(1)</script></title></svg>`,
-  `<svg><title>"><img src=x onerror=alert(1)></title></svg>`,
-  `<svg><linearGradient id="g" href="&#106;avascript:alert(1)"/></svg>`,
-  `<svg><path d="M0 0" fill="javascript:alert(1)"/></svg>`,
-  `<svg><discard onbegin="alert(1)"/><handler>alert(1)</handler></svg>`,
-  `<svg/onload=alert(1)>`,
-  `<svg><iframe srcdoc="<script>alert(1)</script>"></iframe></svg>`,
-  `<img src=x onerror=alert(1)>`,
-  `<svg><circle r="5" clip-path="url(&quot;https://evil.example/c#x&quot;)"/></svg>`,
-];
+const XSS_FIXTURES = svgXssPayloads();
 
 const FORBIDDEN = [
   /<script/i,
