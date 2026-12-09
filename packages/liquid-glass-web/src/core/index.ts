@@ -14,3 +14,4 @@ export * from "./lruCache.ts";
 export * from "./gpuLayout.ts";
 export * from "./telemetry.ts";
 export * from "./proMotion.ts";
+export * from "./icon.ts";
