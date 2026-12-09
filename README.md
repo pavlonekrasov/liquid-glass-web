@@ -10,7 +10,7 @@ Most "glass" on the web is a blurred box. `liquid-glass-web` bends the content b
 
 ## What's included
 
-1. **npm package (`packages/liquid-glass-web`):** React components (`@pavlonekrasov/liquid-glass-web`), their styles (`@pavlonekrasov/liquid-glass-web/styles.css`), the underlying math on its own, with no React or DOM (`@pavlonekrasov/liquid-glass-web/core`), and an optional tree-shakable icon pack (`@pavlonekrasov/liquid-glass-web/icons`).
+1. **npm package (`packages/liquid-glass-web`):** React components (`@pavlonekrasov/liquid-glass-web`), their styles (`@pavlonekrasov/liquid-glass-web/styles.css`), and the underlying math on its own, with no React or DOM (`@pavlonekrasov/liquid-glass-web/core`).
 2. **Demo site & Material Lab ([live](https://liquidglass.pavlonekrasov.com)):** See the components in a real scrolling page ([`/`](https://liquidglass.pavlonekrasov.com)), then tune every setting with sliders in the [Material Lab](https://liquidglass.pavlonekrasov.com/lab) and copy the TSX, JSX, or agent prompt.
 3. **Agent Skill (`skills/liquid-glass-web/SKILL.md`):** Teaches coding agents (Claude Code, Cursor, Codex, Antigravity) how to use the library correctly.
 
@@ -55,6 +55,7 @@ import {
 } from "@pavlonekrasov/liquid-glass-web";
 import type { ResolvedGlassTier } from "@pavlonekrasov/liquid-glass-web";
 import "@pavlonekrasov/liquid-glass-web/styles.css";
+import { Search } from "lucide-react"; // or any icon library
 
 // Keeps the controls on screen while the page scrolls (see below).
 const overlay = (tier: ResolvedGlassTier | null): CSSProperties => ({
@@ -100,9 +101,8 @@ export function NavigationShell() {
                 merged={orbFused}
                 onClick={() => setOrbFused((v) => !v)}
                 aria-label="Search"
-              >
-                <SearchIcon />
-              </GlassOrb>
+                icon={<Search />}
+              />
             </GlassContainer>
 
             <GlassSwitch checked={enabled} onCheckedChange={setEnabled} aria-label="Enabled" />
@@ -116,6 +116,8 @@ export function NavigationShell() {
 ```
 
 `GlassStage.Chrome` doesn't position anything by itself: without the `overlay` layer, the controls would sit at the bottom of the page instead of floating over it. The layer is `fixed` to the screen, except in Chrome's newest engine (`"html-in-canvas"`), which already draws the controls in a screen-sized layer. Keep `GlassStage.Chrome` a direct child of `GlassStage`, not wrapped in a fragment or another component, or it's treated as page content.
+
+Icons come from the library you already use (Lucide, Phosphor, Heroicons, Tabler, your own SVG). Each icon slot sizes the icon for you, so it needs no size prop. See [Icons](packages/liquid-glass-web/README.md#icons).
 
 Up to 8 sibling shapes inside a `GlassContainer` merge into one continuous piece of glass when they come within `mergeRadius` of each other.
 
