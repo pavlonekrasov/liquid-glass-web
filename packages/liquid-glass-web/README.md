@@ -47,6 +47,7 @@ import { lgwHome, lgwHomeFilled, lgwSearch } from "@pavlonekrasov/liquid-glass-w
 <GlassOrb aria-label="Search" icon={lgwSearch} />
 ```
 
+An icon component from any React set (Lucide, Phosphor) goes in as is: `icon={<Search />}`.
 Your own SVG works the same way: `{ kind: "svg", svg: "<svg …>…</svg>" }`. Set the size with
 `--lgw-icon-size` and the stroke of the pack icons with `--lgw-icon-stroke` (default 1.9).
 
