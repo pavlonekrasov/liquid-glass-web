@@ -18,7 +18,7 @@ npm install @pavlonekrasov/liquid-glass-web
 # or: pnpm add @pavlonekrasov/liquid-glass-web
 ```
 
-Import the stylesheet once in the root layout or entry module (all engine, union, focus, and accessibility styles live inside this file — never copy or hand-write engine CSS in app components):
+Import the stylesheet once in the root layout or entry module (all engine, union, focus, and accessibility styles live inside this file; never copy or hand-write engine CSS in app components):
 
 ```tsx
 import "@pavlonekrasov/liquid-glass-web/styles.css";
@@ -247,4 +247,4 @@ import {
 ### Reference Files
 
 For optical equations, browser compositor pitfalls, and custom `optics` tuning keys, consult:
-- **`references/optical-reference.md`** — Snell/Cauchy/Fresnel physics, Tier 0–3 compositor notes, and full `GlassOpticsOverride` specification.
+- **`references/optical-reference.md`**: Snell/Cauchy/Fresnel physics, Tier 0–3 compositor notes, and full `GlassOpticsOverride` specification.

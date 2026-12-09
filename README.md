@@ -4,7 +4,7 @@
 
 **Live demo:** [liquidglass.pavlonekrasov.com](https://liquidglass.pavlonekrasov.com) · **Material Lab:** [liquidglass.pavlonekrasov.com/lab](https://liquidglass.pavlonekrasov.com/lab)
 
-Most "glass" on the web is a blurred box. `liquid-glass-web` bends the content behind it the way real glass does, with subtle rainbow prism edges on lifted controls and soft highlights that catch the light, so it looks and feels like the glass in iOS 26. Up to 8 shapes can melt into one piece of glass when they get close, controls spring and stretch like native ones, and text on top stays readable while the page scrolls. It works in every major browser — including Safari, every iOS browser, and Firefox — and picks the best rendering each one supports.
+Most "glass" on the web is a blurred box. `liquid-glass-web` bends the content behind it the way real glass does, with subtle rainbow prism edges on lifted controls and soft highlights that catch the light, so it looks and feels like the glass in iOS 26. Up to 8 shapes can melt into one piece of glass when they get close, controls spring and stretch like native ones, and text on top stays readable while the page scrolls. It works in every major browser (including Safari, every iOS browser, and Firefox) and picks the best rendering each one supports.
 
 ---
 
@@ -153,7 +153,7 @@ import { CHROMIUM_REFRACT_INIT_SCRIPT } from "@pavlonekrasov/liquid-glass-web/co
 | `clear` | Barely frosted, the most see-through | Photos, video, dark scenes |
 | `tinted` | Heavily frosted, closer to solid | Text-heavy or very bright pages |
 
-Fine-tune the look with top-level props — `shapeProfile` (`"circle"` | `"c2squircle"` | `"squircle"`), `refraction`, `dispersion`, `frost`, `interactive`, `adaptiveContrast`, or `optics={{ ... }}` — and tune the spring feel with `motion={{ preset: "snappy" | "smooth" | "bouncy", response, bounce, elasticity }}`.
+Fine-tune the look with top-level props (`shapeProfile` (`"circle"` | `"c2squircle"` | `"squircle"`), `refraction`, `dispersion`, `frost`, `interactive`, `adaptiveContrast`, or `optics={{ ... }}`) and tune the spring feel with `motion={{ preset: "snappy" | "smooth" | "bouncy", response, bounce, elasticity }}`.
 
 On ProMotion iPhones and iPads, you can also opt into 120 Hz pacing while glass moves or scrolls with `<GlassStage proMotion120Hz>` (off by default, sleeps when idle, and stays off under Reduce Motion).
 
@@ -173,7 +173,7 @@ On ProMotion iPhones and iPads, you can also opt into 120 Hz pacing while glass 
 
 ### Bending backgrounds in Safari, iOS, and Firefox
 
-Inside `<GlassStage>`, glass surfaces and fused `<GlassContainer>` controls automatically refract the scene behind them in Safari, every iOS browser, and Firefox — including CSS backgrounds, grids, gradients, inline SVGs, images, video, canvases, and text — with zero extra configuration. Stationary controls do zero redraws when nothing is moving, and browsers that support off-main-thread rendering keep the work in a background worker (falling back seamlessly on older iOS or strict CSP).
+Inside `<GlassStage>`, glass surfaces and fused `<GlassContainer>` controls automatically refract the scene behind them in Safari, every iOS browser, and Firefox, including CSS backgrounds, grids, gradients, inline SVGs, images, video, canvases, and text, with zero extra configuration. Stationary controls do zero redraws when nothing is moving, and browsers that support off-main-thread rendering keep the work in a background worker (falling back seamlessly on older iOS or strict CSP).
 
 If you place a standalone `<GlassSurface>` outside `<GlassStage>` over a photo, video, or canvas, add `data-lgw-backdrop` to that media element so Safari and Firefox bend it too:
 

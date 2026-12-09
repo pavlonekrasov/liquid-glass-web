@@ -416,7 +416,7 @@ function tunedNotes(c: ExportableLabConfig): string {
     );
   } else if (!isDefaultTint(c.tintColor, c.variant)) {
     notes.push(
-      `Because \`adaptiveContrast\` is on, CSS/SVG tiers swap the body tint to neutral dark or light as the backdrop changes so labels stay legible—the custom \`tintColor\` will show fully on the HTML-in-canvas tier and whenever \`adaptiveContrast\` is off.`,
+      `Because \`adaptiveContrast\` is on, CSS/SVG tiers swap the body tint to neutral dark or light as the backdrop changes so labels stay legible. The custom \`tintColor\` will show fully on the HTML-in-canvas tier and whenever \`adaptiveContrast\` is off.`,
     );
   }
 
@@ -630,7 +630,7 @@ ${placementSection(c, scope)}
 
 - Glass is the control layer. Page backgrounds, articles, cards, list items and table rows stay solid. Never place glass on top of glass.
 - Use glass for a few key controls. On the fastest engine a stage draws at most ${GLASS_BUDGET.surfaces} glass surfaces and leaves any more out without a warning. Only ${GLASS_BUDGET.lenses} of them get a moving lens (each \`GlassTabBar\`, \`GlassSwitch\` and \`GlassSlider\` has one), so a fifth such control loses its lens.
-- Don't add backgrounds, borders, shadows or \`backdrop-filter\` to glass components, and don't imitate the library with \`backdrop-filter: blur()\`. To change the body color, use \`optics.tintColor\` and \`optics.bodyOpacity\`. Leave spring motion to the library: don't wrap glass controls in competing \`transform\` transitions or animate layout properties (\`width\`, \`height\`, \`top\`, \`left\`) around them—keep surrounding motion to GPU-composited \`transform\` and \`opacity\`.
+- Don't add backgrounds, borders, shadows or \`backdrop-filter\` to glass components, and don't imitate the library with \`backdrop-filter: blur()\`. To change the body color, use \`optics.tintColor\` and \`optics.bodyOpacity\`. Leave spring motion to the library: don't wrap glass controls in competing \`transform\` transitions or animate layout properties (\`width\`, \`height\`, \`top\`, \`left\`) around them. Keep surrounding motion to GPU-composited \`transform\` and \`opacity\`.
 - ${
     c.adaptiveContrast
       ? `Keep controls at least 44×44 px, give icon-only controls an \`aria-label\`, preserve visible keyboard focus rings (\`:focus-visible\`), and keep \`adaptiveContrast\` on wherever mixed content scrolls behind the glass.`
