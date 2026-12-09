@@ -58,7 +58,6 @@ export default defineConfig([
   {
     entry: {
       "core/index": "src/core/index.ts",
-      "icons/index": "src/icons/index.ts",
     },
     format: ["esm", "cjs"],
     dts: true,

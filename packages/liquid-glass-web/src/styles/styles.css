@@ -432,18 +432,13 @@
 
 /* Icon slots. A GlassIconDescriptor renders as .lgw-icon (an <svg>, or a masked <span> for
    kind: "mask") and takes its size from --lgw-icon-size; set it on any ancestor to resize every
-   descriptor icon below it. React-node icons keep their own size. --lgw-icon-stroke sets the stroke
-   width of path icons that don't set one, and of strokes drawn at the default 1.9 inside SVG icons
-   (the ./icons pack); strokes at any other weight keep it. */
+   icon below it. An <svg> from any icon library is sized the same way (see "Icons from any library"
+   below). --lgw-icon-stroke sets the stroke width of path icons that don't set one. */
 .lgw-icon {
   flex-shrink: 0;
 }
 
 svg.lgw-icon[data-lgw-icon-stroke] {
-  stroke-width: var(--lgw-icon-stroke, 1.9);
-}
-
-svg.lgw-icon [stroke-width="1.9"] {
   stroke-width: var(--lgw-icon-stroke, 1.9);
 }
 
@@ -498,6 +493,36 @@ svg.lgw-icon [stroke-width="1.9"] {
 }
 
 .lgw-switch__glyph > .lgw-icon {
+  width: var(--lgw-icon-size, 12px);
+  height: var(--lgw-icon-size, 12px);
+}
+
+/* Icons from any library. Lucide, Tabler, Phosphor and Heroicons all render an <svg>, at 24px,
+   1em or no size at all. Each slot sizes that <svg> to --lgw-icon-size, so <House /> needs no size
+   prop. Zero specificity: a class or inline style on the icon still wins, and
+   --lgw-icon-size: auto keeps the icon's own width and height attributes. Icon fonts and <img>
+   icons keep their own size. */
+:where(.lgw-tab__icon, .lgw-button__icon, .lgw-slider__icon, .lgw-slider__icon-glyph) > :where(svg) {
+  width: var(--lgw-icon-size, 17px);
+  height: var(--lgw-icon-size, 17px);
+}
+
+:where(.lgw-tabbar--icons .lgw-tab__icon, .lgw-orb__icon) > :where(svg) {
+  width: var(--lgw-icon-size, 20px);
+  height: var(--lgw-icon-size, 20px);
+}
+
+:where(.lgw-button--sm .lgw-button__icon) > :where(svg) {
+  width: var(--lgw-icon-size, 15px);
+  height: var(--lgw-icon-size, 15px);
+}
+
+:where(.lgw-button--lg .lgw-button__icon) > :where(svg) {
+  width: var(--lgw-icon-size, 19px);
+  height: var(--lgw-icon-size, 19px);
+}
+
+:where(.lgw-switch__glyph) > :where(svg) {
   width: var(--lgw-icon-size, 12px);
   height: var(--lgw-icon-size, 12px);
 }

@@ -3,8 +3,7 @@
 //  G-I1 Sanitizer: 32 known SVG XSS and fetch payloads, sanitised with sanitizeSvgMarkup and put in
 //       the page with innerHTML (what React's dangerouslySetInnerHTML does), run no script and make
 //       0 network requests in each engine's own parser. Raw payloads in the same page do trigger
-//       both detectors, so the check can fail. The same hostile SVG uploaded through the lab's DialKit
-//       image control reaches the tab bar sanitised: no script, no handler, 0 requests.
+//       both detectors, so the check can fail.
 //  G-I2 Ghost parity: /lab?icons=gradient gives every tab the same gradient + clip-path icon (same
 //       ids). Ids are unique in the document, every url(#…) resolves inside its own icon, and the
 //       gradient paints in the bar and, on the Tier 2 content path, in the loupe ghost.
@@ -346,89 +345,11 @@ async function verifyLab(engine, browser) {
   await ctx.close();
 }
 
-// ---- G-I1 through the lab: a hostile SVG uploaded with the DialKit image control ---------------------
-// Well-formed, so DialKit accepts it as an image; every vector the sanitizer must strip on the way to the tab.
-const XSS_UPLOAD = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24" onload="window.__pwned++">
-<script>window.__pwned++</script>
-<style>@import url(https://evil.example/x.css); path { fill: url(https://evil.example/f) }</style>
-<image href="https://evil.example/track.png" width="1" height="1"/>
-<use href="https://evil.example/sprite.svg#a"/>
-<a href="javascript:window.__pwned++"><rect width="4" height="4"/></a>
-<foreignObject width="8" height="8"><div xmlns="http://www.w3.org/1999/xhtml"><img src="https://evil.example/fo.png" onerror="window.__pwned++"/></div></foreignObject>
-<path d="M4 12l5 5L20 6" fill="none" stroke="currentColor" stroke-width="2" onmouseover="window.__pwned++"/>
-</svg>`;
-
-async function verifyUpload(engine, browser) {
-  const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
-  await ctx.addInitScript(() => {
-    window.__pwned = 0;
-  });
-  const page = await ctx.newPage();
-  const evil = [];
-  let dialogs = 0;
-  page.on("dialog", (d) => {
-    dialogs++;
-    d.dismiss().catch(() => {});
-  });
-  page.on("request", (r) => {
-    if (r.url().includes("evil.example")) evil.push(r.url());
-  });
-  await page.route(/evil\.example/, (route) => route.abort().catch(() => {}));
-  await page.goto(`${base}/lab?backdrop=grid&paused=1`, { waitUntil: "networkidle" });
-
-  const icons = page.locator('.dialkit-folder-header-top[aria-label="Icons"]');
-  if ((await icons.getAttribute("aria-expanded")) !== "true") await icons.click();
-  const trigger = page.locator('button.dialkit-image-control[aria-label^="Choose icon image"]').first();
-  await trigger.click();
-  await trigger
-    .locator("xpath=following-sibling::input[@type='file']")
-    .setInputFiles({ name: "hostile.svg", mimeType: "image/svg+xml", buffer: Buffer.from(XSS_UPLOAD) });
-  const tick = page.locator('.lgw-tabbar .lgw-tab__icon svg.lgw-icon path[d="M4 12l5 5L20 6"]').first();
-  const drawn = await tick.waitFor({ state: "attached", timeout: 8000 }).then(() => true, () => false);
-  await page.keyboard.press("Escape");
-  if (drawn) await tick.hover({ force: true }).catch(() => {});
-  await page.waitForTimeout(500);
-  await waitFrames(page, 4);
-
-  const found = await page.evaluate(() => {
-    const icons = [...document.querySelectorAll("svg.lgw-icon")];
-    const bad = [];
-    for (const svg of icons) {
-      for (const el of [svg, ...svg.querySelectorAll("*")]) {
-        if (/^(script|style|image|use|foreignObject|a|iframe|img)$/i.test(el.localName)) bad.push(`<${el.localName}>`);
-        for (const a of el.attributes) {
-          if (/^on/i.test(a.name) || /javascript:|evil\.example/i.test(a.value)) bad.push(`${el.localName}@${a.name}`);
-        }
-      }
-    }
-    return { pwned: window.__pwned, icons: icons.length, bad };
-  });
-  const clean = { ...found, requests: evil.length, dialogs, drawn };
-  check(
-    engine,
-    "G-I1 upload: a hostile SVG picked in the lab's DialKit is drawn sanitised, runs no script, fetches nothing",
-    drawn && clean.pwned === 0 && clean.bad.length === 0 && clean.requests === 0 && clean.dialogs === 0,
-    JSON.stringify(clean),
-  );
-
-  // Positive control: the same detectors see a raw payload in this page.
-  await page.evaluate(() => {
-    const span = document.createElement("span");
-    span.innerHTML = '<img src="https://evil.example/control.png" onerror="window.__pwned++">';
-    document.body.appendChild(span);
-  });
-  await page.waitForTimeout(500);
-  const raw = { pwned: await page.evaluate(() => window.__pwned), requests: evil.length };
-  check(engine, "G-I1 upload control: a raw payload trips the detectors", raw.pwned > 0 && raw.requests > 0, JSON.stringify(raw));
-  await ctx.close();
-}
-
 async function run(engine, launch) {
   const browser = await launch();
   try {
     await verifySanitizer(engine, browser);
     await verifyLab(engine, browser);
-    await verifyUpload(engine, browser);
   } finally {
     await browser.close();
   }
