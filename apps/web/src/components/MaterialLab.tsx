@@ -37,11 +37,9 @@ import { CopyCodeDrawer, type ExportableLabConfig } from "./CopyCodeDrawer";
 import {
   ArrowLeftIcon,
   GripIcon,
-  HeartIcon,
-  HomeIcon,
-  LayersIcon,
-  SearchIcon,
 } from "./Icons";
+import { IconChoiceView } from "./IconChoiceView";
+import { iconsFolder, pickedIconsKey, readIcons, toTabItems } from "./iconDials";
 import {
   DaylightFeedBackdrop,
   LiquidPlasmaBackdrop,
@@ -219,6 +217,7 @@ export function MaterialLab() {
         },
         "proMotion 120Hz": false,
       },
+      Icons: { _collapsed: true, ...iconsFolder(4, "icon") },
     },
     {
       id: "liquid-glass-material-lab",
@@ -420,14 +419,15 @@ export function MaterialLab() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Icons folder: picked icons and labels, memoised on their values so the tab bar keeps its layout
+  // until something actually changes.
+  const picked = readIcons(d.Icons);
+  const iconsKey = pickedIconsKey(picked);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- iconsKey is the value identity of `picked`
+  const icons = useMemo(() => picked, [iconsKey]);
   const tabs = useMemo<readonly GlassTabItem[]>(
-    () => [
-      { id: "home", label: "Home", icon: (a) => <HomeIcon size={20} filled={a} /> },
-      { id: "search", label: "Search", icon: () => <SearchIcon size={20} /> },
-      { id: "saved", label: "Saved", icon: (a) => <HeartIcon size={20} filled={a} /> },
-      { id: "library", label: "Library", icon: (a) => <LayersIcon size={20} filled={a} /> },
-    ],
-    [],
+    () => toTabItems(icons.tabs, icons.fillActiveIcons, 20),
+    [icons],
   );
 
   const ior = d.Optics["refractive index"];
@@ -659,7 +659,7 @@ export function MaterialLab() {
                 aria-label={fuseOrb ? "Detach search orb" : "Fuse search orb with tab bar"}
                 title="Fuse with the tab bar (M)"
               >
-                <SearchIcon size={20} />
+                <IconChoiceView choice={icons.orbIcon} size={20} />
               </GlassOrb>
             </GlassContainer>
 
