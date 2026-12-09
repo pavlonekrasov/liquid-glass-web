@@ -73,35 +73,45 @@
     var(--font-geist-mono), ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo,
     monospace;
 
-  --text-micro: 0.75rem;
-  --leading-micro: 1.4;
+  /* Type scale: whole-pixel sizes, each paired with a line-height that lands
+     on a whole pixel (written as calc(line / size), unitless). Interface steps
+     are 12/13/14/16; heading steps grow by ~1.4x and step down below 640px. */
+  --text-micro: 0.75rem; /* 12 */
+  --leading-micro: calc(18 / 12);
   --tracking-micro: 0.04em;
 
-  --text-meta: 0.875rem;
-  --leading-meta: 1.5;
+  --text-ui: 0.8125rem; /* 13 */
+  --leading-ui: calc(20 / 13);
+  --leading-code: calc(22 / 13);
+
+  --text-meta: 0.875rem; /* 14 */
+  --leading-meta: calc(22 / 14);
   --tracking-meta: 0.01em;
 
-  --text-body: 0.96875rem;
-  --leading-body: 1.68;
+  --text-body: 1rem; /* 16 */
+  --leading-body: calc(26 / 16);
 
-  --text-lead: clamp(1rem, 0.98rem + 0.14vw, 1.09375rem);
-  --leading-lead: 1.6;
+  --text-lead: 1.125rem; /* 18 */
+  --leading-lead: calc(28 / 18);
 
-  --text-h3: clamp(1.25rem, 1.18rem + 0.25vw, 1.4375rem);
-  --leading-h3: 1.24;
+  --text-h3: 1.25rem; /* 20 */
+  --leading-h3: calc(26 / 20);
   --tracking-h3: -0.015em;
 
-  --text-h2: clamp(1.625rem, 1.5rem + 0.45vw, 1.9375rem);
-  --leading-h2: 1.16;
+  --text-h2: 1.75rem; /* 28 */
+  --leading-h2: calc(32 / 28);
   --tracking-h2: -0.02em;
 
-  --text-h1: clamp(2.25rem, 2.02rem + 0.85vw, 2.875rem);
-  --leading-h1: 1.08;
+  --text-h1: 2.5rem; /* 40 */
+  --leading-h1: calc(44 / 40);
   --tracking-h1: -0.028em;
 
-  --text-display: clamp(2.5rem, 2.15rem + 1.4vw, 3.5rem);
-  --leading-display: 1.04;
+  --text-display: 3.5rem; /* 56 */
+  --leading-display: calc(60 / 56);
   --tracking-display: -0.03em;
+
+  /* Inline padding shared by every 30px compact chrome control (tabs, copy, stars). */
+  --control-pad-inline: 10px;
 
   --space-1: 4px;
   --space-1-5: 6px;
@@ -190,6 +200,19 @@
   }
 }
 
+@media (max-width: 640px) {
+  :root {
+    --text-lead: 1rem;
+    --leading-lead: calc(26 / 16);
+    --text-h2: 1.5rem;
+    --leading-h2: calc(28 / 24);
+    --text-h1: 2rem;
+    --leading-h1: calc(36 / 32);
+    --text-display: 2.5rem;
+    --leading-display: calc(44 / 40);
+  }
+}
+
 html {
   min-width: 320px;
   background-color: var(--bg);
@@ -206,7 +229,6 @@ html,
 body {
   min-height: 100%;
   font-family: var(--font-sans);
-  font-size: var(--text-body);
   line-height: var(--leading-body);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -215,6 +237,12 @@ body {
   background-color: var(--bg);
   color: var(--fg);
   text-wrap: pretty;
+}
+
+/* Body only: setting it on html too made the root 15.5px and every rem 3% small. */
+body {
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
 }
 
 ::selection {
@@ -709,7 +737,7 @@ a {
   background-color: transparent;
   color: var(--lab-fg);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-ui);
   font-weight: 500;
   line-height: 1;
   text-decoration: none;
@@ -733,7 +761,7 @@ a {
   border-radius: 4px;
   background-color: rgb(255 255 255 / 0.06);
   color: var(--lab-muted);
-  font-size: 10px;
+  font-size: var(--text-micro);
   font-weight: 600;
   line-height: 16px;
   letter-spacing: 0.02em;
@@ -751,9 +779,9 @@ a {
   background-color: rgb(33 33 33);
   color: rgb(255 255 255 / 0.5);
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: var(--text-micro);
   font-weight: 500;
-  line-height: 1.4;
+  line-height: var(--leading-micro);
 }
 
 .lab-credit a {
@@ -843,7 +871,7 @@ a {
 }
 
 .lab-drawer__head h2 {
-  font-size: 15px;
+  font-size: var(--text-body);
   font-weight: 600;
   line-height: 1.2;
 }
@@ -863,7 +891,7 @@ a {
   background-color: rgb(255 255 255 / 0.06);
   color: rgb(255 255 255 / 0.9);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--text-ui);
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
@@ -905,8 +933,8 @@ a {
   overflow: auto;
   overscroll-behavior: contain;
   font-family: var(--font-mono);
-  font-size: 12.5px;
-  line-height: 1.6;
+  font-size: var(--text-ui);
+  line-height: var(--leading-code);
   color: rgb(255 255 255 / 0.86);
   white-space: pre;
 }
