@@ -23,6 +23,7 @@ test("no shipped CSS or source relies on mask-mode: luminance (Rule W1)", () => 
     "src/components/GlassSwitch.tsx",
     "src/components/GlassSlider.tsx",
     "src/engines/useLiquidGlass.ts",
+    "src/controllers/glassController.ts",
     "src/primitives/GlassContainer.tsx",
   ];
   for (const rel of files) {
@@ -35,7 +36,7 @@ test("no shipped CSS or source relies on mask-mode: luminance (Rule W1)", () => 
 });
 
 test("overlay masks are always baked with real alpha", () => {
-  const hook = read("src/engines/useLiquidGlass.ts");
+  const hook = read("src/controllers/glassController.ts");
   assert.match(hook, /const asAlpha = true;/);
 });
 
@@ -138,7 +139,7 @@ test("Tier 2 loupe copies stay in normal flow so WebKit uses the clip's filter b
 });
 
 test("WebKit bounding-box filter sizes against inset clip box on content path (Rule W11)", () => {
-  const hook = read("src/engines/useLiquidGlass.ts");
+  const hook = read("src/controllers/glassController.ts");
   assert.match(hook, /const inset = contentPath \? borderWidth : 0;/);
   assert.match(hook, /size\.width - 2 \* inset/);
   assert.match(hook, /size\.height - 2 \* inset/);

@@ -113,7 +113,7 @@ test("Phase 1 GPU renderer eliminates per-surface GL resizes, inline 65-tap Pois
   const layoutSrc = readFileSync(path.join(srcDir, "core/gpuLayout.ts"), "utf8");
   const mirrorSrc = readFileSync(path.join(srcDir, "engines/backdropMirror.ts"), "utf8");
   const hostSrc = readFileSync(path.join(srcDir, "engines/renderHost.ts"), "utf8");
-  const hookSrc = readFileSync(path.join(srcDir, "engines/useLiquidGlass.ts"), "utf8");
+  const hookSrc = readFileSync(path.join(srcDir, "controllers/glassController.ts"), "utf8");
 
   // 1. Packed quantized GL canvas with shrink hysteresis & in-place texSubImage2D
   assert.match(layoutSrc, /GPU_CANVAS_STEP\s*=\s*128/, "gpuLayout must quantize GL canvas to 128px steps");

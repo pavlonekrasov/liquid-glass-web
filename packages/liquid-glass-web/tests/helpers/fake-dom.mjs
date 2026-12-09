@@ -49,10 +49,9 @@ export class FakeElement {
   }
 
   get isConnected() {
-    let node = this;
-    while (node) {
+    if (this.root) return true;
+    for (let node = this.parentNode; node; node = node.parentNode) {
       if (node.root) return true;
-      node = node.parentNode;
     }
     return false;
   }

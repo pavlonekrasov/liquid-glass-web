@@ -217,10 +217,24 @@ test("createBackdropMirrorController attaches a mirror only while eligible, and 
   assert.deepEqual(states.at(-1), { active: false, needsSvgFilter: false });
 
   mirror.update({ eligible: true });
+  dom.frames(2);
   mirror.destroy();
   assert.equal(el.children.length, 0);
   dom.frames(2);
-  assert.deepEqual(dom.resources(), before, "nothing left behind");
+  const after = dom.resources();
+  assert.deepEqual({ ...after, glContexts: 0 }, { ...before, glContexts: 0 }, "nothing left behind");
+  assert.ok(
+    after.glContexts - before.glContexts <= 1,
+    "at most the one shared lens renderer, probed once per page on the first Tier 2 frame",
+  );
+
+  // Once that singleton exists, another full cycle adds nothing at all.
+  const again = controllers.createBackdropMirrorController(el, { eligible: true, optics });
+  dom.frames(3);
+  again.update({ optics: { ...optics, strength: 0.5 } });
+  again.destroy();
+  dom.frames(2);
+  assert.deepEqual(dom.resources(), after);
 });
 
 const MODES = [
