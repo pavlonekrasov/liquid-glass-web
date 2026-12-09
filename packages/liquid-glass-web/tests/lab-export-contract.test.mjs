@@ -5,12 +5,13 @@ import test from "node:test";
 import { register } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
+import { allResolvedToDist, compileSnippetsAgainstDist, jsxParseErrors } from "./helpers/compile-snippets.mjs";
 
 // The lab's Export dialog writes code and an agent prompt that people paste into their own projects. These checks
 // fail when either names a component, prop or optics key the library no longer has, quotes a stale limit, drops
 // tuned optics on round-trip, emits invalid TSX/JSX, or puts the chrome overlay beneath GlassScrollEdge.
 
-// labExport imports the site's icon modules (extensionless, `@/`), which the loader resolves as Next does.
+// labExport imports its sibling site modules extensionless, which the loader resolves as Next does.
 register(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), "helpers/web-src-loader.mjs")));
 const { GLASS_BUDGET, PACKAGE_NAME, SKILL_SOURCE, generateLabCode, generateLabPrompt } = await import(
   "../../../apps/web/src/lib/labExport.ts"
@@ -632,4 +633,42 @@ test("tuned SwiftUI motion settings round-trip through resolveGlassConfig and ar
   const prompt = generateLabPrompt(customMotion, "material");
   assert.match(prompt, /bouncy/i);
   assert.match(prompt, /elasticity is set to 0/i);
+});
+
+// Icons come from the user's own library. The scene export shows the lab's four tabs and its orb with their
+// lucide-react twins, drawn at the sizes the lab draws them.
+test("the scene export shows the lab's icons from lucide-react, at the lab's sizes", () => {
+  const code = generateLabCode(defaults, "tsx", "scene");
+  assert.match(code, /^import \{ Heart, House, Layers, Search \} from "lucide-react";$/m);
+  for (const [id, label, icon] of [["home", "Home", "House"], ["search", "Search", "Search"], ["saved", "Saved", "Heart"], ["library", "Library", "Layers"]]) {
+    assert.ok(code.includes(`{ id: "${id}", label: "${label}", icon: <${icon} /> },`), `${id} tab`);
+  }
+  assert.match(code, /npm install lucide-react/);
+  // The lab's compact tab bar draws its icons at 20 px; the package's compact slot is 17 px.
+  assert.match(code, /<GlassTabBar items=\{tabs\} value=\{activeTab\} onChange=\{setActiveTab\} style=\{tabIconSize\} \/>/);
+  assert.match(code, /^const tabIconSize = \{ "--lgw-icon-size": "20px" \} as CSSProperties;$/m);
+  const orb = code.match(/<GlassOrb[\s\S]*?\n\s*\/>/)?.[0] ?? "";
+  assert.match(orb, /icon=\{<Search \/>\}/);
+  assert.match(orb, /aria-label="Search"/);
+  assert.doesNotMatch(orb, /--lgw-icon-size/, "the orb draws at its default 20 px");
+  assert.doesNotMatch(code, /<svg|function \w+Icon|\/icons"/, "no hand-drawn or inline icons");
+  assert.match(generateLabCode(defaults, "jsx", "scene"), /^const tabIconSize = \{ "--lgw-icon-size": "20px" \};$/m, "no cast in JSX");
+  assert.doesNotMatch(generateLabCode(defaults, "tsx", "material"), /lucide-react/, "the material export has no icons");
+  const prompt = generateLabPrompt(defaults, "scene");
+  assert.match(prompt, /lucide-react[\s\S]*--lgw-icon-size/, "the prompt says how icons are passed");
+  assert.doesNotMatch(prompt, /SearchIcon/, "the prompt names no icon it never defines");
+});
+
+test("scene and material exports type-check against the built dist/ and lucide-react (100%)", () => {
+  const snippets = [];
+  for (const [label, cfg] of [["regular", defaults], ["tuned", tuned], ["clear-fused", { ...defaults, variant: "clear", fuseOrb: true, mergeRadius: 0 }]]) {
+    for (const mode of ["scene", "material"]) {
+      snippets.push([`lab-${label}-${mode}`, generateLabCode(cfg, "tsx", mode)]);
+      assert.deepEqual(jsxParseErrors(`lab-${label}-${mode}`, generateLabCode(cfg, "jsx", mode)), [], `${label}-${mode}.jsx`);
+    }
+  }
+  const { errors, resolved } = compileSnippetsAgainstDist(snippets);
+  const failed = Object.entries(errors).filter(([, e]) => e.length);
+  assert.deepEqual(failed, [], `${snippets.length - failed.length}/${snippets.length} compile`);
+  assert.ok(allResolvedToDist(resolved), JSON.stringify(resolved));
 });

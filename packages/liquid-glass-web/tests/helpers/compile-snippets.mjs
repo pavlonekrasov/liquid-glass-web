@@ -1,8 +1,10 @@
 // Type-checks generated snippets the way a user's project would: each snippet is its own .tsx file
-// that imports "@pavlonekrasov/liquid-glass-web" (and "/icons") by its published name, resolved
-// through the site's node_modules link and the package.json `exports` map to the BUILT `dist/`
-// typings, not to `src/`. Run `pnpm build:pkg` first. Equivalent to `tsc --noEmit` under strict
-// settings, with the snippets held in memory so nothing is written into the repo.
+// that imports "@pavlonekrasov/liquid-glass-web" by its published name, resolved through the site's
+// node_modules link and the package.json `exports` map to the BUILT `dist/` typings, not to `src/`.
+// Icon libraries (lucide-react and the others the README shows) are dev dependencies of this
+// package, so anything the site can't resolve is looked up from here. Run `pnpm build:pkg` first.
+// Equivalent to `tsc --noEmit` under strict settings, with the snippets held in memory so nothing is
+// written into the repo.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -12,6 +14,8 @@ const repo = path.resolve(here, "../../../..");
 /** Snippets live (virtually) inside apps/web so the package resolves like it does for any app. */
 const virtualDir = path.join(repo, "apps/web/__export_check__");
 const distDir = path.join(repo, "packages/liquid-glass-web/dist");
+/** Where a snippet's other imports (icon libraries) resolve from when the site has no link to them. */
+const packageAnchor = path.join(repo, "packages/liquid-glass-web/tests/__snippet__.tsx");
 
 export const STRICT_OPTIONS = {
   target: ts.ScriptTarget.ES2022,
@@ -54,7 +58,10 @@ export function compileSnippetsAgainstDist(snippets) {
     },
     resolveModuleNameLiterals: (literals, containingFile, redirected, options) =>
       literals.map((lit) => {
-        const out = ts.resolveModuleName(lit.text, containingFile, options, host, undefined, redirected);
+        let out = ts.resolveModuleName(lit.text, containingFile, options, host, undefined, redirected);
+        if (!out.resolvedModule && files.has(path.resolve(containingFile))) {
+          out = ts.resolveModuleName(lit.text, packageAnchor, options, host, undefined, redirected);
+        }
         if (lit.text.startsWith("@pavlonekrasov/liquid-glass-web") && out.resolvedModule) {
           resolved.add(path.resolve(out.resolvedModule.resolvedFileName));
         }
