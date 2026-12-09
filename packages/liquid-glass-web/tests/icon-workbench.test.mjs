@@ -22,7 +22,8 @@ const catalog = await import("../../../apps/web/src/lib/iconCatalog.ts");
 const dials = await import("../../../apps/web/src/components/iconDials.tsx");
 const iconExport = await import("../../../apps/web/src/lib/iconExport.ts");
 const lab = await import("../../../apps/web/src/lib/labExport.ts");
-const pack = await import("../src/icons/index.ts");
+// By package name, so the test holds the same module instance the site code imports (dist/icons).
+const pack = await import("@pavlonekrasov/liquid-glass-web/icons");
 const { createElement } = await import("react");
 const { renderToStaticMarkup } = await import("react-dom/server");
 
@@ -59,7 +60,7 @@ test("one source of truth: no pack geometry is written in Icons.tsx or iconCatal
   const iconsSrc = sources[0];
   assert.match(iconsSrc, /from "@pavlonekrasov\/liquid-glass-web\/icons"/);
   // Only the site-only icons keep hand-written drawings.
-  const handDrawn = [...iconsSrc.matchAll(/export function (\w+Icon)\([^)]*\) \{\n\s+return \(\n\s+<svg/g)].map((m) => m[1]);
+  const handDrawn = [...iconsSrc.matchAll(/export function (\w+Icon)\([^)]*\) \{\s+return \(\s+<svg/g)].map((m) => m[1]);
   assert.deepEqual(handDrawn.sort(), [...SITE_ONLY].sort());
 });
 

@@ -1,5 +1,5 @@
 // Builds what the lab's Export dialog copies: the tuned material as TSX or JSX, and a prompt for a coding agent.
-// Pure string building with type-only imports, so the package's contract test can run it in Node as is.
+// Pure string building, so the package's contract tests run it in Node and type-check what it writes.
 
 import type {
   GlassEnginePreference,
@@ -7,6 +7,8 @@ import type {
   GlassShapeProfile,
   GlassVariant,
 } from "@pavlonekrasov/liquid-glass-web";
+import { DEFAULT_PICKED_ICONS, catalogIcon, type PickedIcons } from "./iconCatalog";
+import { IconCode, iconStyleProp, jsxString, packageIconSize, slotStyle } from "./iconExport";
 
 export interface ExportableLabConfig {
   variant: GlassVariant;
@@ -33,6 +35,17 @@ export interface ExportableLabConfig {
   motionBounce?: number;
   motionElasticity?: number;
   engine: GlassEnginePreference;
+  /** The icons the lab shows (its Icons folder). Omitted: the lab's defaults. */
+  icons?: PickedIcons;
+}
+
+/** The lab draws tab icons at 20 px (the package's compact tab bar default is 17 px); the orb's default is 20. */
+export const LAB_TAB_ICON_SIZE = 20;
+export const LAB_ORB_ICON_SIZE = 20;
+
+/** The icons the lab shows before anything is picked. */
+export function defaultLabIcons(): PickedIcons {
+  return DEFAULT_PICKED_ICONS;
 }
 
 /** "material": only the tuned glass, for the user's own controls. "scene": the lab's tab bar, orb, switch and slider. */
@@ -281,6 +294,30 @@ export function GlassLayer({ children, chrome }${ts ? ": GlassLayerProps" : ""})
 }
 
 function sceneCode(c: ExportableLabConfig, ts: boolean): string {
+  const icons = c.icons ?? DEFAULT_PICKED_ICONS;
+  const code = new IconCode(ts);
+
+  const tabLines = icons.tabs.map((tab) => {
+    const icon = code.expr(tab.icon);
+    const filled = icons.fillActiveIcons ? code.expr(tab.icon, { filled: true }) : null;
+    const slots = `${icon ? `, icon: ${icon}` : ""}${filled && filled !== icon ? `, activeIcon: ${filled}` : ""}`;
+    return `  { id: ${JSON.stringify(tab.id)}, label: ${JSON.stringify(tab.label)}${slots} },`;
+  });
+  const tabsDecl = `const tabs${ts ? ": readonly GlassTabItem[]" : ""} = [\n${tabLines.join("\n")}\n];`;
+
+  const tabBarStyle = iconStyleProp(slotStyle("tabBar", icons, LAB_TAB_ICON_SIZE), ts);
+  const orbIcon = code.expr(icons.orbIcon);
+  const orbStyle = orbIcon ? iconStyleProp(slotStyle("orb", icons, LAB_ORB_ICON_SIZE), ts) : "";
+  const onIcon = icons.switchLabels ? code.expr(icons.onIcon) : null;
+  const offIcon = icons.switchLabels ? code.expr(icons.offIcon) : null;
+  const switchSlots = `${onIcon ? ` onIcon={${onIcon}}` : ""}${offIcon ? ` offIcon={${offIcon}}` : ""}`;
+  const switchStyle = switchSlots ? iconStyleProp(slotStyle("switch", icons, packageIconSize("switch")), ts) : "";
+  const minIcon = code.expr(icons.minIcon);
+  const maxIcon = code.expr(icons.maxIcon);
+  const sliderSlots = `${minIcon ? ` minIcon={${minIcon}}` : ""}${maxIcon ? ` maxIcon={${maxIcon}}` : ""}`;
+  const sliderStyle = sliderSlots ? iconStyleProp(slotStyle("slider", icons, packageIconSize("slider")), ts) : "";
+
+  const iconsImport = code.importLine();
   const imports = [
     `"use client";`,
     ``,
@@ -297,14 +334,10 @@ function sceneCode(c: ExportableLabConfig, ts: boolean): string {
     ...(ts
       ? [`import type { GlassMaterialProps, GlassTabItem, ResolvedGlassTier } from "${PACKAGE_NAME}";`]
       : []),
+    ...(iconsImport ? [iconsImport] : []),
     `import "${PACKAGE_NAME}/styles.css";`,
   ].join("\n");
-
-  const tabsDecl = `const tabs${ts ? ": readonly GlassTabItem[]" : ""} = [
-  { id: "home", label: "Home" },
-  { id: "browse", label: "Browse" },
-  { id: "library", label: "Library" },
-];`;
+  const customIcons = code.declarations();
 
   const css = ts ? ": CSSProperties" : "";
   const layoutDecl = `/** Centers the controls at the bottom of the viewport, clear of the home indicator. */
@@ -333,9 +366,11 @@ interface ExampleProps {
     : "";
 
   const state = (type: string) => (ts ? `<${type}>` : "");
+  // The lab's orb has no name field: name it after its pack icon.
+  const orbName = (icons.orbIcon.kind === "catalog" && catalogIcon(icons.orbIcon.id)?.label) || "Main action";
 
   return `${imports}
-
+${customIcons ? `\n${customIcons}\n` : ""}
 ${MATERIAL_COMMENT}
 ${glassDecl(c, ts, false)}
 
@@ -347,7 +382,7 @@ ${layoutDecl}${propsDecl}
 
 export function Example({ children }${ts ? ": ExampleProps" : ""}) {
   const [tier, setTier] = useState${state("ResolvedGlassTier | null")}(null);
-  const [activeTab, setActiveTab] = useState${state("string")}("home");
+  const [activeTab, setActiveTab] = useState${state("string")}(${JSON.stringify(icons.tabs[0]?.id ?? "home")});
   const [orbFused, setOrbFused] = useState${state("boolean")}(${c.fuseOrb});
   const [enabled, setEnabled] = useState${state("boolean")}(true);
   const [level, setLevel] = useState${state("number")}(0.5);
@@ -360,22 +395,19 @@ export function Example({ children }${ts ? ": ExampleProps" : ""}) {
         <div style={overlayStyle(tier)}>
           <div style={dockStyle}>
             <GlassContainer id="nav" mergeRadius={${Math.round(c.mergeRadius)}}>
-              <GlassTabBar items={tabs} value={activeTab} onChange={setActiveTab} />
+              <GlassTabBar items={tabs} value={activeTab} onChange={setActiveTab}${tabBarStyle} />
               <GlassOrb
                 merged={orbFused}
                 onClick={() => setOrbFused((v) => !v)}
-                aria-label="Search"
-              >
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
-                  <circle cx="11" cy="11" r="7" />
-                  <path d="m20 20-3.5-3.5" />
-                </svg>
-              </GlassOrb>
+                aria-label=${jsxString(orbName)}${orbIcon ? `
+                icon={${orbIcon}}` : ""}${orbStyle ? `
+               ${orbStyle}` : ""}
+              />
             </GlassContainer>
 
             <div style={rowStyle}>
-              <GlassSwitch checked={enabled} onCheckedChange={setEnabled} aria-label="Enabled" />
-              <GlassSlider value={level} onValueChange={setLevel} aria-label="Level" />
+              <GlassSwitch checked={enabled} onCheckedChange={setEnabled} aria-label="Enabled"${switchSlots}${switchStyle} />
+              <GlassSlider value={level} onValueChange={setLevel} aria-label="Level"${sliderSlots}${sliderStyle} />
             </div>
           </div>
         </div>
@@ -537,9 +569,7 @@ const dock: CSSProperties = {
     <div style={dock}>
       <GlassContainer id="nav" mergeRadius={${mergeR}}>
         <GlassTabBar items={sections} value={current} onChange={navigate} />
-        <GlassOrb merged={searchOpen} onClick={toggleSearch} aria-label="Search">
-          <SearchIcon />
-        </GlassOrb>
+        <GlassOrb merged={searchOpen} onClick={toggleSearch} aria-label="Search" icon={lgwSearch} />
       </GlassContainer>
       <GlassSwitch checked={on} onCheckedChange={setOn} aria-label="…" />
       <GlassSlider value={level} onValueChange={setLevel} aria-label="…" />
@@ -551,6 +581,7 @@ const dock: CSSProperties = {
 \`\`\`
 
 - \`GlassTabBar\` items come from the app's routes, not placeholder tabs. Keep its labels and icons, and connect \`value\` and \`onChange\` to the router.
+- Icons are descriptors drawn in \`currentColor\`, so they follow the glass's adaptive text colour: the matching ones from \`${PACKAGE_NAME}/icons\` (\`lgwHome\`, \`lgwHomeFilled\` as a tab's \`activeIcon\`, \`lgwSearch\`, …), or the app's own SVG as \`{ kind: "svg", svg }\`.
 ${orbBullet}
 - Add \`GlassSwitch\` and \`GlassSlider\` only where the app has a real setting for them, and leave them out otherwise. Their thumbs turn to glass only while pressed or dragged, which is intended.
 - Where content scrolls under the bar, add \`GlassScrollEdge\` at that edge.`;

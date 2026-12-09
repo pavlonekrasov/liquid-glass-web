@@ -2,20 +2,19 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { register } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 
 // The lab's Export dialog writes code and an agent prompt that people paste into their own projects. These checks
 // fail when either names a component, prop or optics key the library no longer has, quotes a stale limit, drops
 // tuned optics on round-trip, emits invalid TSX/JSX, or puts the chrome overlay beneath GlassScrollEdge.
 
-import {
-  GLASS_BUDGET,
-  PACKAGE_NAME,
-  SKILL_SOURCE,
-  generateLabCode,
-  generateLabPrompt,
-} from "../../../apps/web/src/lib/labExport.ts";
+// labExport imports the site's icon modules (extensionless, `@/`), which the loader resolves as Next does.
+register(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), "helpers/web-src-loader.mjs")));
+const { GLASS_BUDGET, PACKAGE_NAME, SKILL_SOURCE, generateLabCode, generateLabPrompt } = await import(
+  "../../../apps/web/src/lib/labExport.ts"
+);
 import { formatCssColor, GLASS_VARIANTS, resolveGlassConfig } from "../src/core/index.ts";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");

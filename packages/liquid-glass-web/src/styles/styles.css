@@ -433,12 +433,17 @@
 /* Icon slots. A GlassIconDescriptor renders as .lgw-icon (an <svg>, or a masked <span> for
    kind: "mask") and takes its size from --lgw-icon-size; set it on any ancestor to resize every
    descriptor icon below it. React-node icons keep their own size. --lgw-icon-stroke sets the stroke
-   width of path icons that don't set one. */
+   width of path icons that don't set one, and of strokes drawn at the default 1.9 inside SVG icons
+   (the ./icons pack); strokes at any other weight keep it. */
 .lgw-icon {
   flex-shrink: 0;
 }
 
 svg.lgw-icon[data-lgw-icon-stroke] {
+  stroke-width: var(--lgw-icon-stroke, 1.9);
+}
+
+svg.lgw-icon [stroke-width="1.9"] {
   stroke-width: var(--lgw-icon-stroke, 1.9);
 }
 

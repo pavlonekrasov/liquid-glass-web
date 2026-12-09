@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
 } from "react";
@@ -38,8 +39,10 @@ import {
   ArrowLeftIcon,
   GripIcon,
 } from "./Icons";
-import { IconChoiceView } from "./IconChoiceView";
-import { iconsFolder, pickedIconsKey, readIcons, toTabItems } from "./iconDials";
+import { iconsFolder, pickedIconsKey, readIcons, toTabItems, type IconsFolderState, type IconsSpec } from "./iconDials";
+import { iconDescriptor } from "@/lib/iconCatalog";
+import { iconCssVars, packageIconSize, slotStyle } from "@/lib/iconExport";
+import { LAB_ORB_ICON_SIZE, LAB_TAB_ICON_SIZE } from "@/lib/labExport";
 import {
   FIXTURE_CHECK,
   FIXTURE_CROSS,
@@ -56,6 +59,9 @@ import {
   TwistedRibbonBackdrop,
   type LabBackdropId,
 } from "./LabBackdrops";
+
+/** The lab's icon slots: four tabs, the orb, the switch and the slider. Tab icons draw at 20 px. */
+const LAB_ICONS: IconsSpec = { tabs: 4, orb: "icon", slider: true, switch: true, size: LAB_TAB_ICON_SIZE };
 
 const BACKDROP_OPTIONS: readonly { value: LabBackdropId; label: string }[] = [
   { value: "plasma", label: "Plasma" },
@@ -121,6 +127,8 @@ export function MaterialLab() {
   const [cleanView, setCleanView] = useState(false);
   // ?icons=gradient: every icon slot drawn from descriptors (scripts/verify-icon-slots.mjs)
   const [iconFixture, setIconFixture] = useState(false);
+  // Controls the Icons folder shows or hides (the switch's icon pickers appear with its on/off labels).
+  const [iconFolderState, setIconFolderState] = useState<IconsFolderState>({});
   const [exportOpen, setExportOpen] = useState(false);
   const [resolvedTier, setResolvedTier] = useState<ResolvedGlassTier>("svg-backdrop");
   const [diag, setDiag] = useState<GlassTabBarDiagnostics | null>(null);
@@ -227,7 +235,7 @@ export function MaterialLab() {
         },
         "proMotion 120Hz": false,
       },
-      Icons: { _collapsed: true, ...iconsFolder(4, "icon") },
+      Icons: { _collapsed: true, ...iconsFolder(LAB_ICONS, iconFolderState) },
     },
     {
       id: "liquid-glass-material-lab",
@@ -432,14 +440,33 @@ export function MaterialLab() {
 
   // Icons folder: picked icons and labels, memoised on their values so the tab bar keeps its layout
   // until something actually changes.
-  const picked = readIcons(d.Icons);
+  const picked = readIcons(d.Icons, LAB_ICONS);
   const iconsKey = pickedIconsKey(picked);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- iconsKey is the value identity of `picked`
   const icons = useMemo(() => picked, [iconsKey]);
+  useEffect(() => {
+    setIconFolderState((s) => (s.switchLabels === icons.switchLabels ? s : { switchLabels: icons.switchLabels }));
+  }, [icons.switchLabels]);
   const tabs = useMemo<readonly GlassTabItem[]>(
-    () => (iconFixture ? FIXTURE_TABS : toTabItems(icons.tabs, icons.fillActiveIcons, 20)),
+    () => (iconFixture ? FIXTURE_TABS : toTabItems(icons.tabs, icons.fillActiveIcons)),
     [icons, iconFixture],
   );
+  // Each preview icon is what the exported code draws: descriptors through the components' icon slots, with
+  // --lgw-icon-size / --lgw-icon-stroke set only where they differ from the component's own default.
+  const iconStyle = useMemo(() => {
+    const vars = (style: ReturnType<typeof slotStyle>) => iconCssVars(style) as CSSProperties | undefined;
+    return {
+      tabBar: vars(slotStyle("tabBar", icons, LAB_TAB_ICON_SIZE)),
+      orb: vars(slotStyle("orb", icons, LAB_ORB_ICON_SIZE)),
+      switch: vars(slotStyle("switch", icons, packageIconSize("switch"))),
+      slider: vars(slotStyle("slider", icons, packageIconSize("slider"))),
+    };
+  }, [icons]);
+  const desc = (choice: Parameters<typeof iconDescriptor>[0]) => iconDescriptor(choice) ?? undefined;
+  const switchIcons = icons.switchLabels ? { onIcon: desc(icons.onIcon), offIcon: desc(icons.offIcon) } : {};
+  const sliderIcons = { minIcon: desc(icons.minIcon), maxIcon: desc(icons.maxIcon) };
+  const hasSwitchIcons = switchIcons.onIcon !== undefined || switchIcons.offIcon !== undefined;
+  const hasSliderIcons = sliderIcons.minIcon !== undefined || sliderIcons.maxIcon !== undefined;
 
   const ior = d.Optics["refractive index"];
   const bezel = d.Optics.bezel;
@@ -520,6 +547,7 @@ export function MaterialLab() {
     motionBounce,
     motionElasticity,
     engine: enginePref,
+    icons,
   };
 
   const centeredKit = backdrop === "plasma" || backdrop === "ribbon";
@@ -663,16 +691,16 @@ export function MaterialLab() {
                 }}
                 parkedLoupe={parkedLoupe}
                 onDiagnostics={setDiag}
+                style={iconFixture ? undefined : iconStyle.tabBar}
               />
               <GlassOrb
                 merged={fuseOrb}
                 onClick={() => ctrl.setValue("Scene.fuse orb", !fuseOrb)}
                 aria-label={fuseOrb ? "Detach search orb" : "Fuse search orb with tab bar"}
                 title="Fuse with the tab bar (M)"
-                icon={iconFixture ? FIXTURE_SEARCH : undefined}
-              >
-                {iconFixture ? undefined : <IconChoiceView choice={icons.orbIcon} size={20} />}
-              </GlassOrb>
+                icon={iconFixture ? FIXTURE_SEARCH : desc(icons.orbIcon)}
+                style={iconFixture ? undefined : iconStyle.orb}
+              />
             </GlassContainer>
 
             <div className="lab-chrome-controls">
@@ -680,16 +708,18 @@ export function MaterialLab() {
                 checked={switchChecked}
                 onCheckedChange={setSwitchChecked}
                 aria-label="Demo switch"
-                onIcon={iconFixture ? FIXTURE_CHECK : undefined}
-                offIcon={iconFixture ? FIXTURE_CROSS : undefined}
+                onIcon={iconFixture ? FIXTURE_CHECK : switchIcons.onIcon}
+                offIcon={iconFixture ? FIXTURE_CROSS : switchIcons.offIcon}
+                style={iconFixture || !hasSwitchIcons ? undefined : iconStyle.switch}
               />
               <GlassSlider
                 value={sliderValue}
                 onValueChange={setSliderValue}
                 aria-label="Demo slider"
-                minIcon={iconFixture ? FIXTURE_QUIET : undefined}
-                maxIcon={iconFixture ? FIXTURE_LOUD : undefined}
+                minIcon={iconFixture ? FIXTURE_QUIET : sliderIcons.minIcon}
+                maxIcon={iconFixture ? FIXTURE_LOUD : sliderIcons.maxIcon}
                 onMaxIconClick={iconFixture ? () => {} : undefined}
+                style={iconFixture || !hasSliderIcons ? undefined : iconStyle.slider}
               />
             </div>
           </div>

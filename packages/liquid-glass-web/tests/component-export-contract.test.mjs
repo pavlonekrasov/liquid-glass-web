@@ -159,7 +159,7 @@ test("exports import exactly the pack icons the preview shows; the fusion dock k
   const fusion = generateComponentCode("glass-container", state, state.tintColor, "tsx");
   assert.deepEqual(imported(fusion), ["lgwHeart", "lgwHeartFilled", "lgwHome", "lgwHomeFilled", "lgwSearch"], "3 tabs + the orb");
   assert.ok(fusion.includes(`icon: lgwHome, activeIcon: lgwHomeFilled`), "fusion dock tabs lost their icons");
-  assert.match(fusion, /<GlassOrb[^>]*icon=\{lgwSearch\}[^>]*style=\{\{ "--lgw-icon-size": "18px" \} as CSSProperties\}/, "the orb draws at the preview's 18 px");
+  assert.match(fusion, /<GlassOrb[\s\S]*?icon=\{lgwSearch\}[\s\S]*?style=\{\{ "--lgw-icon-size": "18px" \} as CSSProperties\}[\s\S]*?\/>/, "the orb draws at the preview's 18 px");
 
   const swapped = { ...state, icons: { ...state.icons, orbIcon: { kind: "catalog", id: "heart" }, orbLabel: "Favourites" } };
   const orb = generateComponentCode("glass-orb", swapped, state.tintColor, "tsx");

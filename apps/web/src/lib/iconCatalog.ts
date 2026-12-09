@@ -1,287 +1,72 @@
-// The icons a visitor can pick in the docs workbench, as plain data. This is a second view of the shapes in
-// components/Icons.tsx, not a replacement: the site keeps rendering those components, and this data drives
-// DialKit thumbnails and the exported code. A package test (component-export-contract) fails if any icon here
-// stops producing exactly the same SVG as its Icons.tsx component.
+// The icons a visitor can pick in the docs workbench and /lab. The drawings live in one place, the package's
+// ./icons pack: components/Icons.tsx renders them, the previews pass them to the components' icon slots, and the
+// exported code imports them by name. This file only names them and maps DialKit values back to icons.
 //
-// Uploaded images never become inline markup. They are painted as an alpha mask filled with currentColor, so an
-// SVG upload can't run script or fetch anything (SVG loaded as an image is sandboxed), a PNG works the same way,
-// and the icon still follows the glass's adaptive text colour.
+// Uploads never reach the page as they came. An SVG goes through the package's sanitizeSvgMarkup (allow-list,
+// 64 KB cap), so scripts, handlers, external references and styles are gone before it's drawn; a raster image is
+// painted as an alpha mask filled with currentColor. Either way the icon follows the glass's adaptive text colour,
+// and nothing leaves the browser.
 
-/** A plain value, or one value per `filled` state. */
-export type IconAttrValue = string | { readonly off: string; readonly on: string };
+import {
+  GLASS_ICON_MAX_SVG_BYTES,
+  isSafeGlassIconMaskSrc,
+  sanitizeSvgMarkup,
+  type GlassIconDescriptor,
+} from "@pavlonekrasov/liquid-glass-web";
+import * as pack from "@pavlonekrasov/liquid-glass-web/icons";
 
-export interface IconNode {
-  readonly tag: "path" | "circle" | "rect";
-  /** React prop names (camelCase), in the order Icons.tsx writes them. */
-  readonly attrs: Readonly<Record<string, IconAttrValue>>;
-}
+type PackName = keyof typeof pack;
+type SvgDescriptor = Extract<GlassIconDescriptor, { kind: "svg" }>;
 
 export interface CatalogIcon {
   readonly id: string;
   readonly label: string;
-  /** Name of the matching component in Icons.tsx, also used for the exported component. */
+  /** Name of the matching component in Icons.tsx. */
   readonly component: string;
+  /** Size the Icons.tsx component draws at when none is given. */
   readonly defaultSize: number;
-  readonly rootFill: "none" | "currentColor";
-  readonly nodes: readonly IconNode[];
+  /** The pack export, as exported code imports it. */
+  readonly exportName: PackName;
+  readonly icon: SvgDescriptor;
+  /** The filled twin (`lgwHomeFilled`), for icons that have one. */
+  readonly filledExportName?: PackName;
+  readonly filledIcon?: SvgDescriptor;
 }
 
-const C = "currentColor";
-const round = { strokeLinecap: "round", strokeLinejoin: "round" } as const;
-const fillToggle = { off: "none", on: C } as const;
+function entry(id: string, label: string, component: string, defaultSize: number, exportName: PackName): CatalogIcon {
+  const filledExportName = `${exportName}Filled` as PackName;
+  const filled = filledExportName in pack;
+  return {
+    id,
+    label,
+    component,
+    defaultSize,
+    exportName,
+    icon: pack[exportName] as SvgDescriptor,
+    ...(filled ? { filledExportName, filledIcon: pack[filledExportName] as SvgDescriptor } : {}),
+  };
+}
 
 export const ICON_CATALOG: readonly CatalogIcon[] = [
-  {
-    id: "home",
-    label: "Home",
-    component: "HomeIcon",
-    defaultSize: 20,
-    rootFill: "none",
-    nodes: [
-      {
-        tag: "path",
-        attrs: {
-          d: "M3.75 10.6L12 3.5l8.25 7.1v8.65a1.5 1.5 0 0 1-1.5 1.5h-4.5v-5.5a2.25 2.25 0 0 0-4.5 0v5.5h-4.5a1.5 1.5 0 0 1-1.5-1.5V10.6Z",
-          fill: fillToggle,
-          stroke: C,
-          strokeWidth: { off: "1.9", on: "1.6" },
-          ...round,
-        },
-      },
-    ],
-  },
-  {
-    id: "search",
-    label: "Search",
-    component: "SearchIcon",
-    defaultSize: 20,
-    rootFill: "none",
-    nodes: [
-      { tag: "circle", attrs: { cx: "11", cy: "11", r: "6.75", stroke: C, strokeWidth: "1.9" } },
-      { tag: "path", attrs: { d: "M16.2 16.2L20.5 20.5", stroke: C, strokeWidth: "2", strokeLinecap: "round" } },
-    ],
-  },
-  {
-    id: "heart",
-    label: "Heart",
-    component: "HeartIcon",
-    defaultSize: 20,
-    rootFill: "none",
-    nodes: [
-      {
-        tag: "path",
-        attrs: {
-          d: "M12 20.4s-7.5-4.65-7.5-10.3A4.35 4.35 0 0 1 12 7.25a4.35 4.35 0 0 1 7.5 2.85c0 5.65-7.5 10.3-7.5 10.3Z",
-          fill: fillToggle,
-          stroke: C,
-          strokeWidth: { off: "1.9", on: "1.6" },
-          ...round,
-        },
-      },
-    ],
-  },
-  {
-    id: "layers",
-    label: "Layers",
-    component: "LayersIcon",
-    defaultSize: 20,
-    rootFill: "none",
-    nodes: [
-      {
-        tag: "path",
-        attrs: { d: "M12 3.75 3.75 8.25 12 12.75l8.25-4.5L12 3.75Z", fill: fillToggle, stroke: C, strokeWidth: "1.9", ...round },
-      },
-      {
-        tag: "path",
-        attrs: { d: "M3.75 12.5 12 17l8.25-4.5M3.75 16.75 12 21.25l8.25-4.5", stroke: C, strokeWidth: "1.9", ...round },
-      },
-    ],
-  },
-  {
-    id: "star",
-    label: "Star",
-    component: "StarIcon",
-    defaultSize: 14,
-    rootFill: "none",
-    nodes: [
-      {
-        tag: "path",
-        attrs: {
-          d: "m12 3.2 2.72 5.51 6.08.88-4.4 4.29 1.04 6.06L12 17.08l-5.44 2.86 1.04-6.06-4.4-4.29 6.08-.88L12 3.2Z",
-          fill: fillToggle,
-          stroke: C,
-          strokeWidth: "1.65",
-          strokeLinejoin: "round",
-        },
-      },
-    ],
-  },
-  {
-    id: "sun",
-    label: "Sun",
-    component: "SunIcon",
-    defaultSize: 16,
-    rootFill: "none",
-    nodes: [
-      { tag: "circle", attrs: { cx: "12", cy: "12", r: "4", stroke: C, strokeWidth: "1.65" } },
-      {
-        tag: "path",
-        attrs: {
-          d: "M12 2.75v2.1M12 19.15v2.1M4.75 12h-2M21.25 12h-2M6.87 6.87 5.4 5.4M18.6 18.6l-1.47-1.47M17.13 6.87 18.6 5.4M5.4 18.6l1.47-1.47",
-          stroke: C,
-          strokeWidth: "1.65",
-          strokeLinecap: "round",
-        },
-      },
-    ],
-  },
-  {
-    id: "moon",
-    label: "Moon",
-    component: "MoonIcon",
-    defaultSize: 16,
-    rootFill: "none",
-    nodes: [
-      {
-        tag: "path",
-        attrs: { d: "M19.8 14.3A7.75 7.75 0 0 1 9.7 4.2a7.75 7.75 0 1 0 10.1 10.1Z", stroke: C, strokeWidth: "1.65", ...round },
-      },
-    ],
-  },
-  {
-    id: "file-text",
-    label: "Document",
-    component: "FileTextIcon",
-    defaultSize: 14,
-    rootFill: "none",
-    nodes: [
-      {
-        tag: "path",
-        attrs: {
-          d: "M14 3.5H7.5A2.5 2.5 0 0 0 5 6v12a2.5 2.5 0 0 0 2.5 2.5h9A2.5 2.5 0 0 0 19 18V8.5L14 3.5Z",
-          stroke: C,
-          strokeWidth: "1.65",
-          strokeLinejoin: "round",
-        },
-      },
-      { tag: "path", attrs: { d: "M14 3.5V8.5H19M8.5 12.5h7M8.5 16h5", stroke: C, strokeWidth: "1.65", ...round } },
-    ],
-  },
-  {
-    id: "copy",
-    label: "Copy",
-    component: "CopyIcon",
-    defaultSize: 14,
-    rootFill: "none",
-    nodes: [
-      { tag: "rect", attrs: { x: "9", y: "9", width: "11", height: "11", rx: "2.2", stroke: C, strokeWidth: "1.7" } },
-      {
-        tag: "path",
-        attrs: {
-          d: "M5 15H4.5A2.5 2.5 0 0 1 2 12.5v-8A2.5 2.5 0 0 1 4.5 2h8A2.5 2.5 0 0 1 15 4.5V5",
-          stroke: C,
-          strokeWidth: "1.7",
-          strokeLinecap: "round",
-        },
-      },
-    ],
-  },
-  {
-    id: "check",
-    label: "Check",
-    component: "CheckIcon",
-    defaultSize: 14,
-    rootFill: "none",
-    nodes: [{ tag: "path", attrs: { d: "M4.5 12.75 9.5 17.75 19.5 6.75", stroke: C, strokeWidth: "2", ...round } }],
-  },
-  {
-    id: "close",
-    label: "Close",
-    component: "CloseIcon",
-    defaultSize: 15,
-    rootFill: "none",
-    nodes: [{ tag: "path", attrs: { d: "M6 6 18 18M18 6 6 18", stroke: C, strokeWidth: "1.75", strokeLinecap: "round" } }],
-  },
-  {
-    id: "arrow-left",
-    label: "Arrow left",
-    component: "ArrowLeftIcon",
-    defaultSize: 16,
-    rootFill: "none",
-    nodes: [{ tag: "path", attrs: { d: "M19 12H5.5M11 5.5 4.5 12l6.5 6.5", stroke: C, strokeWidth: "1.75", ...round } }],
-  },
-  {
-    id: "arrow-right",
-    label: "Arrow right",
-    component: "ArrowRightIcon",
-    defaultSize: 16,
-    rootFill: "none",
-    nodes: [{ tag: "path", attrs: { d: "M5 12h13.5M13 5.5 19.5 12 13 18.5", stroke: C, strokeWidth: "1.75", ...round } }],
-  },
-  {
-    id: "arrow-up-right",
-    label: "Arrow up right",
-    component: "ArrowUpRightIcon",
-    defaultSize: 14,
-    rootFill: "none",
-    nodes: [{ tag: "path", attrs: { d: "M7 17 17 7M9 7h8v8", stroke: C, strokeWidth: "1.75", ...round } }],
-  },
-  {
-    id: "chevron-left",
-    label: "Chevron left",
-    component: "ChevronLeftIcon",
-    defaultSize: 14,
-    rootFill: "none",
-    nodes: [{ tag: "path", attrs: { d: "m15 6-6 6 6 6", stroke: C, strokeWidth: "1.75", ...round } }],
-  },
-  {
-    id: "chevron-right",
-    label: "Chevron right",
-    component: "ChevronRightIcon",
-    defaultSize: 14,
-    rootFill: "none",
-    nodes: [{ tag: "path", attrs: { d: "m9 6 6 6-6 6", stroke: C, strokeWidth: "1.75", ...round } }],
-  },
-  {
-    id: "chevron-down",
-    label: "Chevron down",
-    component: "ChevronDownIcon",
-    defaultSize: 14,
-    rootFill: "none",
-    nodes: [{ tag: "path", attrs: { d: "m6 9 6 6 6-6", stroke: C, strokeWidth: "1.75", ...round } }],
-  },
-  {
-    id: "grip",
-    label: "Grip",
-    component: "GripIcon",
-    defaultSize: 14,
-    rootFill: "currentColor",
-    nodes: [
-      { tag: "circle", attrs: { cx: "9", cy: "6", r: "1.6" } },
-      { tag: "circle", attrs: { cx: "15", cy: "6", r: "1.6" } },
-      { tag: "circle", attrs: { cx: "9", cy: "12", r: "1.6" } },
-      { tag: "circle", attrs: { cx: "15", cy: "12", r: "1.6" } },
-      { tag: "circle", attrs: { cx: "9", cy: "18", r: "1.6" } },
-      { tag: "circle", attrs: { cx: "15", cy: "18", r: "1.6" } },
-    ],
-  },
-  {
-    id: "lens",
-    label: "Lens",
-    component: "LensMarkIcon",
-    defaultSize: 16,
-    rootFill: "none",
-    nodes: [
-      {
-        tag: "rect",
-        attrs: { x: "3.25", y: "4.75", width: "17.5", height: "14.5", rx: "7.25", stroke: C, strokeWidth: "1.65" },
-      },
-      {
-        tag: "path",
-        attrs: { d: "M8.75 9.25A3.25 3.25 0 0 1 12 7.75h1.5", stroke: C, strokeWidth: "1.5", strokeLinecap: "round" },
-      },
-    ],
-  },
+  entry("home", "Home", "HomeIcon", 20, "lgwHome"),
+  entry("search", "Search", "SearchIcon", 20, "lgwSearch"),
+  entry("heart", "Heart", "HeartIcon", 20, "lgwHeart"),
+  entry("layers", "Layers", "LayersIcon", 20, "lgwLayers"),
+  entry("star", "Star", "StarIcon", 14, "lgwStar"),
+  entry("sun", "Sun", "SunIcon", 16, "lgwSun"),
+  entry("moon", "Moon", "MoonIcon", 16, "lgwMoon"),
+  entry("file-text", "Document", "FileTextIcon", 14, "lgwFileText"),
+  entry("copy", "Copy", "CopyIcon", 14, "lgwCopy"),
+  entry("check", "Check", "CheckIcon", 14, "lgwCheck"),
+  entry("close", "Close", "CloseIcon", 15, "lgwClose"),
+  entry("arrow-left", "Arrow left", "ArrowLeftIcon", 16, "lgwArrowLeft"),
+  entry("arrow-right", "Arrow right", "ArrowRightIcon", 16, "lgwArrowRight"),
+  entry("arrow-up-right", "Arrow up right", "ArrowUpRightIcon", 14, "lgwArrowUpRight"),
+  entry("chevron-left", "Chevron left", "ChevronLeftIcon", 14, "lgwChevronLeft"),
+  entry("chevron-right", "Chevron right", "ChevronRightIcon", 14, "lgwChevronRight"),
+  entry("chevron-down", "Chevron down", "ChevronDownIcon", 14, "lgwChevronDown"),
+  entry("grip", "Grip", "GripIcon", 14, "lgwGrip"),
+  entry("lens", "Lens", "LensMarkIcon", 16, "lgwLensMark"),
 ];
 
 const BY_ID = new Map(ICON_CATALOG.map((icon) => [icon.id, icon]));
@@ -290,21 +75,16 @@ export function catalogIcon(id: string): CatalogIcon | undefined {
   return BY_ID.get(id);
 }
 
-/** True when the icon has a filled variant (its `filled` prop changes the drawing). */
 export function isFillable(icon: CatalogIcon): boolean {
-  return icon.nodes.some((n) => Object.values(n.attrs).some((v) => typeof v !== "string"));
+  return icon.filledIcon !== undefined;
 }
 
-function attrValue(v: IconAttrValue, filled: boolean): string {
-  return typeof v === "string" ? v : filled ? v.on : v.off;
-}
-
-function kebab(name: string): string {
-  return name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
-}
-
-function escapeAttr(v: string): string {
-  return v.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+/** The root attributes and the inside of a pack descriptor's canonical markup. */
+export function splitSvg(svg: string): { attrs: [string, string][]; inner: string } {
+  const open = /^<svg((?: [\w:-]+="[^"]*")*)>/.exec(svg);
+  if (!open || !svg.endsWith("</svg>")) throw new Error("not a canonical pack icon");
+  const attrs = [...open[1].matchAll(/ ([\w:-]+)="([^"]*)"/g)].map((m): [string, string] => [m[1], m[2]]);
+  return { attrs: attrs.filter(([name]) => name !== "xmlns"), inner: svg.slice(open[0].length, -"</svg>".length) };
 }
 
 /** Static SVG markup, attribute for attribute what React renders for the Icons.tsx component. */
@@ -312,16 +92,10 @@ export function iconSvgMarkup(
   icon: CatalogIcon,
   { size = icon.defaultSize, filled = false, color }: { size?: number; filled?: boolean; color?: string } = {},
 ): string {
-  const paint = (v: string) => (color && v === C ? color : v);
-  const nodes = icon.nodes
-    .map((n) => {
-      const attrs = Object.entries(n.attrs)
-        .map(([k, v]) => ` ${kebab(k)}="${escapeAttr(paint(attrValue(v, filled)))}"`)
-        .join("");
-      return `<${n.tag}${attrs}></${n.tag}>`;
-    })
-    .join("");
-  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="${paint(icon.rootFill)}" aria-hidden="true">${nodes}</svg>`;
+  const { attrs, inner } = splitSvg((filled && icon.filledIcon ? icon.filledIcon : icon.icon).svg);
+  const paint = (markup: string) => (color ? markup.replaceAll('"currentColor"', `"${color}"`) : markup);
+  const root = attrs.map(([name, value]) => ` ${name}="${value}"`).join("");
+  return paint(`<svg width="${size}" height="${size}"${root} aria-hidden="true">${inner}</svg>`);
 }
 
 /**
@@ -344,38 +118,124 @@ export const ICON_IMAGE_OPTIONS: readonly { value: string; label: string }[] = I
   label: icon.label,
 }));
 
+/** The first option of slots that can be empty (button, slider, switch): a dashed ring, "no icon". */
+export const NONE_IMAGE_OPTION: { readonly value: string; readonly label: string } = {
+  value: `data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="7.25" stroke="${ICON_THUMBNAIL_COLOR}" stroke-width="1.5" stroke-dasharray="2.4 2.4"></circle></svg>`,
+  )}`,
+  label: "None",
+};
+
 const BY_THUMBNAIL = new Map(ICON_CATALOG.map((icon) => [iconThumbnailUrl(icon), icon]));
 
-/** A picked icon: one from the catalog, or an uploaded/pasted image painted as a mask. */
-export type IconChoice = { readonly kind: "catalog"; readonly id: string } | { readonly kind: "mask"; readonly src: string };
+/** A picked icon: one from the pack, a sanitised SVG upload, a raster upload painted as a mask, or none. */
+export type IconChoice =
+  | { readonly kind: "catalog"; readonly id: string }
+  | { readonly kind: "svg"; readonly svg: string }
+  | { readonly kind: "mask"; readonly src: string }
+  | { readonly kind: "none" };
 
-/** Largest upload the exported code still inlines as a data URL (64 KB). */
+export const NO_ICON: IconChoice = { kind: "none" };
+
+/** Largest raster upload the exported code still inlines as a data URL (64 KB). */
 export const MAX_INLINE_MASK_BYTES = 64 * 1024;
 
-const SAFE_MASK_SRC = /^(data:image\/(png|jpeg|gif|webp|avif|svg\+xml)[;,]|https:\/\/)/i;
+const SVG_DATA_URL = /^data:image\/svg\+xml(;[^,]*)?,/i;
+const RASTER_DATA_URL = /^data:image\/(png|jpeg|gif|webp|avif)[;,]/i;
 
-/** Data image URLs and https URLs only, with nothing that could end a quoted CSS `url("…")`. */
-export function isSafeMaskSrc(src: string): boolean {
-  return SAFE_MASK_SRC.test(src) && !/["'\\\s()<>]/.test(src);
+/** The text of an SVG data URL (base64 or percent-encoded, UTF-8), or null if it can't be read or is too big. */
+function decodeSvgDataUrl(value: string): string | null {
+  const head = SVG_DATA_URL.exec(value);
+  if (!head) return null;
+  const body = value.slice(head[0].length);
+  try {
+    if (/;base64$/i.test(head[1] ?? "")) {
+      // Every 4 base64 characters hold 3 bytes: refuse oversize uploads before decoding them.
+      if ((body.length * 3) / 4 > GLASS_ICON_MAX_SVG_BYTES + 3) return null;
+      const bytes = Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
+      return new TextDecoder().decode(bytes);
+    }
+    return decodeURIComponent(body);
+  } catch {
+    return null;
+  }
 }
 
-/** Maps a DialKit image value back to an icon. Unknown or unsafe values fall back to `fallbackId`. */
-export function resolveIconChoice(value: string | undefined, fallbackId: string): IconChoice {
-  if (value) {
-    const icon = BY_THUMBNAIL.get(value);
-    if (icon) return { kind: "catalog", id: icon.id };
-    if (isSafeMaskSrc(value)) return { kind: "mask", src: value };
+/**
+ * Maps a DialKit image value back to an icon: a catalog thumbnail, "None", an SVG upload (sanitised; refused when
+ * empty or over 64 KB) or a raster upload (a mask). Anything else, unsafe values included, gives `fallback`.
+ */
+export function resolveIconChoice(value: string | undefined, fallback: IconChoice): IconChoice {
+  if (!value) return fallback;
+  if (value === NONE_IMAGE_OPTION.value) return NO_ICON;
+  const icon = BY_THUMBNAIL.get(value);
+  if (icon) return { kind: "catalog", id: icon.id };
+  if (SVG_DATA_URL.test(value)) {
+    const source = decodeSvgDataUrl(value);
+    const svg = source === null ? "" : sanitizeSvgMarkup(source);
+    return svg ? { kind: "svg", svg } : fallback;
   }
-  return { kind: "catalog", id: fallbackId };
+  if ((RASTER_DATA_URL.test(value) || value.startsWith("https://")) && isSafeGlassIconMaskSrc(value)) {
+    return { kind: "mask", src: value };
+  }
+  return fallback;
+}
+
+/** The descriptor the package draws for a choice (the filled twin when asked and there is one), or null. */
+export function iconDescriptor(choice: IconChoice, { filled = false }: { filled?: boolean } = {}): GlassIconDescriptor | null {
+  switch (choice.kind) {
+    case "catalog": {
+      const icon = catalogIcon(choice.id);
+      if (!icon) return null;
+      return filled && icon.filledIcon ? icon.filledIcon : icon.icon;
+    }
+    case "svg":
+      return { kind: "svg", svg: choice.svg };
+    case "mask":
+      return isSafeGlassIconMaskSrc(choice.src) ? { kind: "mask", src: choice.src } : null;
+    case "none":
+      return null;
+  }
+}
+
+/** A short name for a choice, for accessible-name fallbacks. */
+export function iconChoiceLabel(choice: IconChoice): string | undefined {
+  if (choice.kind === "catalog") return catalogIcon(choice.id)?.label;
+  return choice.kind === "none" ? undefined : "Custom icon";
 }
 
 /** Same shape for comparisons and memo keys. */
 export function iconChoiceKey(choice: IconChoice): string {
-  return choice.kind === "catalog" ? `catalog:${choice.id}` : `mask:${choice.src}`;
+  switch (choice.kind) {
+    case "catalog":
+      return `catalog:${choice.id}`;
+    case "svg":
+      return `svg:${choice.svg}`;
+    case "mask":
+      return `mask:${choice.src}`;
+    case "none":
+      return "none";
+  }
+}
+
+/** The DialKit value that shows a choice: its thumbnail, or the upload itself. */
+export function iconChoiceThumbnail(choice: IconChoice): string {
+  switch (choice.kind) {
+    case "catalog": {
+      const icon = catalogIcon(choice.id);
+      return icon ? iconThumbnailUrl(icon) : NONE_IMAGE_OPTION.value;
+    }
+    case "svg":
+      return `data:image/svg+xml,${encodeURIComponent(choice.svg)}`;
+    case "mask":
+      return choice.src;
+    case "none":
+      return NONE_IMAGE_OPTION.value;
+  }
 }
 
 /* --------------------------------------------------------------------------
-   Demo tabs: the tab bar the docs workbench and /lab show, before any edits
+   Demo tabs and picked icons: what the docs workbench and /lab show, before any edits
    -------------------------------------------------------------------------- */
 
 /** One demo tab. `id` is the stable value; `label` and `icon` are the visitor's to change. */
@@ -391,3 +251,55 @@ export const DEFAULT_DEMO_TABS: readonly DemoTab[] = [
   { id: "saved", label: "Saved", icon: { kind: "catalog", id: "heart" } },
   { id: "library", label: "Library", icon: { kind: "catalog", id: "layers" } },
 ];
+
+/** Every icon a preview can show, read back from the DialKit "Icons" folder. */
+export interface PickedIcons {
+  readonly tabs: readonly DemoTab[];
+  readonly fillActiveIcons: boolean;
+  readonly orbIcon: IconChoice;
+  readonly orbLabel: string;
+  readonly leadingIcon: IconChoice;
+  readonly trailingIcon: IconChoice;
+  /** Button shows its icon alone; `buttonLabel` (or the icon's name) becomes its accessible name. */
+  readonly iconOnly: boolean;
+  readonly buttonLabel: string;
+  readonly minIcon: IconChoice;
+  readonly maxIcon: IconChoice;
+  /** On/off glyphs inside the switch track. Off by default (decision § 5.2: iOS leaves them to an a11y setting). */
+  readonly switchLabels: boolean;
+  readonly onIcon: IconChoice;
+  readonly offIcon: IconChoice;
+  /** Icon size in px for every icon in the preview, or null for the preview's own default. */
+  readonly size: number | null;
+  /** --lgw-icon-stroke, or null for the default 1.9. */
+  readonly stroke: number | null;
+}
+
+export const DEFAULT_ICON_STROKE = 1.9;
+
+export const DEFAULT_PICKED_ICONS: PickedIcons = {
+  tabs: DEFAULT_DEMO_TABS,
+  fillActiveIcons: true,
+  orbIcon: { kind: "catalog", id: "search" },
+  orbLabel: "Search",
+  leadingIcon: NO_ICON,
+  trailingIcon: NO_ICON,
+  iconOnly: false,
+  buttonLabel: "",
+  minIcon: NO_ICON,
+  maxIcon: NO_ICON,
+  switchLabels: false,
+  onIcon: { kind: "catalog", id: "check" },
+  offIcon: { kind: "catalog", id: "close" },
+  size: null,
+  stroke: null,
+};
+
+/** The accessible name of an icon-only button: what the visitor typed, else the icon's own name. */
+export function iconOnlyButtonName(icons: Pick<PickedIcons, "buttonLabel" | "leadingIcon" | "trailingIcon">): string {
+  return (
+    icons.buttonLabel.trim() ||
+    iconChoiceLabel(icons.leadingIcon.kind !== "none" ? icons.leadingIcon : icons.trailingIcon) ||
+    "Button"
+  );
+}
