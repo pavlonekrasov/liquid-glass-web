@@ -1,0 +1,178 @@
+// Phase F-1 (Layer F, L2 headless controllers): the `./controllers` entry is framework-free.
+//  - It ships for import, require and types.
+//  - G-F5 framework purity: its import graph resolves 0 modules from react, react-dom or motion/react.
+//  - No DOM or `window` at import time, so SSR hosts (Nuxt, SvelteKit, Angular Universal, Next) can import it.
+//  - The root entry keeps exactly the exports it had before the extraction began.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (rel) => readFileSync(path.join(pkgRoot, rel), "utf8");
+const pkg = JSON.parse(read("package.json"));
+const require = createRequire(import.meta.url);
+
+const distBuilt = existsSync(path.join(pkgRoot, "dist/index.js"));
+const CONTROLLER_DIST = ["dist/controllers/index.js", "dist/controllers/index.cjs"];
+const CONTROLLER_SRC_DIR = path.join(pkgRoot, "src/controllers");
+
+/** esbuild ships with tsup; resolve it from there rather than adding a dependency. */
+function loadEsbuild() {
+  const tsupEntry = require.resolve("tsup");
+  return createRequire(tsupEntry)("esbuild");
+}
+
+const REACT_SPECIFIER = /^(react|react-dom|scheduler|framer-motion)(\/|$)|^motion\/react(\/|$)/;
+const REACT_PATH = /[\\/]node_modules[\\/](react|react-dom|scheduler|framer-motion)[\\/]|[\\/]motion[\\/]dist[\\/].*react/;
+
+/** Bundles `entry` with every import resolved, and returns what React-family modules it reached. */
+async function reactReach(entry, plugins = []) {
+  const esbuild = loadEsbuild();
+  const result = await esbuild.build({
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    metafile: true,
+    platform: "browser",
+    format: "esm",
+    logLevel: "silent",
+    plugins,
+  });
+  const inputs = Object.keys(result.metafile.inputs);
+  const specifiers = Object.values(result.metafile.inputs).flatMap((input) =>
+    input.imports.map((imp) => imp.original ?? imp.path),
+  );
+  return {
+    inputs,
+    reactInputs: inputs.filter((p) => REACT_PATH.test(p)),
+    reactSpecifiers: specifiers.filter((s) => REACT_SPECIFIER.test(s)),
+  };
+}
+
+const stubWorkerSource = {
+  name: "stub-worker-source",
+  setup(build) {
+    build.onResolve({ filter: /\?worker-source$/ }, (args) => ({ path: args.path, namespace: "stub" }));
+    build.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: 'export default "";', loader: "js" }));
+  },
+};
+
+test("package.json exposes ./controllers for import, require and types", () => {
+  assert.deepEqual(pkg.exports["./controllers"], {
+    import: {
+      types: "./dist/controllers/index.d.ts",
+      default: "./dist/controllers/index.js",
+    },
+    require: {
+      types: "./dist/controllers/index.d.cts",
+      default: "./dist/controllers/index.cjs",
+    },
+  });
+});
+
+test("G-F5: the controllers source graph reaches no React module", async () => {
+  const entry = path.join(CONTROLLER_SRC_DIR, "index.ts");
+  assert.ok(existsSync(entry), "src/controllers/index.ts is the ./controllers entry");
+  const reach = await reactReach(entry, [stubWorkerSource]);
+  assert.deepEqual(reach.reactSpecifiers, [], "no import of react, react-dom or motion/react");
+  assert.deepEqual(reach.reactInputs, [], "no React module in the bundle");
+  assert.deepEqual(
+    reach.inputs.filter((p) => p.endsWith(".tsx")),
+    [],
+    "no .tsx module (React components) in the controllers graph",
+  );
+});
+
+test("G-F5: built dist/controllers resolves 0 modules from react, react-dom or motion/react", async (t) => {
+  if (!distBuilt) {
+    t.skip("dist/ not built yet; run pnpm build:pkg first");
+    return;
+  }
+  for (const rel of CONTROLLER_DIST) {
+    const file = path.join(pkgRoot, rel);
+    assert.ok(existsSync(file), `${rel} is built`);
+    const reach = await reactReach(file);
+    assert.deepEqual(reach.reactSpecifiers, [], `${rel} imports no React package`);
+    assert.deepEqual(reach.reactInputs, [], `${rel} bundles no React module`);
+    assert.equal(read(rel).includes('"use client"'), false, `${rel} is framework-free, so no "use client"`);
+  }
+  for (const rel of ["dist/controllers/index.d.ts", "dist/controllers/index.d.cts"]) {
+    assert.ok(existsSync(path.join(pkgRoot, rel)), `${rel} is built`);
+    assert.doesNotMatch(read(rel), /from ['"](react|react-dom|motion\/react)['"]/, `${rel} names no React types`);
+  }
+});
+
+function importWithoutDom(files) {
+  const child = spawnSync(
+    process.execPath,
+    [path.join(pkgRoot, "tests/helpers/import-without-dom.mjs"), ...files],
+    { encoding: "utf8", cwd: pkgRoot },
+  );
+  assert.equal(child.status, 0, child.stderr);
+  return JSON.parse(child.stdout.trim().split("\n").at(-1));
+}
+
+test("no DOM or window at import time: every src/controllers module imports in bare Node", () => {
+  const files = readdirSync(CONTROLLER_SRC_DIR)
+    .filter((name) => /\.ts$/.test(name) && !name.endsWith(".d.ts"))
+    .map((name) => path.join(CONTROLLER_SRC_DIR, name));
+  assert.ok(files.length >= 3, `found the L2 modules: ${files.map((f) => path.basename(f)).join(", ")}`);
+  for (const result of importWithoutDom(files)) {
+    assert.deepEqual(result.env, { window: "undefined", document: "undefined", navigator: "undefined" });
+    assert.ok(result.ok, `${path.basename(result.file)} threw at import:\n${result.error}`);
+  }
+});
+
+test("no DOM or window at import time: built ./controllers imports in bare Node (ESM and CJS)", (t) => {
+  if (!distBuilt) {
+    t.skip("dist/ not built yet; run pnpm build:pkg first");
+    return;
+  }
+  const [esm, cjs] = importWithoutDom(CONTROLLER_DIST.map((rel) => path.join(pkgRoot, rel)));
+  assert.ok(esm.ok, esm.error);
+  assert.ok(cjs.ok, cjs.error);
+  assert.deepEqual(esm.exports, cjs.exports, "ESM and CJS export the same names");
+  for (const name of ["createBackdropMirrorController", "createGlassController"]) {
+    assert.ok(esm.exports.includes(name), `./controllers exports ${name}`);
+  }
+});
+
+test("useLiquidGlass and useBackdropMirror are thin React callers of the L2 controllers", () => {
+  const hook = read("src/engines/useLiquidGlass.ts");
+  assert.match(hook, /createGlassController\(/, "useLiquidGlass creates a glass controller");
+  for (const engineWork of [
+    /new ResizeObserver/,
+    /new MutationObserver/,
+    /createElementNS/,
+    /getComputedStyle/,
+    /LruCache/,
+    /matchMedia/,
+  ]) {
+    assert.doesNotMatch(hook, engineWork, `useLiquidGlass keeps no engine work (${engineWork})`);
+  }
+  const mirrorHook = read("src/engines/useBackdropMirror.ts");
+  assert.match(mirrorHook, /createBackdropMirrorController\(/, "useBackdropMirror creates a mirror controller");
+  assert.doesNotMatch(mirrorHook, /attachMirror\(/, "useBackdropMirror leaves attaching to the controller");
+  assert.doesNotMatch(read("src/engines/backdropMirror.ts"), /from "react"/, "the mirror orchestrator is React-free");
+});
+
+test("the root entry keeps exactly its exports while hooks move into controllers", (t) => {
+  if (!distBuilt) {
+    t.skip("dist/ not built yet; run pnpm build:pkg first");
+    return;
+  }
+  const fixture = JSON.parse(read("tests/fixtures/root-exports.json"));
+  assert.deepEqual(Object.keys(require(path.join(pkgRoot, "dist/index.cjs"))).sort(), fixture.values);
+  const dts = read("dist/index.d.ts");
+  const list = /export \{([^}]*)\};\s*$/.exec(dts)?.[1] ?? "";
+  const types = list
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .sort();
+  assert.deepEqual(types, fixture.types, "dist/index.d.ts exports the same value and type names");
+});
