@@ -113,6 +113,29 @@ export function backgroundChunks(box: Rect, window: Rect, chunk: number): Rect[]
   return out;
 }
 
+/**
+ * Where a repeating background tile lands in device pixels, snapped to whole pixels the way a
+ * browser places background tiles. `m` is the canvas context's transform; `x`, `y`, `w`, `h` are
+ * the tile's origin and size in CSS px. Snapping keeps a tile 1:1 with the device grid, so pattern
+ * sampling never blends a hard gradient edge with transparency (the seams a lab checker drew where
+ * two half squares meet). Returns null for a rotated or skewed context.
+ */
+export function snapTileToDevice(
+  m: { readonly a: number; readonly b: number; readonly c: number; readonly d: number; readonly e: number; readonly f: number },
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): { x: number; y: number; width: number; height: number } | null {
+  if (Math.abs(m.b) > 1e-9 || Math.abs(m.c) > 1e-9 || !(m.a > 0) || !(m.d > 0)) return null;
+  return {
+    x: Math.round(m.e + m.a * x),
+    y: Math.round(m.f + m.d * y),
+    width: Math.max(1, Math.round(w * m.a)),
+    height: Math.max(1, Math.round(h * m.d)),
+  };
+}
+
 /** Device px per CSS px for a `width` x `height` bitmap, at most `scale`, fitting `max` texels. */
 export function bitmapScale(width: number, height: number, scale: number, max: number): number {
   return Math.min(scale, max / Math.max(1e-6, width), max / Math.max(1e-6, height));

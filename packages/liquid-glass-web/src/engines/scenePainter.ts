@@ -27,6 +27,7 @@ import {
   type ParsedBackgroundLayer,
 } from "../core/backdrop.ts";
 import { parseCssColor } from "../core/cssColor.ts";
+import { snapTileToDevice } from "../core/sceneCaptureMath.ts";
 
 export type MirrorSource = HTMLImageElement | HTMLVideoElement | HTMLCanvasElement;
 
@@ -380,8 +381,13 @@ export function paintBackgroundLayer(
     tileScratchCtx ??= tileScratchCanvas.getContext("2d");
     const tCtx = tileScratchCtx;
     if (!tCtx) return false;
-    const pw = Math.max(1, Math.round(tileW * dpr));
-    const ph = Math.max(1, Math.round(tileH * dpr));
+    const offX = resolvePosOffset(layer.posX, elW - tileW);
+    const offY = resolvePosOffset(layer.posY, elH - tileH);
+    // Snap the tile to whole device pixels, as browsers do, so hard gradient stops stay seamless.
+    const m = typeof ctx.getTransform === "function" ? ctx.getTransform() : null;
+    const snap = m ? snapTileToDevice(m, elX + offX, elY + offY, tileW, tileH) : null;
+    const pw = snap ? snap.width : Math.max(1, Math.round(tileW * dpr));
+    const ph = snap ? snap.height : Math.max(1, Math.round(tileH * dpr));
     tileScratchCanvas.width = pw;
     tileScratchCanvas.height = ph;
     tCtx.setTransform(pw / tileW, 0, 0, ph / tileH, 0, 0);
@@ -402,9 +408,21 @@ export function paintBackgroundLayer(
             ? "repeat-y"
             : "no-repeat";
     const pat = ctx.createPattern(tileScratchCanvas, repeatStr);
-    if (pat) {
-      const offX = resolvePosOffset(layer.posX, elW - tileW);
-      const offY = resolvePosOffset(layer.posY, elH - tileH);
+    if (pat && snap && m) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(elX, elY, elW, elH);
+      ctx.clip();
+      ctx.setTransform(1, 0, 0, 1, snap.x, snap.y);
+      ctx.fillStyle = pat;
+      ctx.fillRect(
+        Math.floor(m.e + m.a * elX - snap.x) - 1,
+        Math.floor(m.f + m.d * elY - snap.y) - 1,
+        Math.ceil(elW * m.a) + 2,
+        Math.ceil(elH * m.d) + 2,
+      );
+      ctx.restore();
+    } else if (pat) {
       const sx = pw / tileW;
       const sy = ph / tileH;
       ctx.save();

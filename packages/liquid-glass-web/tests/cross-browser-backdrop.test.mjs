@@ -293,3 +293,14 @@ test("Chromium detection recovers HTTP non-secure Chromium while preserving Safa
     false,
   );
 });
+
+test("scenePainter places repeating background tiles on whole device pixels (no hard-stop seams)", () => {
+  const src = read("src/engines/scenePainter.ts");
+  assert.match(src, /snapTileToDevice\(/);
+  assert.match(src, /ctx\.setTransform\(1, 0, 0, 1, snap\.x, snap\.y\)/);
+});
+
+test("the content-path tab bar loupe is frosted like the bar it sits on, as on the SVG path", () => {
+  const src = read("src/components/GlassTabBar.tsx");
+  assert.match(src, /blurOverride: useContentPath \? config\.blur : 0,/);
+});

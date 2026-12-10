@@ -339,7 +339,7 @@ test("AtlasPlanner compaction moves every live bitmap to a non-overlapping spot 
 // Scene capture math (pure parts of the DOM capture)
 // ---------------------------------------------------------------------------------------------
 
-import { backgroundChunks, bitmapScale, composeFloor, cornerRadii, parseBoxShadows } from "../src/core/sceneCaptureMath.ts";
+import { backgroundChunks, bitmapScale, composeFloor, cornerRadii, parseBoxShadows, snapTileToDevice } from "../src/core/sceneCaptureMath.ts";
 
 test("parseBoxShadows reads computed outer shadows and skips inset or transparent ones", () => {
   assert.deepEqual(parseBoxShadows("none"), []);
@@ -384,6 +384,27 @@ test("bitmapScale keeps a bitmap within the atlas's largest page", () => {
   assert.equal(bitmapScale(100, 50, 2, 2047), 2);
   assert.equal(bitmapScale(2047, 10, 2, 2047), 1);
   assert.equal(bitmapScale(10, 4094, 2, 2047), 0.5);
+});
+
+test("snapTileToDevice puts a repeating tile on whole device pixels, like a browser does", () => {
+  // The lab checker on a 2x mirror: the tile origin lands 0.09 device px off the grid.
+  assert.deepEqual(snapTileToDevice({ a: 2, b: 0, c: 0, d: 2, e: 0, f: -408.0938 }, 1, 0, 28, 28), {
+    x: 2,
+    y: -408,
+    width: 56,
+    height: 56,
+  });
+  // A bitmap scaled a hair under 3x still gets a whole-pixel tile.
+  assert.deepEqual(snapTileToDevice({ a: 2.997, b: 0, c: 0, d: 2.997, e: -0.4, f: 0.6 }, 14, -14, 28, 28), {
+    x: 42,
+    y: -41,
+    width: 84,
+    height: 84,
+  });
+  // Never a zero-sized tile.
+  assert.equal(snapTileToDevice({ a: 0.01, b: 0, c: 0, d: 0.01, e: 0, f: 0 }, 0, 0, 10, 10).width, 1);
+  // Rotated or skewed contexts are left alone.
+  assert.equal(snapTileToDevice({ a: 1, b: 0.5, c: 0, d: 1, e: 0, f: 0 }, 0, 0, 10, 10), null);
 });
 
 // ---------------------------------------------------------------------------------------------
