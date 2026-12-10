@@ -37,3 +37,21 @@ export {
 } from "./hicStageController.ts";
 export type { GlassCapabilities, ResolvedGlassTier } from "../engines/capabilities.ts";
 export type { HicGlassBridge } from "../engines/hicBridge.ts";
+export {
+  createContainerController,
+  type ContainerController,
+  type ContainerControllerHooks,
+  type ContainerControllerOptions,
+  type ContainerDiagnostics,
+  type ContainerNodes,
+  type ContainerSnapshot,
+} from "./containerController.ts";
+export {
+  createSurfaceController,
+  type SurfaceController,
+  type SurfaceControllerHooks,
+  type SurfaceControllerOptions,
+  type SurfacePoint,
+  type SurfaceSnapshot,
+} from "./surfaceController.ts";
+export { NO_CONTAINER_VIEW, NO_STAGE_VIEW, type ContainerView, type StageView } from "./views.ts";

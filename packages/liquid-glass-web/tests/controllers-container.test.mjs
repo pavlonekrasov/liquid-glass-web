@@ -117,11 +117,23 @@ function surfaceMarkup(parent, box) {
 const LEFT = { x: 20, y: 20, width: 90, height: 40, radius: 20 };
 const RIGHT = { x: 118, y: 20, width: 90, height: 40, radius: 20 };
 
+// A 60 Hz frame clock: motion times springs from each frame's timestamp, so every fake frame moves
+// the clock 16.7 ms forward (back-to-back real frames would be microseconds apart).
+const realNow = performance.now.bind(performance);
+let clockSkew = 0;
+performance.now = () => realNow() + clockSkew;
+function frames(n = 1) {
+  for (let i = 0; i < n; i++) {
+    clockSkew += 1000 / 60;
+    dom.frames(1);
+  }
+}
+
 /** Lets the vanilla flushes, the settle timer and a few frames run. */
 async function settleAll() {
   for (let i = 0; i < 4; i++) {
     await dom.settle();
-    dom.frames(1);
+    frames(1);
     dom.timers();
   }
   await dom.settle();
@@ -129,7 +141,7 @@ async function settleAll() {
 
 /** Runs frames until no animation frame is pending (springs settled), at most `cap`. */
 function drainFrames(cap = 2000) {
-  for (let i = 0; i < cap && dom.resources().rafHandles > 0; i++) dom.frames(1);
+  for (let i = 0; i < cap && dom.resources().rafHandles > 0; i++) frames(1);
 }
 
 test("./controllers exports createContainerController and createSurfaceController", (t) => {
@@ -323,12 +335,12 @@ test("surface press: vanilla motion springs deform and release, then every frame
   assert.equal(dom.resources().windowListeners["pointerup|false"], 1, "a press listens for the release on window");
   assert.equal(dom.resources().windowListeners["pointercancel|false"], 1);
   assert.ok(dom.resources().rafHandles > 0, "the press springs run on animation frames");
-  dom.frames(30);
+  frames(30);
   assert.match(el.style.transform, /^rotate\(1deg\) translate3d\(/, "the motion transform follows the host's own transform");
   assert.equal(glow.style.opacity, "0", "the touch glow is painted (kept inert at opacity 0)");
 
   surface.pointerMove({ clientX: 90, clientY: 46 });
-  dom.frames(5);
+  frames(5);
   surface.release();
   assert.equal(dom.resources().windowListeners["pointerup|false"], undefined, "release drops the window listeners");
   drainFrames();
@@ -412,7 +424,7 @@ for (const mode of MODES) {
         }
         await settleAll();
         surfaces[0].pointerDown({ clientX: 50, clientY: 40 });
-        dom.frames(3);
+        frames(3);
         // Children go first, then their container, then the stage (a host that unmounts bottom-up).
         for (const s of surfaces) s.destroy();
         container.destroy();

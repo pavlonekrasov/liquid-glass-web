@@ -25,6 +25,7 @@ test("no shipped CSS or source relies on mask-mode: luminance (Rule W1)", () => 
     "src/engines/useLiquidGlass.ts",
     "src/controllers/glassController.ts",
     "src/primitives/GlassContainer.tsx",
+    "src/controllers/containerController.ts",
   ];
   for (const rel of files) {
     const src = read(rel)

@@ -127,7 +127,7 @@ test("useLiquidGlass and GlassSurface re-measure corner radius when border-radiu
     "useLiquidGlass MutationObserver must guard against unrelated transform/--lgw-* style mutations",
   );
 
-  const surfaceSrc = read(path.join(pkgRoot, "src/primitives/GlassSurface.tsx"));
+  const surfaceSrc = read(path.join(pkgRoot, "src/controllers/surfaceController.ts"));
   assert.match(
     surfaceSrc,
     /Number\.isFinite\(parsedR\)/,
@@ -135,7 +135,8 @@ test("useLiquidGlass and GlassSurface re-measure corner radius when border-radiu
   );
   assert.match(
     surfaceSrc,
-    /notifyUnionMove\(\);\s*\},\s*\[\s*useHic,\s*frostOnly,\s*container\.mergeRadius,\s*notifyUnionMove,\s*radius,/,
+    // The L2 effect list names its deps before its body: [slot, deps, body].
+    /unionNotifyEffect,\s*\[\s*useHic,\s*frostOnly,\s*container\.mergeRadius,\s*notifyUnionMove,\s*radius,[\s\S]{0,400}?notifyUnionMove\(\);/,
     "GlassSurface must notify GlassContainer when radius changes inside a fused union",
   );
   assert.match(

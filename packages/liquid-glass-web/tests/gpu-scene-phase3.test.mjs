@@ -172,7 +172,7 @@ test("Phase 3 Dual-Host Worker & 8-shape contracts hold across source files", ()
   const mirrorSrc = readFileSync(path.join(srcDir, "engines/backdropMirror.ts"), "utf8");
   const lensSrc = readFileSync(path.join(srcDir, "engines/lensWebgl.ts"), "utf8");
   const unionGlSrc = readFileSync(path.join(srcDir, "engines/unionWebgl.ts"), "utf8");
-  const containerSrc = readFileSync(path.join(srcDir, "primitives/GlassContainer.tsx"), "utf8");
+  const containerSrc = readFileSync(path.join(srcDir, "controllers/containerController.ts"), "utf8");
 
   // 1. WebGL2 §6.10: ImageBitmap uploads into premultiplied atlas MUST route through GPU premultiply
   assert.match(atlasPagesSrc, /instanceof ImageBitmap/, "AtlasPages must premultiply ImageBitmap on the GPU");
