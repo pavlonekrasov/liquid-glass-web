@@ -94,7 +94,7 @@ test("GlassTabBar scrub release re-syncs even when activePill is tint or solid o
 });
 
 test("GlassStage marks interactive and adaptiveContrast as explicit props and keeps inline motion literals stable", () => {
-  const src = read(path.join(pkgRoot, "src/primitives/GlassStage.tsx"));
+  const src = read(path.join(pkgRoot, "src/controllers/stageController.ts"));
   const explicitBlock = /const hasExplicitStageStyle\s*=([\s\S]*?);/.exec(src)?.[1] ?? "";
   assert.match(explicitBlock, /\binteractive\s*!==\s*undefined/, "hasExplicitStageStyle must include interactive");
   assert.match(
