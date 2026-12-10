@@ -11,9 +11,10 @@
  *
  * `SwitchingHost` is what the mirrors hold. It falls back to the main-thread `LocalRenderHost`
  * when the worker can't start (no `transferControlToOffscreen`, no WebGL2 in a worker — e.g.
- * iOS 16 WebKit Bug 254071, a CSP that blocks blob workers, or no `ready` within
- * `READY_TIMEOUT_MS`) or fails later: transferred canvases can't be drawn from the main thread
- * again, so it swaps in fresh ones and asks for a repaint.
+ * iOS 16 WebKit Bug 254071, a CSP that blocks blob workers, no sign of life within
+ * `BOOT_TIMEOUT_MS`, or no `ready` within `READY_TIMEOUT_MS` of that) or fails later: transferred
+ * canvases can't be drawn from the main thread again, so it swaps in fresh ones and asks for a
+ * repaint.
  */
 
 import { getGlassTelemetry } from "../core/telemetry.ts";
@@ -32,8 +33,14 @@ import {
 import type { FromWorker, ToWorker, WorkerLensJob, WorkerStageSync } from "./worker/protocol.ts";
 import RENDER_WORKER_SOURCE from "./worker/renderWorker.ts?worker-source";
 
-/** The worker must be drawing within this long of starting, or the main thread draws instead. */
-const READY_TIMEOUT_MS = 2500;
+/** The worker must answer `start` (`booting`) within this long, or the main thread draws instead. */
+const BOOT_TIMEOUT_MS = 2500;
+/**
+ * Once it has answered, the worker has this long to make WebGL2 and compile the lens program. A
+ * slow but live worker still wins: falling back would pay the same WebGL2 cost on the main thread,
+ * and a fixed deadline near the worker's boot time made each load race between two render paths.
+ */
+const READY_TIMEOUT_MS = 10000;
 /** Keep at most 1 worker frame in flight so slow readback batches never pile up in Gecko's OffscreenCanvas IPC queue or add 2-frame drag lag. */
 const MAX_IN_FLIGHT = 1;
 
@@ -276,7 +283,7 @@ export class WorkerRenderHost implements RenderHost {
       this.state = "failed";
       return false;
     }
-    this.timer = setTimeout(() => this.fail("timeout"), READY_TIMEOUT_MS);
+    this.timer = setTimeout(() => this.fail("timeout"), BOOT_TIMEOUT_MS);
     this.post({ type: "start" });
     return true;
   }
@@ -515,6 +522,11 @@ export class WorkerRenderHost implements RenderHost {
 
   private receive(message: FromWorker): void {
     switch (message.type) {
+      case "booting":
+        if (this.state !== "starting") return;
+        if (this.timer) clearTimeout(this.timer);
+        this.timer = setTimeout(() => this.fail("timeout"), READY_TIMEOUT_MS);
+        return;
       case "ready":
         if (this.state !== "starting") return;
         if (this.timer) clearTimeout(this.timer);

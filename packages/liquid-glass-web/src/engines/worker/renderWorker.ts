@@ -37,6 +37,7 @@ function flushTelemetry(enabled: boolean): GlassTelemetryCounters | null {
 
 function start(): void {
   const t0 = performance.now();
+  post({ type: "booting" });
   if (typeof OffscreenCanvas === "undefined") {
     post({ type: "failed", reason: "no-offscreen-canvas" });
     return;
