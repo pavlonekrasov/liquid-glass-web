@@ -339,7 +339,15 @@ test("AtlasPlanner compaction moves every live bitmap to a non-overlapping spot 
 // Scene capture math (pure parts of the DOM capture)
 // ---------------------------------------------------------------------------------------------
 
-import { backgroundChunks, bitmapScale, composeFloor, cornerRadii, parseBoxShadows, snapTileToDevice } from "../src/core/sceneCaptureMath.ts";
+import {
+  backgroundChunks,
+  bitmapScale,
+  composeFloor,
+  cornerRadii,
+  parseBoxShadows,
+  snapRectToDevice,
+  snapTileToDevice,
+} from "../src/core/sceneCaptureMath.ts";
 
 test("parseBoxShadows reads computed outer shadows and skips inset or transparent ones", () => {
   assert.deepEqual(parseBoxShadows("none"), []);
@@ -405,6 +413,50 @@ test("snapTileToDevice puts a repeating tile on whole device pixels, like a brow
   assert.equal(snapTileToDevice({ a: 0.01, b: 0, c: 0, d: 0.01, e: 0, f: 0 }, 0, 0, 10, 10).width, 1);
   // Rotated or skewed contexts are left alone.
   assert.equal(snapTileToDevice({ a: 1, b: 0.5, c: 0, d: 1, e: 0, f: 0 }, 0, 0, 10, 10), null);
+});
+
+test("snapRectToDevice rounds each edge to a whole device pixel, like a browser places a background", () => {
+  // The lab checker band at 2x: top 372.9531 is 745.906 device px, so its bitmap blended a row.
+  assert.deepEqual(snapRectToDevice({ x: 0, y: 372.9531, width: 414, height: 264.9531 }, 2), {
+    x: 0,
+    y: 373,
+    width: 414,
+    height: 265,
+    deviceX: 0,
+    deviceY: 746,
+    deviceWidth: 828,
+    deviceHeight: 530,
+  });
+  // Edges round on their own, so the size can differ from round(size * scale): device 0.6 to 4.2
+  // snaps to 1 to 4, three pixels wide, where round(1.8 * 2) would say four.
+  const odd = snapRectToDevice({ x: 0.3, y: 0, width: 1.8, height: 1 }, 2);
+  assert.equal(odd.deviceX, 1);
+  assert.equal(odd.deviceWidth, 3);
+  assert.equal(odd.x, 0.5);
+  assert.equal(odd.width, 1.5);
+  // Neighbours that share an edge stay flush: no gap, no overlap, whatever the offset.
+  for (const y of [0, 0.25, 372.9531, -408.09, 1000.7]) {
+    for (const scale of [1, 1.5, 2, 2.625, 3]) {
+      const a = snapRectToDevice({ x: 0, y, width: 10, height: 500 }, scale);
+      const b = snapRectToDevice({ x: 0, y: y + 500, width: 10, height: 500 }, scale);
+      assert.equal(a.deviceY + a.deviceHeight, b.deviceY, `y ${y} at ${scale}x`);
+      assert.ok(Math.abs(a.y + a.height - b.y) < 1e-9);
+      assert.ok(Number.isInteger(a.y * scale) || Math.abs(a.y * scale - Math.round(a.y * scale)) < 1e-9);
+    }
+  }
+  // A rect thinner than half a device pixel can snap to nothing, as in a browser.
+  assert.equal(snapRectToDevice({ x: 0, y: 10.3, width: 5, height: 0.15 }, 2).deviceHeight, 0);
+  // No usable scale: the rect is left as it is.
+  assert.deepEqual(snapRectToDevice({ x: 0.3, y: 0.7, width: 2, height: 2 }, 0), {
+    x: 0.3,
+    y: 0.7,
+    width: 2,
+    height: 2,
+    deviceX: 0.3,
+    deviceY: 0.7,
+    deviceWidth: 2,
+    deviceHeight: 2,
+  });
 });
 
 // ---------------------------------------------------------------------------------------------

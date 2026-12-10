@@ -300,6 +300,16 @@ test("scenePainter places repeating background tiles on whole device pixels (no 
   assert.match(src, /ctx\.setTransform\(1, 0, 0, 1, snap\.x, snap\.y\)/);
 });
 
+test("scene capture places background bitmaps on whole device pixels (no blended rows between hard edges)", () => {
+  const src = read("src/engines/sceneCapture.ts");
+  const backgrounds = src.slice(src.indexOf("  private backgrounds("), src.indexOf("  private media("));
+  assert.match(backgrounds, /snapRectToDevice\(box, this\.scale\)/);
+  assert.match(backgrounds, /snapRectToDevice\(\s*\{ x: area\.x \+ c\.x/);
+  // The chunk is drawn at its snapped rect, not the element's fractional one.
+  assert.match(backgrounds, /rect: this\.norm\(cell, own\.scroller\)/);
+  assert.doesNotMatch(backgrounds, /rect: this\.norm\(\{ x: box\.x \+ c\.x/);
+});
+
 test("the content-path tab bar loupe is frosted like the bar it sits on, as on the SVG path", () => {
   const src = read("src/components/GlassTabBar.tsx");
   assert.match(src, /blurOverride: useContentPath \? config\.blur : 0,/);
