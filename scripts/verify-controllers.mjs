@@ -51,6 +51,8 @@ const webkitPath = [
 ].find((p) => p && existsSync(p));
 
 const hasControllers = existsSync(path.join(pkgRoot, "dist/controllers/index.js"));
+const hasStageController =
+  hasControllers && readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createStageController");
 if (!existsSync(path.join(pkgRoot, "dist/index.js"))) {
   console.error(`No build at ${pkgRoot}/dist. Run pnpm build:pkg first.`);
   process.exit(1);
@@ -320,11 +322,46 @@ async function runMode({ mode, engine, cycles }) {
       svg.remove();
       return;
     }
+    if (mode === "stage-controller") {
+      // The markup GlassStage renders for Tier 0, driven by the vanilla stage controller.
+      const stageEl = document.createElement("div");
+      stageEl.className = "lgw-stage";
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "lgw-svg-host");
+      svg.setAttribute("aria-hidden", "true");
+      const canvas = document.createElement("canvas");
+      canvas.className = "lgw-hic-canvas";
+      canvas.setAttribute("content", "drawable");
+      canvas.setAttribute("layoutsubtree", "");
+      const scene = document.createElement("div");
+      scene.className = "lgw-hic-scene";
+      scene.setAttribute("drawable", "");
+      scene.textContent = "Scene";
+      const chrome = document.createElement("div");
+      chrome.className = "lgw-hic-chrome";
+      chrome.setAttribute("drawable", "");
+      chrome.textContent = "Chrome";
+      canvas.append(scene, chrome);
+      stageEl.append(svg, canvas);
+      host.append(stageEl);
+      const s = controllers.createStageController(
+        stageEl,
+        { engine, fullscreen: false },
+        { svgHost: svg, hic: { canvas, scene, chrome } },
+      );
+      await frames(3);
+      mounted ??= { snapshot: window.__lgwLeaks(), diag: { tier: s.getDiagnostics().tier } };
+      s.destroy();
+      stageEl.remove();
+      return;
+    }
     const container = document.createElement("div");
     host.append(container);
     const rootApi = createRoot(container);
     const glass =
-      mode === "react-tabbar"
+      mode === "react-stage"
+        ? h("div", { style: { width: 220, height: 64 } }, "Scene")
+        : mode === "react-tabbar"
         ? h(lgw.GlassTabBar, {
             items: [
               { id: "a", label: "Home" },
@@ -343,7 +380,12 @@ async function runMode({ mode, engine, cycles }) {
           h(
             lgw.GlassStage,
             { fullscreen: false, engine },
-            h(lgw.GlassStage.Chrome, null, h(React.Profiler, { id: "glass", onRender }, glass)),
+            mode === "react-stage"
+              ? [
+                  h(React.Profiler, { id: "glass", onRender, key: "scene" }, glass),
+                  h(lgw.GlassStage.Chrome, { key: "chrome" }, h("span", null, "Chrome")),
+                ]
+              : h(lgw.GlassStage.Chrome, null, h(React.Profiler, { id: "glass", onRender }, glass)),
           ),
         ),
       ),
@@ -368,6 +410,7 @@ async function runMode({ mode, engine, cycles }) {
   return { baseline, after, mounted, ms, commitsPerMount };
 }
 
+const STAGE_ENGINES = ["auto", "html-in-canvas", "svg-backdrop", "svg-content", "gpu-scene"];
 const modes = [
   ...(hasControllers
     ? [
@@ -378,6 +421,10 @@ const modes = [
   { mode: "react-surface", engine: "auto" },
   { mode: "react-surface", engine: "gpu-scene" },
   { mode: "react-tabbar", engine: "auto" },
+  // Stage only (F-1.2): GlassStage with no glass in it, per tier. On Chrome, auto and
+  // html-in-canvas are Tier 0 (HicStage); WebKit and Firefox resolve them to Tier 2.
+  ...STAGE_ENGINES.map((engine) => ({ mode: "react-stage", engine })),
+  ...(hasStageController ? STAGE_ENGINES.map((engine) => ({ mode: "stage-controller", engine })) : []),
 ];
 
 const launchers = {
@@ -416,6 +463,14 @@ for (const engineName of engines) {
     let parity = "";
     if (m.mode === "controller") {
       creationOk = newGl === 0 && newWorkers === 0;
+    } else if (m.mode === "stage-controller") {
+      // Same WebGL contexts per cycle as the React GlassStage in this run (Tier 0 makes one per
+      // mount on both), no Workers, and the same tier.
+      const react = report.results.find(
+        (x) => x.engine === engineName && x.mode === "react-stage" && x.engineOption === m.engine,
+      );
+      creationOk = newWorkers === 0 && react !== undefined && newGl === react.newGl;
+      parity = `, React GlassStage in this run: contexts ${react?.newGl}, tier ${r.mounted.diag?.tier}`;
     } else if (ref) {
       const mountedSame =
         JSON.stringify(steady(ref.mounted.snapshot)) === JSON.stringify(steady(r.mounted.snapshot));
