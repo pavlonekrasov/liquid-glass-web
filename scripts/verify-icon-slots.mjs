@@ -29,6 +29,16 @@ const base = (process.env.BASE_URL ?? "http://127.0.0.1:3000").replace(/\/$/, ""
 const out = path.resolve(process.env.VERIFY_OUTPUT ?? "dist/verify-icon-slots");
 mkdirSync(out, { recursive: true });
 
+/**
+ * Open the lab and wait for its own readiness signals, not "networkidle": the lab keeps a blob
+ * script and a Google Fonts file in flight for ~10 s locally and never went idle within 30 s on CI.
+ */
+async function openLab(page, query) {
+  await page.goto(`${base}/lab?${query}`, { waitUntil: "load" });
+  await page.waitForSelector(".lgw-tabbar .lgw-tab__icon svg.lgw-icon");
+  await page.evaluate(() => Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 5000))]));
+}
+
 const webkitPath = [
   process.env.WEBKIT_PATH,
   "C:/Users/Asus/AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Local/ms-playwright/webkit-2370/Playwright.exe",
@@ -213,8 +223,7 @@ async function verifyLab(engine, browser) {
     if (m.type() === "error") errors.push(m.text());
   });
 
-  await page.goto(`${base}/lab?backdrop=grid&paused=1&parked=1&icons=gradient`, { waitUntil: "networkidle" });
-  await page.waitForSelector(".lgw-tabbar .lgw-tab__icon svg.lgw-icon");
+  await openLab(page, "backdrop=grid&paused=1&parked=1&icons=gradient");
   await page.evaluate(() =>
     Array.from(document.querySelectorAll(".lab-bar button"))
       .find((b) => b.textContent?.includes("Hide controls"))
@@ -300,8 +309,7 @@ async function verifyLab(engine, browser) {
   );
 
   // Swap: unparked, tap "Saved". The bar and ghost must agree on the next frame, then go idle.
-  await page.goto(`${base}/lab?backdrop=grid&paused=1&icons=gradient`, { waitUntil: "networkidle" });
-  await page.waitForSelector(".lgw-tabbar .lgw-tab__icon svg.lgw-icon");
+  await openLab(page, "backdrop=grid&paused=1&icons=gradient");
   await page.waitForTimeout(700);
   const swap = await page.evaluate(async () => {
     const colours = (root) =>
