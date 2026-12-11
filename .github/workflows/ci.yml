@@ -1,0 +1,73 @@
+name: CI
+
+# Every branch gets CI, not only main: a push to any branch runs it, and so does every pull
+# request whatever its base, so stacked PRs show checks too. Guarded by
+# packages/liquid-glass-web/tests/ci-contract.test.mjs (AGENTS.md, "CI on every branch").
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Typecheck, lint, unit tests, publint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The site and the tests import the package by name, which resolves to dist/.
+      - run: pnpm build:pkg
+      - run: pnpm typecheck
+      - run: pnpm lint
+      # The private docs UI isn't in the repo, so its export checks skip here.
+      - run: pnpm test
+      - run: pnpm publint
+
+  browsers:
+    name: Icon slots in Chrome, WebKit and Firefox
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Playwright's own Firefox. Locally the scripts default to the system Firefox (moz-firefox).
+      FIREFOX_CHANNEL: ""
+      BASE_URL: http://127.0.0.1:3010
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The runner image has Google Chrome for the "chrome" channel; this adds WebKit and Firefox.
+      - run: pnpm exec playwright install --with-deps chromium webkit firefox
+      # verify-icon-slots runs WebKit only when it's told where it is.
+      - run: echo "WEBKIT_PATH=$(node -p 'require("playwright").webkit.executablePath()')" >> "$GITHUB_ENV"
+      - run: pnpm build
+      - name: Serve the built site
+        run: |
+          node scripts/serve-prod.mjs --port 3010 > serve.log 2>&1 &
+          curl -sf -o /dev/null --retry 30 --retry-connrefused --retry-delay 1 "$BASE_URL/lab"
+      - run: pnpm verify:icons
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-output
+          path: |
+            dist/verify-icon-slots
+            serve.log
+          if-no-files-found: ignore
