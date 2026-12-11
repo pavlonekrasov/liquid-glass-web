@@ -1,6 +1,3 @@
-"use client";
-
-import { useEffect, useRef, useState, type RefObject } from "react";
 import { canMirrorBackdrop, paddedMirrorBox, type Box } from "../core/backdrop.ts";
 import type { GlassShapeProfile } from "../core/optics.ts";
 import {
@@ -678,7 +675,11 @@ function runTick(now: number, isMidpoint: boolean) {
   }
 }
 
-function attachMirror(
+/**
+ * Adds one glass element to the batched mirror loop. Internal to the package: `useBackdropMirror`
+ * and `createBackdropMirrorController` (`./controllers`) are the public ways in.
+ */
+export function attachMirror(
   glass: HTMLElement,
   initialOptics: BackdropMirrorOptics,
   onState: (next: BackdropMirrorState) => void,
@@ -951,42 +952,4 @@ export function renderUnionBackdropMirror(
     sourceSig,
   );
   return outcome === "ok";
-}
-
-/**
- * Gives Tier 2 glass (`svg-content`: Safari, every iOS browser, Firefox) real GPU
- * glass refraction of whatever sits behind it — automatic `.lgw-scene` DOM/CSS/SVG/media
- * AND opt-in `data-lgw-backdrop` media. Does nothing in Chromium (Tier 0/1).
- */
-export function useBackdropMirror(
-  elRef: RefObject<HTMLElement | null>,
-  eligible: boolean,
-  optics: BackdropMirrorOptics,
-  allowOnChromium = false,
-): BackdropMirrorState {
-  const [state, setState] = useState<BackdropMirrorState>({
-    active: false,
-    needsSvgFilter: false,
-  });
-  const handleRef = useRef<ReturnType<typeof attachMirror> | null>(null);
-  const opticsRef = useRef(optics);
-  opticsRef.current = optics;
-
-  useEffect(() => {
-    const el = elRef.current;
-    if (!el || !eligible || (!allowOnChromium && detectChromiumSvgBackdrop())) return;
-    const handle = attachMirror(el, opticsRef.current, setState);
-    handleRef.current = handle;
-    return () => {
-      handle.detach();
-      handleRef.current = null;
-      setState({ active: false, needsSvgFilter: false });
-    };
-  }, [elRef, eligible, allowOnChromium]);
-
-  useEffect(() => {
-    handleRef.current?.updateOptics(optics);
-  }, [optics]);
-
-  return eligible ? state : { active: false, needsSvgFilter: false };
 }

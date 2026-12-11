@@ -110,7 +110,7 @@ test("GlassStage marks interactive and adaptiveContrast as explicit props and ke
 });
 
 test("useLiquidGlass and GlassSurface re-measure corner radius when border-radius changes without resizing", () => {
-  const hookSrc = read(path.join(pkgRoot, "src/engines/useLiquidGlass.ts"));
+  const hookSrc = read(path.join(pkgRoot, "src/controllers/glassController.ts"));
   assert.match(
     hookSrc,
     /new MutationObserver/,
