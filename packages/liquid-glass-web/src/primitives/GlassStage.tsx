@@ -20,7 +20,7 @@ import type { GlassMaterialProps } from "../core/presets.ts";
 import type { ResolvedGlassTier } from "../engines/capabilities.ts";
 import { HicStage } from "../engines/HicStage.tsx";
 import { GlassStageContext, type GlassStageContextValue } from "./context.tsx";
-import { GlassStageControllerContext } from "./stageControllerContext.ts";
+import { GlassStageBaseConfigContext, GlassStageControllerContext } from "./stageControllerContext.ts";
 
 const CHROME_SLOT_SYMBOL = Symbol.for("liquid-glass-web.GlassStage.Chrome");
 
@@ -133,6 +133,7 @@ function GlassStageRoot({
     tier,
     capabilities,
     config: effectiveConfig,
+    baseConfig,
     hicBridge: activeBridge,
     useHic,
     legibility,
@@ -197,40 +198,42 @@ function GlassStageRoot({
 
   return (
     <GlassStageControllerContext.Provider value={stage}>
-      <GlassStageContext.Provider value={ctxValue}>
-        <div
-          ref={hostRef}
-          className={`lgw-stage${fullscreen ? " lgw-stage--fullscreen" : ""}${className ? ` ${className}` : ""}`}
-          style={style}
-          {...stageAttrs}
-        >
-          <svg ref={svgHostRef} className="lgw-svg-host" aria-hidden="true" focusable="false" />
+      <GlassStageBaseConfigContext.Provider value={baseConfig}>
+        <GlassStageContext.Provider value={ctxValue}>
+          <div
+            ref={hostRef}
+            className={`lgw-stage${fullscreen ? " lgw-stage--fullscreen" : ""}${className ? ` ${className}` : ""}`}
+            style={style}
+            {...stageAttrs}
+          >
+            <svg ref={svgHostRef} className="lgw-svg-host" aria-hidden="true" focusable="false" />
 
-          {useHic ? (
-            <HicStage
-              config={effectiveConfig}
-              bridge={stage.bridge}
-              continuousScene={continuousScene}
-              sceneKey={sceneKey}
-              sceneClassName={sceneClassName}
-              chromeClassName={chromeClassName}
-              onFallbackNeeded={handleFallbackNeeded}
-              sceneChildren={sceneNodes}
-              chromeChildren={chromeNodes}
-            />
-          ) : (
-            <>
-              <div
-                className={sceneClassName ? `lgw-scene ${sceneClassName}` : "lgw-scene"}
-                data-lgw-scroll-container="true"
-              >
-                {sceneNodes}
-              </div>
-              {chromeNodes}
-            </>
-          )}
-        </div>
-      </GlassStageContext.Provider>
+            {useHic ? (
+              <HicStage
+                config={effectiveConfig}
+                bridge={stage.bridge}
+                continuousScene={continuousScene}
+                sceneKey={sceneKey}
+                sceneClassName={sceneClassName}
+                chromeClassName={chromeClassName}
+                onFallbackNeeded={handleFallbackNeeded}
+                sceneChildren={sceneNodes}
+                chromeChildren={chromeNodes}
+              />
+            ) : (
+              <>
+                <div
+                  className={sceneClassName ? `lgw-scene ${sceneClassName}` : "lgw-scene"}
+                  data-lgw-scroll-container="true"
+                >
+                  {sceneNodes}
+                </div>
+                {chromeNodes}
+              </>
+            )}
+          </div>
+        </GlassStageContext.Provider>
+      </GlassStageBaseConfigContext.Provider>
     </GlassStageControllerContext.Provider>
   );
 }

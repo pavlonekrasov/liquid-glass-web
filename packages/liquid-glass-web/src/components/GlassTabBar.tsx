@@ -60,6 +60,7 @@ import {
 import { paintTouchGlow } from "../engines/touchGlow.ts";
 import { useLiquidGlass, type LiquidGlassDiagnostics } from "../engines/useLiquidGlass.ts";
 import { useGlassContainer, useGlassStage } from "../primitives/context.tsx";
+import { useStageBaseConfig } from "../primitives/stageControllerContext.ts";
 import type { GlassIconDescriptor } from "../core/icon.ts";
 import { iconSlotContent } from "./iconSlot.ts";
 
@@ -170,6 +171,10 @@ export function GlassTabBar({
     items.findIndex((item) => item.id === value),
   );
 
+  // Resolve from the stage's own material, not `stage.config`: the stage hands the config synced
+  // below back as `stage.config`, and resolving on top of that never settles (a new object every
+  // round, and an rgba tint's alpha compounding). Outside a stage, the default context config.
+  const baseConfig = useStageBaseConfig() ?? stage.config;
   const config = useMemo(() => {
     const mergedOptics = activePill ? { ...optics, activePill } : optics;
     return resolveGlassConfig(
@@ -185,7 +190,7 @@ export function GlassTabBar({
         motion,
         optics: mergedOptics,
       },
-      stage.config,
+      baseConfig,
     );
   }, [
     variant,
@@ -199,7 +204,7 @@ export function GlassTabBar({
     motion,
     optics,
     activePill,
-    stage.config,
+    baseConfig,
   ]);
 
   const { syncStageConfig } = stage;
