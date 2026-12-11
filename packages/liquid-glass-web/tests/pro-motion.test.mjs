@@ -148,7 +148,7 @@ test("Phase 4 ProMotion contracts: default off, iOS detection, desynchronized pl
   const hostSrc = readFileSync(path.join(srcDir, "engines/renderHost.ts"), "utf8");
   const workerSrc = readFileSync(path.join(srcDir, "engines/worker/renderWorker.ts"), "utf8");
   const stageSrc = readFileSync(path.join(srcDir, "controllers/stageController.ts"), "utf8");
-  const containerSrc = readFileSync(path.join(srcDir, "primitives/GlassContainer.tsx"), "utf8");
+  const containerSrc = readFileSync(path.join(srcDir, "controllers/containerController.ts"), "utf8");
 
   assert.match(proSrc, /new MessageChannel\(\)/, "proMotion must use MessageChannel for phase-locked midpoint landing");
   assert.match(proSrc, /addEventListener\("touchstart"/, "proMotion must pre-lift ProMotion on touchstart");

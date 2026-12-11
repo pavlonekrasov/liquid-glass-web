@@ -26,8 +26,12 @@ function loadEsbuild() {
   return createRequire(tsupEntry)("esbuild");
 }
 
-const REACT_SPECIFIER = /^(react|react-dom|scheduler|framer-motion)(\/|$)|^motion\/react(\/|$)/;
-const REACT_PATH = /[\\/]node_modules[\\/](react|react-dom|scheduler|framer-motion)[\\/]|[\\/]motion[\\/]dist[\\/].*react/;
+// `motion` (the vanilla entry the controllers animate with) is `export * from "framer-motion/dom"`: the
+// React-free DOM build of the same engine. That one entry is allowed. The React build is not: no
+// `framer-motion` root or other subpath, no `motion/react`, and no module anywhere in the graph that
+// imports react, react-dom or scheduler (a React file of framer-motion would be caught there too).
+const REACT_SPECIFIER = /^(react|react-dom|scheduler)(\/|$)|^framer-motion(?!\/dom$)(\/|$)|^motion\/react(\/|$)/;
+const REACT_PATH = /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]|[\\/]motion[\\/]dist[\\/].*react/;
 
 /** Bundles `entry` with every import resolved, and returns what React-family modules it reached. */
 async function reactReach(entry, plugins = []) {
@@ -141,6 +145,8 @@ test("no DOM or window at import time: built ./controllers imports in bare Node 
     "createGlassController",
     "createHicStageController",
     "createStageController",
+    "createContainerController",
+    "createSurfaceController",
   ]) {
     assert.ok(esm.exports.includes(name), `./controllers exports ${name}`);
   }
@@ -190,6 +196,58 @@ test("GlassStage and HicStage are thin React callers of the L2 stage controllers
       assert.doesNotMatch(source, engineWork, `${name} keeps no engine work (${engineWork})`);
     }
   }
+});
+
+test("GlassContainer and GlassSurface are thin React callers of the L2 container and surface controllers", () => {
+  const container = read("src/primitives/GlassContainer.tsx");
+  assert.match(container, /createContainerController\(/, "GlassContainer creates a container controller");
+  const surface = read("src/primitives/GlassSurface.tsx");
+  assert.match(surface, /createSurfaceController\(/, "GlassSurface creates a surface controller");
+  for (const [name, source] of [
+    ["GlassContainer", container],
+    ["GlassSurface", surface],
+  ]) {
+    for (const engineWork of [
+      /addEventListener/,
+      /requestAnimationFrame/,
+      /setTimeout/,
+      /new ResizeObserver/,
+      /new MutationObserver/,
+      /getBoundingClientRect/,
+      /getComputedStyle/,
+      /createElementNS/,
+      /getContext\(/,
+      /toDataURL/,
+      /createUnionWebGLRenderer/,
+      /renderUnionCapsulesBackdropMirror/,
+      /buildPolySmin/,
+      /onProMotionMidpoint/,
+      /resolveGlassConfig/,
+      /useLiquidGlass/,
+      /upsertSurface/,
+      /paintTouchGlow/,
+      /gelatinousPull/,
+      /glassDeformationForSize/,
+      /\banimate\(/,
+      /from "motion\/react"/,
+    ]) {
+      assert.doesNotMatch(source, engineWork, `${name} keeps no engine work (${engineWork})`);
+    }
+  }
+});
+
+test("spring guard: L2 controllers animate with vanilla motion, never motion/react", () => {
+  const files = readdirSync(CONTROLLER_SRC_DIR).filter((name) => name.endsWith(".ts"));
+  for (const name of files) {
+    const src = read(`src/controllers/${name}`);
+    assert.doesNotMatch(src, /from ["']motion\/react["']|from ["']framer-motion/, `${name} imports no React animation entry`);
+  }
+  const surfacePath = "src/controllers/surfaceController.ts";
+  assert.ok(existsSync(path.join(pkgRoot, surfacePath)), `${surfacePath} exists`);
+  const surface = read(surfacePath);
+  assert.match(surface, /import \{[^}]*\banimate\b[^}]*\} from "motion";/, "the surface springs come from vanilla motion");
+  assert.match(surface, /config\.motion\.springs\.micro/, "press glow and squash use the resolved micro spring");
+  assert.match(surface, /config\.motion\.springs\.interactive/, "release uses the resolved interactive spring");
 });
 
 test("the root entry keeps exactly its exports while hooks move into controllers", (t) => {

@@ -1,8 +1,8 @@
 // A small counted DOM for controller lifecycle tests in plain Node (G-F3 at unit level). It implements
 // only what the L2 controllers and the Tier 2 mirror orchestrator touch when they attach and detach,
 // and it counts every long-lived resource they could leak: ResizeObserver and MutationObserver
-// targets, rAF handles, window/document/media-query listeners, GL context requests, SVG filters and
-// mirror canvases. Real engines run the same gate in scripts/verify-controllers.mjs.
+// targets, rAF handles, `window.setTimeout` timers, window/document/media-query listeners, GL context
+// requests, SVG filters and mirror canvases. Real engines run the same gate in scripts/verify-controllers.mjs.
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -193,6 +193,8 @@ export function installFakeDom({ userAgent = "Mozilla/5.0 (Windows NT 10.0) Appl
   const mutationObservers = new Set();
   const rafs = new Map();
   let nextRaf = 1;
+  const timeouts = new Map();
+  let nextTimeout = 1;
   const listeners = { window: new Map(), document: new Map() };
   const media = new Map();
   const mediaMatches = new Map();
@@ -284,6 +286,14 @@ export function installFakeDom({ userAgent = "Mozilla/5.0 (Windows NT 10.0) Appl
     location: { search: "", href: "http://127.0.0.1/" },
     matchMedia,
     getComputedStyle,
+    setTimeout(callback) {
+      const handle = nextTimeout++;
+      timeouts.set(handle, callback);
+      return handle;
+    },
+    clearTimeout(handle) {
+      timeouts.delete(handle);
+    },
   };
 
   class FakeResizeObserver {
@@ -402,6 +412,12 @@ export function installFakeDom({ userAgent = "Mozilla/5.0 (Windows NT 10.0) Appl
         for (const [, callback] of batch) callback(now);
       }
     },
+    /** Runs every pending `window.setTimeout` callback, in order, whatever its delay. */
+    timers() {
+      const batch = [...timeouts];
+      timeouts.clear();
+      for (const [, callback] of batch) callback();
+    },
     /** Lets queued microtasks (the controller's default flush) run. */
     settle() {
       return new Promise((resolve) => setImmediate(resolve));
@@ -422,6 +438,7 @@ export function installFakeDom({ userAgent = "Mozilla/5.0 (Windows NT 10.0) Appl
         mutationObservers: live(mutationObservers),
         mutationTargets: sum([...mutationObservers].map((o) => o.targets)),
         rafHandles: rafs.size,
+        timeouts: timeouts.size,
         windowListeners: listenerTotal(listeners.window),
         documentListeners: listenerTotal(listeners.document),
         mediaListeners: sum(media.values()),

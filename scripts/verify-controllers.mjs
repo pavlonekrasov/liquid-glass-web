@@ -19,6 +19,7 @@
 //   LGW_PACKAGE=path/to/packages/liquid-glass-web node scripts/verify-controllers.mjs   # another build
 //   BASELINE=path/to/report.json node scripts/verify-controllers.mjs                   # parity
 //   CYCLES=100 ENGINES=chrome,webkit,firefox node scripts/verify-controllers.mjs
+//   MODES=react-container,container-controller node scripts/verify-controllers.mjs   # some modes
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -53,6 +54,11 @@ const webkitPath = [
 const hasControllers = existsSync(path.join(pkgRoot, "dist/controllers/index.js"));
 const hasStageController =
   hasControllers && readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createStageController");
+const hasContainerController =
+  hasControllers &&
+  readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createContainerController");
+// Run only some modes (comma-separated names), e.g. MODES=react-container,container-controller.
+const onlyModes = process.env.MODES ? process.env.MODES.split(",").map((s) => s.trim()) : null;
 if (!existsSync(path.join(pkgRoot, "dist/index.js"))) {
   console.error(`No build at ${pkgRoot}/dist. Run pnpm build:pkg first.`);
   process.exit(1);
@@ -355,12 +361,110 @@ async function runMode({ mode, engine, cycles }) {
       stageEl.remove();
       return;
     }
+    if (mode === "container-controller" || mode === "surface-controller") {
+      // The vanilla stage (with GlassStage's Tier 0 markup), then a container with two surfaces, or
+      // one surface alone, in its chrome layer: the markup GlassContainer and GlassSurface render.
+      const stageEl = document.createElement("div");
+      stageEl.className = "lgw-stage";
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "lgw-svg-host");
+      svg.setAttribute("aria-hidden", "true");
+      const canvas = document.createElement("canvas");
+      canvas.className = "lgw-hic-canvas";
+      canvas.setAttribute("layoutsubtree", "");
+      const scene = document.createElement("div");
+      scene.className = "lgw-hic-scene";
+      scene.textContent = "Scene";
+      const chrome = document.createElement("div");
+      chrome.className = "lgw-hic-chrome";
+      canvas.append(scene, chrome);
+      stageEl.append(svg, canvas);
+      host.append(stageEl);
+      const s = controllers.createStageController(
+        stageEl,
+        { engine, fullscreen: false },
+        { svgHost: svg, hic: { canvas, scene, chrome } },
+      );
+      // Off Tier 0 a canvas's children get no layout: GlassStage renders its chrome outside the
+      // canvas there, and so does a vanilla host.
+      if (s.getDiagnostics().tier !== "html-in-canvas") stageEl.append(chrome);
+      const surfaceEl = (label) => {
+        const el = document.createElement("div");
+        el.className = "lgw-glass-surface";
+        el.style.cssText = "width:110px;height:48px";
+        const glow = document.createElement("span");
+        glow.className = "lgw-touch-glow";
+        glow.setAttribute("aria-hidden", "true");
+        el.append(glow, label);
+        return { el, glow };
+      };
+      let c = null;
+      let parent = chrome;
+      if (mode === "container-controller") {
+        const containerEl = document.createElement("div");
+        containerEl.className = "lgw-container";
+        containerEl.style.cssText = "display:flex;gap:8px;width:240px";
+        const maskSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        maskSvg.setAttribute("class", "lgw-svg-host");
+        const mask = document.createElementNS("http://www.w3.org/2000/svg", "mask");
+        const maskPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        maskPath.setAttribute("fill", "#fff");
+        mask.append(maskPath);
+        maskSvg.append(mask);
+        const unionWrap = document.createElement("div");
+        unionWrap.className = "lgw-container__union";
+        unionWrap.style.display = "none";
+        const unionBackdrop = document.createElement("div");
+        unionBackdrop.className = "lgw-container__union-backdrop";
+        const unionMirror = document.createElement("canvas");
+        unionMirror.className = "lgw-container__union-mirror";
+        unionMirror.hidden = true;
+        const surfaceCanvas = document.createElement("canvas");
+        surfaceCanvas.className = "lgw-container__union-surface lgw-container__union-optics";
+        unionWrap.append(unionBackdrop, unionMirror, surfaceCanvas);
+        containerEl.append(maskSvg, unionWrap);
+        chrome.append(containerEl);
+        c = controllers.createContainerController(
+          { container: containerEl, maskSvg, mask, maskPath, unionWrap, unionBackdrop, unionMirror, surfaceCanvas },
+          s,
+          { id: "dock" },
+        );
+        parent = containerEl;
+      }
+      const glasses = (mode === "container-controller" ? ["A", "B"] : ["Glass"]).map((label) => {
+        const { el, glow } = surfaceEl(label);
+        parent.append(el);
+        return controllers.createSurfaceController(el, s, c, {}, { glow });
+      });
+      await frames(3);
+      // When Tier 0 falls back (Chrome: texture verify), React's GlassStage remounts its chrome
+      // outside the canvas; a vanilla host moves it out.
+      if (s.getDiagnostics().tier !== "html-in-canvas" && chrome.parentNode === canvas) stageEl.append(chrome);
+      // No stage subscription yet (F-2): a vanilla host passes the stage's settled tier down.
+      c?.update({});
+      for (const g of glasses) g.update({});
+      await frames(3);
+      mounted ??= {
+        snapshot: window.__lgwLeaks(),
+        diag: { tier: s.getDiagnostics().tier, fused: c?.getDiagnostics().fused ?? null },
+      };
+      for (const g of glasses) g.destroy();
+      c?.destroy();
+      s.destroy();
+      stageEl.remove();
+      return;
+    }
     const container = document.createElement("div");
     host.append(container);
     const rootApi = createRoot(container);
     const glass =
       mode === "react-stage"
         ? h("div", { style: { width: 220, height: 64 } }, "Scene")
+        : mode === "react-container"
+        ? h(lgw.GlassContainer, { id: "dock", style: { display: "flex", gap: 8, width: 240 } }, [
+            h(lgw.GlassSurface, { key: "a", style: { width: 110, height: 48 } }, "A"),
+            h(lgw.GlassSurface, { key: "b", style: { width: 110, height: 48 } }, "B"),
+          ])
         : mode === "react-tabbar"
         ? h(lgw.GlassTabBar, {
             items: [
@@ -421,6 +525,16 @@ const modes = [
   { mode: "react-surface", engine: "auto" },
   { mode: "react-surface", engine: "gpu-scene" },
   { mode: "react-tabbar", engine: "auto" },
+  // Container and surface (F-1.3): GlassStage + GlassContainer with two GlassSurfaces, and
+  // GlassStage + one GlassSurface, per tier (react-surface auto and gpu-scene are above).
+  ...STAGE_ENGINES.map((engine) => ({ mode: "react-container", engine })),
+  ...["html-in-canvas", "svg-backdrop", "svg-content"].map((engine) => ({ mode: "react-surface", engine })),
+  ...(hasContainerController
+    ? STAGE_ENGINES.flatMap((engine) => [
+        { mode: "container-controller", engine },
+        { mode: "surface-controller", engine },
+      ])
+    : []),
   // Stage only (F-1.2): GlassStage with no glass in it, per tier. On Chrome, auto and
   // html-in-canvas are Tier 0 (HicStage); WebKit and Firefox resolve them to Tier 2.
   ...STAGE_ENGINES.map((engine) => ({ mode: "react-stage", engine })),
@@ -442,6 +556,7 @@ for (const engineName of engines) {
   const browser = await launchers[engineName]();
   const version = browser.version();
   for (const m of modes) {
+    if (onlyModes && !onlyModes.includes(m.mode)) continue;
     const page = await browser.newPage({ viewport: { width: 900, height: 600 }, deviceScaleFactor: 2 });
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e)));
@@ -471,6 +586,16 @@ for (const engineName of engines) {
       );
       creationOk = newWorkers === 0 && react !== undefined && newGl === react.newGl;
       parity = `, React GlassStage in this run: contexts ${react?.newGl}, tier ${r.mounted.diag?.tier}`;
+    } else if (m.mode === "container-controller" || m.mode === "surface-controller") {
+      // The vanilla stage never remounts its children when Tier 0 falls back (React does), so its
+      // WebGL requests per cycle can differ from React's. They must be the same every cycle (no
+      // context piles up), with no Worker; React's count in this run is shown beside it.
+      const reactMode = m.mode === "container-controller" ? "react-container" : "react-surface";
+      const react = report.results.find(
+        (x) => x.engine === engineName && x.mode === reactMode && x.engineOption === m.engine,
+      );
+      creationOk = newWorkers === 0 && newGl % cycles === 0;
+      parity = `, contexts per cycle ${newGl / cycles} (React ${reactMode} in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}, fused ${r.mounted.diag?.fused}`;
     } else if (ref) {
       const mountedSame =
         JSON.stringify(steady(ref.mounted.snapshot)) === JSON.stringify(steady(r.mounted.snapshot));
@@ -480,6 +605,10 @@ for (const engineName of engines) {
         console.log("  mounted (baseline build)", JSON.stringify(steady(ref.mounted.snapshot)));
         console.log("  mounted (this build)    ", JSON.stringify(steady(r.mounted.snapshot)));
       }
+    } else if (baselineReport) {
+      // With BASELINE every React mode must have its counterpart there: parity is required.
+      creationOk = false;
+      parity = ", no matching mode in BASELINE (run this script on the baseline build too)";
     } else {
       creationOk = newWorkers === 0;
       if (newGl) parity = " (GlassStage Tier 0 context per mount; pass BASELINE to check parity)";
