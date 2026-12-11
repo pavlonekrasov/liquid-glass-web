@@ -45,6 +45,9 @@ jobs:
       # Playwright's own Firefox. Locally the scripts default to the system Firefox (moz-firefox).
       FIREFOX_CHANNEL: ""
       BASE_URL: http://127.0.0.1:3010
+      # No GPU on the runner: Chrome draws Tier 0 in software and its first /lab load takes 45 to
+      # 49 s, past the scripts' 30 s default. Locally the default stays 30 s.
+      VERIFY_TIMEOUT_MS: "120000"
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

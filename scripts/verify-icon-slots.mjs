@@ -27,6 +27,9 @@ import { svgXssPayloads } from "../packages/liquid-glass-web/tests/fixtures/svg-
 
 const base = (process.env.BASE_URL ?? "http://127.0.0.1:3000").replace(/\/$/, "");
 const out = path.resolve(process.env.VERIFY_OUTPUT ?? "dist/verify-icon-slots");
+// Playwright's 30 s default fits a desktop GPU. A CI runner has none, so Chrome draws Tier 0 in
+// software: its first /lab load took 45 to 49 s there and timed out in 3 of 6 runs. CI sets this.
+const timeout = Number(process.env.VERIFY_TIMEOUT_MS ?? 30_000);
 mkdirSync(out, { recursive: true });
 
 const webkitPath = [
@@ -138,6 +141,7 @@ const waitFrames = (page, n) =>
 // ---- G-I1 ------------------------------------------------------------------------------------------
 async function verifySanitizer(engine, browser) {
   const page = await browser.newPage();
+  page.setDefaultTimeout(timeout);
   const requests = [];
   let dialogs = 0;
   page.on("dialog", (d) => {
@@ -186,6 +190,7 @@ async function verifySanitizer(engine, browser) {
 // ---- W12 -------------------------------------------------------------------------------------------
 async function maskSharpness(browser) {
   const ctx = await browser.newContext({ viewport: { width: 200, height: 120 }, deviceScaleFactor: 3 });
+  ctx.setDefaultTimeout(timeout);
   const page = await ctx.newPage();
   const d = ["M4 20 20 4", "M4 4h16v16H4z", "M12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12z"];
   const inline = renderGlassIconToString({ kind: "path", d, strokeWidth: 1.5 }, { size: 20 });
@@ -206,6 +211,7 @@ async function maskSharpness(browser) {
 // ---- G-I2, swap, slider icons ------------------------------------------------------------------------
 async function verifyLab(engine, browser) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 });
+  ctx.setDefaultTimeout(timeout);
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
