@@ -147,6 +147,7 @@ test("no DOM or window at import time: built ./controllers imports in bare Node 
     "createStageController",
     "createContainerController",
     "createSurfaceController",
+    "createSwitchController",
   ]) {
     assert.ok(esm.exports.includes(name), `./controllers exports ${name}`);
   }
@@ -236,6 +237,32 @@ test("GlassContainer and GlassSurface are thin React callers of the L2 container
   }
 });
 
+test("GlassSwitch is a thin React caller of the L2 switch controller", () => {
+  const source = read("src/components/GlassSwitch.tsx");
+  assert.match(source, /createSwitchController\(/, "GlassSwitch creates a switch controller");
+  for (const engineWork of [
+    /addEventListener/,
+    /requestAnimationFrame/,
+    /setTimeout/,
+    /setPointerCapture/,
+    /getBoundingClientRect/,
+    /performance\.now/,
+    /resolveGlassConfig/,
+    /useLiquidGlass/,
+    /upsertSurface/,
+    /upsertLoupe/,
+    /paintTouchGlow/,
+    /glassDeformationForSize/,
+    /decideSwitchRelease/,
+    /rubberband/,
+    /\.style\./,
+    /\banimate\(/,
+    /from "motion\/react"/,
+  ]) {
+    assert.doesNotMatch(source, engineWork, `GlassSwitch keeps no engine work (${engineWork})`);
+  }
+});
+
 test("spring guard: L2 controllers animate with vanilla motion, never motion/react", () => {
   const files = readdirSync(CONTROLLER_SRC_DIR).filter((name) => name.endsWith(".ts"));
   for (const name of files) {
@@ -248,6 +275,11 @@ test("spring guard: L2 controllers animate with vanilla motion, never motion/rea
   assert.match(surface, /import \{[^}]*\banimate\b[^}]*\} from "motion";/, "the surface springs come from vanilla motion");
   assert.match(surface, /config\.motion\.springs\.micro/, "press glow and squash use the resolved micro spring");
   assert.match(surface, /config\.motion\.springs\.interactive/, "release uses the resolved interactive spring");
+  const switchSrc = read("src/controllers/switchController.ts");
+  assert.match(switchSrc, /import \{[^}]*\banimate\b[^}]*\} from "motion";/, "the switch springs come from vanilla motion");
+  for (const spring of ["micro", "loupeLift", "snappy", "interactive", "loupeSettle"]) {
+    assert.match(switchSrc, new RegExp(`springs\\.${spring}\\b`), `the switch reads the resolved ${spring} spring`);
+  }
 });
 
 test("the root entry keeps exactly its exports while hooks move into controllers", (t) => {

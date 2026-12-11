@@ -78,3 +78,39 @@ test("vanilla motion animate draws the same spring curves as motion/react (60 fr
     }
   }
 });
+
+// F-1.4: every spring GlassSwitch starts, with the exact options it passes: the five presets it
+// reads, the tap flight and the release settle with the incoming velocity it adds, over its own
+// ranges (thumb centre 21 <-> 43 px, lift 0 <-> 1, stretch back to 1, glow 0 <-> 1).
+function switchSprings() {
+  const out = [];
+  const sets = [["default", resolveGlassMotion()]];
+  for (const preset of ["snappy", "smooth", "bouncy"]) sets.push([preset, resolveGlassMotion({ preset })]);
+  for (const [name, motion] of sets) {
+    const s = motion.springs;
+    out.push([`${name}.micro (touch glow)`, s.micro, [[0, 1], [1, 0], [0.4, 0]]]);
+    out.push([`${name}.loupeLift (press)`, s.loupeLift, [[0, 1], [0.35, 1]]]);
+    out.push([`${name}.loupeSettle (release)`, s.loupeSettle, [[1, 0], [0.6, 0]]]);
+    out.push([`${name}.snappy (thumb, stretch)`, s.snappy, [[21, 43], [43, 21], [1.08, 1], [0.94, 1]]]);
+    for (const velocity of [-900, -120, 120, 900]) {
+      out.push([`${name}.snappy + velocity ${velocity} (tap flight)`, { ...s.snappy, velocity }, [[21, 43], [43, 21]]]);
+      out.push([`${name}.interactive + velocity ${velocity} (drag release)`, { ...s.interactive, velocity }, [[47.5, 43], [30, 21], [30, 43]]]);
+    }
+  }
+  return out;
+}
+
+test("GlassSwitch springs: vanilla motion matches motion/react on every switch spring (60 frames, max delta 0)", async () => {
+  const springs = switchSprings();
+  assert.equal(springs.length, 4 * (4 + 8), `sampled ${springs.length} switch springs`);
+  for (const [name, spring, ranges] of springs) {
+    for (const [from, to] of ranges) {
+      const a = await sampleCurve(vanilla.animate, spring, from, to);
+      const b = await sampleCurve(react.animate, spring, from, to);
+      assert.ok(a.length >= 2, `${name} produced frames`);
+      assert.equal(a.length, b.length, `${name} ${from}->${to}: same number of frames`);
+      const maxDelta = Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+      assert.equal(maxDelta, 0, `${name} ${from}->${to}: max delta ${maxDelta}`);
+    }
+  }
+});
