@@ -159,7 +159,7 @@ test("switch (vanilla, Tier 1): paints GlassSwitch's rest pose, bakes the loupe,
   assert.equal(n.thumb.style.transform, THUMB_OFF);
   assert.equal(n.thumb.style.opacity, "1.000");
   assert.equal(n.trackFill.style.opacity, "0.000");
-  assert.equal(n.ghostTrack.style.marginLeft, "", "Tier 1: no content path, the ghost is never written");
+  assert.equal(n.ghostTrack.style.marginLeft, undefined, "Tier 1: no content path, the ghost is never written");
   await settleAll();
   const diag = sw.getDiagnostics();
   assert.equal(diag.useHic, false);
@@ -280,6 +280,7 @@ test("switch on Tier 0: the track and the loupe go to the stage's bridge and lea
     await dom.settle();
     assert.equal(stage.getDiagnostics().tier, "html-in-canvas");
     const n = switchMarkup(host);
+    const stageResize = dom.resources().windowListeners["resize|false"] ?? 0;
     const sw = controllers.createSwitchController(n, stage, { checked: true, onCheckedChange() {} }, { instanceId: ":r3:" });
     await settleAll();
     const [track] = stage.bridge.getSurfaces();
@@ -296,7 +297,7 @@ test("switch on Tier 0: the track and the loupe go to the stage's bridge and lea
     assert.equal(loupe.nativeH, 38);
     assert.equal(loupe.alpha, 0);
     assert.equal(sw.getDiagnostics().glass, null, "no SVG bake on Tier 0");
-    assert.equal(dom.resources().windowListeners["resize|false"], 1, "Tier 0 re-paints on resize");
+    assert.equal(dom.resources().windowListeners["resize|false"] - stageResize, 1, "Tier 0 re-paints on resize");
     sw.destroy();
     assert.equal(stage.bridge.getSurfaces().length, 0);
     assert.equal(stage.bridge.getLoupes().length, 0);
@@ -324,7 +325,7 @@ test("switch under Reduce Motion: no lift, the thumb still moves on the snappy s
   await dom.settle();
   sw.update({ checked: true });
   frames(3);
-  assert.equal(n.loupe.style.opacity, "0", "Reduce Motion: the loupe never shows");
+  assert.equal(n.loupe.style.opacity, "0.000", "Reduce Motion: the loupe never shows");
   assert.equal(n.thumb.style.opacity, "1.000");
   const mid = Number(/translate3d\(([\d.]+)px/.exec(n.thumb.style.transform)[1]);
   assert.ok(mid > 21 && mid < 43, `the thumb moves, it does not jump (${mid})`);
@@ -343,6 +344,7 @@ test("switch (React host): render, layout and update split like GlassSwitch; Str
   await dom.settle();
   const stageView = stage.getDiagnostics();
   const n = switchMarkup(host);
+  drainFrames();
   const before = dom.resources();
   let flushes = 0;
   const opts = { checked: false, onCheckedChange() {}, stageView };

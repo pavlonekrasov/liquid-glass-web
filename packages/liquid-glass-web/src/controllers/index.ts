@@ -54,4 +54,14 @@ export {
   type SurfacePoint,
   type SurfaceSnapshot,
 } from "./surfaceController.ts";
+export {
+  createSwitchController,
+  type SwitchController,
+  type SwitchControllerHooks,
+  type SwitchControllerOptions,
+  type SwitchDiagnostics,
+  type SwitchNodes,
+  type SwitchPointer,
+  type SwitchSnapshot,
+} from "./switchController.ts";
 export { NO_CONTAINER_VIEW, NO_STAGE_VIEW, type ContainerView, type StageView } from "./views.ts";
