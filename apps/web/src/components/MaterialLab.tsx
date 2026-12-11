@@ -41,6 +41,14 @@ import {
 import { IconChoiceView } from "./IconChoiceView";
 import { iconsFolder, pickedIconsKey, readIcons, toTabItems } from "./iconDials";
 import {
+  FIXTURE_CHECK,
+  FIXTURE_CROSS,
+  FIXTURE_LOUD,
+  FIXTURE_QUIET,
+  FIXTURE_SEARCH,
+  FIXTURE_TABS,
+} from "@/lib/iconSlotFixture";
+import {
   DaylightFeedBackdrop,
   LiquidPlasmaBackdrop,
   OpticsGridBackdrop,
@@ -111,6 +119,8 @@ export function MaterialLab() {
   const [switchChecked, setSwitchChecked] = useState(true);
   const [sliderValue, setSliderValue] = useState(0.62);
   const [cleanView, setCleanView] = useState(false);
+  // ?icons=gradient: every icon slot drawn from descriptors (scripts/verify-icon-slots.mjs)
+  const [iconFixture, setIconFixture] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [resolvedTier, setResolvedTier] = useState<ResolvedGlassTier>("svg-backdrop");
   const [diag, setDiag] = useState<GlassTabBarDiagnostics | null>(null);
@@ -298,6 +308,7 @@ export function MaterialLab() {
     if (qPaused === "1" || qPaused === "true") ctrl.setValue("Scene.pause plasma", true);
     if (qParked === "1" || qParked === "true") ctrl.setValue("Scene.park loupe", true);
     if (qFused === "1" || qFused === "true") ctrl.setValue("Scene.fuse orb", true);
+    if (params.get("icons") === "gradient") setIconFixture(true);
     const validTintFormat = TINT_FORMATS.some((f) => f.value === qTintFormat)
       ? (qTintFormat as CssColorFormat)
       : null;
@@ -426,8 +437,8 @@ export function MaterialLab() {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- iconsKey is the value identity of `picked`
   const icons = useMemo(() => picked, [iconsKey]);
   const tabs = useMemo<readonly GlassTabItem[]>(
-    () => toTabItems(icons.tabs, icons.fillActiveIcons, 20),
-    [icons],
+    () => (iconFixture ? FIXTURE_TABS : toTabItems(icons.tabs, icons.fillActiveIcons, 20)),
+    [icons, iconFixture],
   );
 
   const ior = d.Optics["refractive index"];
@@ -658,8 +669,9 @@ export function MaterialLab() {
                 onClick={() => ctrl.setValue("Scene.fuse orb", !fuseOrb)}
                 aria-label={fuseOrb ? "Detach search orb" : "Fuse search orb with tab bar"}
                 title="Fuse with the tab bar (M)"
+                icon={iconFixture ? FIXTURE_SEARCH : undefined}
               >
-                <IconChoiceView choice={icons.orbIcon} size={20} />
+                {iconFixture ? undefined : <IconChoiceView choice={icons.orbIcon} size={20} />}
               </GlassOrb>
             </GlassContainer>
 
@@ -668,11 +680,16 @@ export function MaterialLab() {
                 checked={switchChecked}
                 onCheckedChange={setSwitchChecked}
                 aria-label="Demo switch"
+                onIcon={iconFixture ? FIXTURE_CHECK : undefined}
+                offIcon={iconFixture ? FIXTURE_CROSS : undefined}
               />
               <GlassSlider
                 value={sliderValue}
                 onValueChange={setSliderValue}
                 aria-label="Demo slider"
+                minIcon={iconFixture ? FIXTURE_QUIET : undefined}
+                maxIcon={iconFixture ? FIXTURE_LOUD : undefined}
+                onMaxIconClick={iconFixture ? () => {} : undefined}
               />
             </div>
           </div>

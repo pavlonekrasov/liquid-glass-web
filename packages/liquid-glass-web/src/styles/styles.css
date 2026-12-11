@@ -430,10 +430,78 @@
   line-height: 1;
 }
 
+/* Icon slots. A GlassIconDescriptor renders as .lgw-icon (an <svg>, or a masked <span> for
+   kind: "mask") and takes its size from --lgw-icon-size; set it on any ancestor to resize every
+   descriptor icon below it. React-node icons keep their own size. --lgw-icon-stroke sets the stroke
+   width of path icons that don't set one. */
+.lgw-icon {
+  flex-shrink: 0;
+}
+
+svg.lgw-icon[data-lgw-icon-stroke] {
+  stroke-width: var(--lgw-icon-stroke, 1.9);
+}
+
+.lgw-tab__icon > .lgw-icon {
+  width: var(--lgw-icon-size, 17px);
+  height: var(--lgw-icon-size, 17px);
+}
+
+.lgw-tabbar--icons .lgw-tab__icon > .lgw-icon {
+  width: var(--lgw-icon-size, 20px);
+  height: var(--lgw-icon-size, 20px);
+}
+
+.lgw-orb__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.lgw-orb__icon > .lgw-icon {
+  width: var(--lgw-icon-size, 20px);
+  height: var(--lgw-icon-size, 20px);
+}
+
+.lgw-button__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.lgw-button__icon > .lgw-icon {
+  width: var(--lgw-icon-size, 17px);
+  height: var(--lgw-icon-size, 17px);
+}
+
+.lgw-button--sm .lgw-button__icon > .lgw-icon {
+  width: var(--lgw-icon-size, 15px);
+  height: var(--lgw-icon-size, 15px);
+}
+
+.lgw-button--lg .lgw-button__icon > .lgw-icon {
+  width: var(--lgw-icon-size, 19px);
+  height: var(--lgw-icon-size, 19px);
+}
+
+.lgw-slider__icon > .lgw-icon,
+.lgw-slider__icon-glyph > .lgw-icon {
+  width: var(--lgw-icon-size, 17px);
+  height: var(--lgw-icon-size, 17px);
+}
+
+.lgw-switch__glyph > .lgw-icon {
+  width: var(--lgw-icon-size, 12px);
+  height: var(--lgw-icon-size, 12px);
+}
+
 /* Text color by polarity */
 [data-fg="dark"] .lgw-tab,
 [data-fg="dark"] .lgw-orb,
-[data-fg="dark"] .lgw-button {
+[data-fg="dark"] .lgw-button,
+[data-fg="dark"] .lgw-slider__icon {
   color: rgb(10 12 18 / 0.94);
   text-shadow: none;
 }
@@ -444,7 +512,8 @@
 
 [data-fg="light"] .lgw-tab,
 [data-fg="light"] .lgw-orb,
-[data-fg="light"] .lgw-button {
+[data-fg="light"] .lgw-button,
+[data-fg="light"] .lgw-slider__icon {
   color: rgb(255 255 255 / 0.94);
   text-shadow: 0 0.5px 1px rgb(0 0 0 / 0.18);
 }
@@ -740,6 +809,26 @@
   font-size: 0.9375rem;
 }
 
+/* Icon gap: 6px small, 8px medium and large (--lgw-btn-icon-gap overrides). Only buttons given
+   leadingIcon or trailingIcon carry these classes, so other buttons keep their 8px gap. */
+.lgw-button--has-icon {
+  gap: var(--lgw-btn-icon-gap, 8px);
+}
+
+.lgw-button--sm.lgw-button--has-icon {
+  gap: var(--lgw-btn-icon-gap, 6px);
+}
+
+/* Icon-only: square, at least the 44px hit area (52px at lg, matching its height). */
+.lgw-button--icon-only {
+  width: 44px;
+  padding: 0;
+}
+
+.lgw-button--lg.lgw-button--icon-only {
+  width: 52px;
+}
+
 /* GlassSwitch */
 
 .lgw-switch {
@@ -829,6 +918,33 @@
   opacity: 0;
 }
 
+/* onIcon / offIcon replace the bar and ring, in the same colours, with the same show/hide rule. */
+.lgw-switch__glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  transition: opacity 150ms ease;
+}
+
+.lgw-switch__glyph--on {
+  color: rgb(255 255 255 / 0.9);
+  opacity: 0;
+}
+
+.lgw-switch[aria-checked="true"] .lgw-switch__glyph--on {
+  opacity: 1;
+}
+
+.lgw-switch__glyph--off {
+  color: rgb(255 255 255 / 0.62);
+  opacity: 1;
+}
+
+.lgw-switch[aria-checked="true"] .lgw-switch__glyph--off {
+  opacity: 0;
+}
+
 .lgw-switch__thumb {
   position: absolute;
   left: 0;
@@ -897,6 +1013,48 @@
 }
 
 /* GlassSlider */
+
+/* minIcon / maxIcon: a row of [icon][slider][icon]. Each icon box is the 44px hit area, so making
+   an icon a button never moves anything. */
+.lgw-slider-control {
+  display: inline-flex;
+  align-items: center;
+}
+
+.lgw-slider__icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  line-height: 1;
+}
+
+button.lgw-slider__icon {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button.lgw-slider__icon:disabled {
+  cursor: default;
+}
+
+button.lgw-slider__icon:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -4px;
+}
+
+.lgw-slider__icon-glyph {
+  display: inline-flex;
+  line-height: 1;
+}
 
 .lgw-slider {
   position: relative;

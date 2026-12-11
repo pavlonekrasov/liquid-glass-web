@@ -60,11 +60,22 @@ import {
 import { paintTouchGlow } from "../engines/touchGlow.ts";
 import { useLiquidGlass, type LiquidGlassDiagnostics } from "../engines/useLiquidGlass.ts";
 import { useGlassContainer, useGlassStage } from "../primitives/context.tsx";
+import type { GlassIconDescriptor } from "../core/icon.ts";
+import { iconSlotContent } from "./iconSlot.ts";
 
 export interface GlassTabItem {
   readonly id: string;
   readonly label: string;
-  readonly icon?: ReactNode | ((active: boolean) => ReactNode);
+  /**
+   * A React node, a framework-neutral `GlassIconDescriptor`, or a function of the tab's active
+   * state that returns either.
+   */
+  readonly icon?:
+    | ReactNode
+    | GlassIconDescriptor
+    | ((active: boolean) => ReactNode | GlassIconDescriptor);
+  /** Shown in place of `icon` while the tab is active (a filled glyph, say). */
+  readonly activeIcon?: ReactNode | GlassIconDescriptor;
   readonly ariaLabel?: string;
 }
 
@@ -106,10 +117,13 @@ function buildLoupeCutoutMask(loupeW: number, loupeH: number): string {
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
-function renderTabIcon(icon: GlassTabItem["icon"], active: boolean): ReactNode {
-  if (!icon) return null;
-  return typeof icon === "function" ? icon(active) : icon;
+function tabIconContent(tab: GlassTabItem, active: boolean, idScope: string) {
+  const icon = active && tab.activeIcon !== undefined ? tab.activeIcon : tab.icon;
+  if (!icon) return { children: null };
+  return iconSlotContent(typeof icon === "function" ? icon(active) : icon, idScope);
 }
+
+const hasTabIcon = (tab: GlassTabItem) => tab.icon !== undefined || tab.activeIcon !== undefined;
 
 export function GlassTabBar({
   items,
@@ -1435,10 +1449,12 @@ export function GlassTabBar({
                   onChange(tab.id);
                 }}
               >
-                {size !== "text" && tab.icon !== undefined && (
-                  <span className="lgw-tab__icon" aria-hidden="true">
-                    {renderTabIcon(tab.icon, isActive)}
-                  </span>
+                {size !== "text" && hasTabIcon(tab) && (
+                  <span
+                    className="lgw-tab__icon"
+                    aria-hidden="true"
+                    {...tabIconContent(tab, isActive, `${instanceId}-${idx}`)}
+                  />
                 )}
                 {size !== "icons" && <span className="lgw-tab__label">{tab.label}</span>}
               </button>
@@ -1471,10 +1487,11 @@ export function GlassTabBar({
                         key={tab.id}
                         className={`lgw-tab${isActive ? " is-active" : ""}${isSolidPill && isActive ? " is-inverted" : ""}`}
                       >
-                        {size !== "text" && tab.icon !== undefined && (
-                          <span className="lgw-tab__icon">
-                            {renderTabIcon(tab.icon, isActive)}
-                          </span>
+                        {size !== "text" && hasTabIcon(tab) && (
+                          <span
+                            className="lgw-tab__icon"
+                            {...tabIconContent(tab, isActive, `${instanceId}-${idx}-ghost`)}
+                          />
                         )}
                         {size !== "icons" && <span className="lgw-tab__label">{tab.label}</span>}
                       </div>
