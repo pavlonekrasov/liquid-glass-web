@@ -20,3 +20,20 @@ export {
   type BackdropMirrorControllerOptions,
 } from "./backdropMirrorController.ts";
 export type { BackdropMirrorOptics, BackdropMirrorState } from "../engines/backdropMirror.ts";
+export {
+  createStageController,
+  type StageController,
+  type StageControllerHooks,
+  type StageControllerOptions,
+  type StageDiagnostics,
+  type StageSnapshot,
+} from "./stageController.ts";
+export {
+  createHicStageController,
+  type HicStageController,
+  type HicStageControllerOptions,
+  type HicStageDiagnostics,
+  type HicStageNodes,
+} from "./hicStageController.ts";
+export type { GlassCapabilities, ResolvedGlassTier } from "../engines/capabilities.ts";
+export type { HicGlassBridge } from "../engines/hicBridge.ts";

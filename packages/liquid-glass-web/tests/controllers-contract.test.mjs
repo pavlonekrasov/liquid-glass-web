@@ -136,7 +136,12 @@ test("no DOM or window at import time: built ./controllers imports in bare Node 
   assert.ok(esm.ok, esm.error);
   assert.ok(cjs.ok, cjs.error);
   assert.deepEqual(esm.exports, cjs.exports, "ESM and CJS export the same names");
-  for (const name of ["createBackdropMirrorController", "createGlassController"]) {
+  for (const name of [
+    "createBackdropMirrorController",
+    "createGlassController",
+    "createHicStageController",
+    "createStageController",
+  ]) {
     assert.ok(esm.exports.includes(name), `./controllers exports ${name}`);
   }
 });
@@ -158,6 +163,33 @@ test("useLiquidGlass and useBackdropMirror are thin React callers of the L2 cont
   assert.match(mirrorHook, /createBackdropMirrorController\(/, "useBackdropMirror creates a mirror controller");
   assert.doesNotMatch(mirrorHook, /attachMirror\(/, "useBackdropMirror leaves attaching to the controller");
   assert.doesNotMatch(read("src/engines/backdropMirror.ts"), /from "react"/, "the mirror orchestrator is React-free");
+});
+
+test("GlassStage and HicStage are thin React callers of the L2 stage controllers", () => {
+  const stage = read("src/primitives/GlassStage.tsx");
+  assert.match(stage, /createStageController\(/, "GlassStage creates a stage controller");
+  const hic = read("src/engines/HicStage.tsx");
+  assert.match(hic, /createHicStageController\(/, "HicStage creates a HicStage controller");
+  for (const [name, source] of [
+    ["GlassStage", stage],
+    ["HicStage", hic],
+  ]) {
+    for (const engineWork of [
+      /matchMedia/,
+      /addEventListener/,
+      /requestAnimationFrame/,
+      /getContext\(/,
+      /new ResizeObserver/,
+      /readGlassCapabilities/,
+      /resolveEngineTier/,
+      /resolveGlassConfig/,
+      /acquireProMotion120Hz/,
+      /createHicGlassBridge/,
+      /\bgl\./,
+    ]) {
+      assert.doesNotMatch(source, engineWork, `${name} keeps no engine work (${engineWork})`);
+    }
+  }
 });
 
 test("the root entry keeps exactly its exports while hooks move into controllers", (t) => {

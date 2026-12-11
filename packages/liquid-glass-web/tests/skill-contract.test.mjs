@@ -82,7 +82,7 @@ test("the optics table lists exactly the library's GlassOpticsOverride keys", ()
 
 test("the glass budget the skill quotes matches the code", () => {
   const shaders = read("../src/core/hicShaders.ts");
-  const stage = read("../src/primitives/GlassStage.tsx");
+  const stage = read("../src/controllers/stageController.ts");
   const surfaces = shaders.match(/MAX_HIC_SURFACES = (\d+)/)?.[1];
   const loupes = shaders.match(/MAX_HIC_LOUPES = (\d+)/)?.[1];
   const groups = stage.match(/Math\.min\((\d+), map\.size \+ 1\)/)?.[1];
