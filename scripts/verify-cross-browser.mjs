@@ -780,6 +780,11 @@ async function verifyChrome() {
           gpuSceneOptIn.hostStatus === "ready",
         JSON.stringify(gpuSceneOptIn),
       );
+      await verifyWorkerBootDeadlines(
+        "chrome-srgb",
+        browser,
+        `${base}/lab?engine=gpu-scene&backdrop=grid&paused=1`,
+      );
       await page
         .locator(".lgw-container")
         .first()
@@ -1322,6 +1327,80 @@ async function verifyTier0Legibility() {
   await browser.close();
 }
 
+// The render worker's ready deadline: a slow but live worker must still win (else every load
+// races a fixed timeout and lands on one of two render paths), and a worker that never answers
+// must still hand over to the main thread about as fast as before.
+async function verifyWorkerBootDeadlines(engineName, browser, url) {
+  const run = async (initScript, arg) => {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    if (initScript) await page.addInitScript(initScript, arg);
+    const t0 = Date.now();
+    await page.goto(url, { waitUntil: "domcontentloaded" });
+    await page
+      .waitForFunction(() => window.__lgwRenderHost && window.__lgwRenderHost.status() !== "starting", null, {
+        timeout: 20000,
+        polling: 50,
+      })
+      .catch(() => {});
+    const settledMs = Date.now() - t0;
+    await waitFrames(page, 12);
+    const meta = await page.evaluate(() => ({
+      kind: window.__lgwRenderHost?.kind() ?? null,
+      status: window.__lgwRenderHost?.status() ?? null,
+      barMode: document.querySelector(".lgw-tabbar")?.getAttribute("data-lgw-mirror-mode"),
+    }));
+    await ctx.close();
+    return { ...meta, settledMs, errors };
+  };
+  const plain = await run();
+  if (plain.status === "unsupported") {
+    check(engineName, "Worker boot deadlines (skipped: no worker here)", true, JSON.stringify(plain));
+    return;
+  }
+  // Hold the worker's "ready" reply 3 s, so it lands well past the old fixed 2.5 s deadline.
+  const slow = await run((delay) => {
+    const Base = window.Worker;
+    window.Worker = class extends Base {
+      set onmessage(fn) {
+        super.onmessage =
+          fn && ((e) => (e.data?.type === "ready" ? setTimeout(() => fn.call(this, e), delay) : fn.call(this, e)));
+      }
+      get onmessage() {
+        return super.onmessage;
+      }
+    };
+  }, 3000);
+  check(
+    engineName,
+    "Phase 3: a slow but live worker (ready 3 s late) still becomes the render host",
+    slow.kind === "worker" && slow.status === "ready" && slow.barMode === "webgl" && slow.errors.length === 0,
+    JSON.stringify(slow),
+  );
+  // A worker that never answers "start": the main thread must take over within the old 2.5 s.
+  const hung = await run(() => {
+    const Base = window.Worker;
+    window.Worker = class extends Base {
+      postMessage(message, transfer) {
+        if (message?.type === "start") return;
+        return super.postMessage(message, transfer);
+      }
+    };
+  });
+  check(
+    engineName,
+    "Phase 3: a worker that never answers falls back to the main thread within 4 s",
+    hung.kind === "local" &&
+      hung.status === "failed: timeout" &&
+      hung.settledMs < 4000 &&
+      hung.barMode === "webgl" &&
+      hung.errors.length === 0,
+    JSON.stringify(hung),
+  );
+}
+
 async function verifyTier2Engine(engineName, browser) {
   const ctx = await browser.newContext({
     viewport: { width: 1280, height: 820 },
@@ -1747,6 +1826,8 @@ async function verifyTier2Engine(engineName, browser) {
       fbErrors.length === 0,
     JSON.stringify({ ...fbMeta, fbBarMode, fbErrors }),
   );
+
+  await verifyWorkerBootDeadlines(engineName, browser, `${base}/lab?backdrop=grid&paused=1`);
 
   // G4: Simulated iOS 16 (no transferControlToOffscreen), visibilitychange resume (WebKit Bug 267291),
   // and WebGL2 context loss/restore recovery.

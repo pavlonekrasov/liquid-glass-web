@@ -88,6 +88,8 @@ export type ToWorker =
   | { readonly type: "scene-read"; readonly id: number; readonly mirror: string };
 
 export type FromWorker =
+  /** `start` arrived: the worker runs and is making its WebGL2 context. */
+  | { readonly type: "booting" }
   /** WebGL2 made, the lens program compiled and drawn once, read back: the worker can draw. */
   | { readonly type: "ready"; readonly ms: number; readonly maxTexture: number }
   | { readonly type: "failed"; readonly reason: string }

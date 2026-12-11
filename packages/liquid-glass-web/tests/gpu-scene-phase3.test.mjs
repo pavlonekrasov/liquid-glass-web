@@ -182,6 +182,11 @@ test("Phase 3 Dual-Host Worker & 8-shape contracts hold across source files", ()
   assert.match(workerHostSrc, /renderUnion\(/, "workerHost must route union rendering into the worker");
   assert.match(workerHostSrc, /lgwWorker/, "workerHost must keep explicit ?lgwWorker=0|1 override");
   assert.match(workerHostSrc, /fresh\.hidden\s*=\s*old\.hidden/, "SwitchingHost fallback must preserve hidden state");
+  // A fixed ready deadline near the worker's boot time made each load race between two render
+  // paths: only a worker that never answers "start" falls back on the short deadline.
+  assert.match(workerSrc, /post\(\{ type: "booting" \}\)/, "renderWorker must answer start with booting");
+  assert.match(workerHostSrc, /case "booting":[\s\S]{0,200}READY_TIMEOUT_MS/, "booting must re-arm the long ready deadline");
+  assert.match(workerHostSrc, /setTimeout\(\(\) => this\.fail\("timeout"\), BOOT_TIMEOUT_MS\)/, "start must arm the short boot deadline");
   assert.match(workerSrc, /case "scene-paint":/, "renderWorker must paint GPU scene targets inside the worker");
   assert.match(workerSrc, /case "union":/, "renderWorker must render fused unions inside the worker");
 
