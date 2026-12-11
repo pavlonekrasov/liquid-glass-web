@@ -280,6 +280,9 @@ export function GlassLayer({ children, chrome }${ts ? ": GlassLayerProps" : ""})
 `;
 }
 
+/** The lab draws its tab icons at this size (MaterialLab's LAB_TAB_ICON_STYLE). */
+const LAB_TAB_ICON_SIZE = 20;
+
 function sceneCode(c: ExportableLabConfig, ts: boolean): string {
   const imports = [
     `"use client";`,
@@ -297,14 +300,21 @@ function sceneCode(c: ExportableLabConfig, ts: boolean): string {
     ...(ts
       ? [`import type { GlassMaterialProps, GlassTabItem, ResolvedGlassTier } from "${PACKAGE_NAME}";`]
       : []),
+    `// Icons: any library works; these are Lucide (npm install lucide-react).`,
+    `import { Heart, House, Layers, Search } from "lucide-react";`,
     `import "${PACKAGE_NAME}/styles.css";`,
   ].join("\n");
 
+  // The lab's tabs and orb, with their Lucide twins. Each icon slot sizes its <svg>, so no size props.
   const tabsDecl = `const tabs${ts ? ": readonly GlassTabItem[]" : ""} = [
-  { id: "home", label: "Home" },
-  { id: "browse", label: "Browse" },
-  { id: "library", label: "Library" },
-];`;
+  { id: "home", label: "Home", icon: <House /> },
+  { id: "search", label: "Search", icon: <Search /> },
+  { id: "saved", label: "Saved", icon: <Heart /> },
+  { id: "library", label: "Library", icon: <Layers /> },
+];
+
+/** The lab draws tab icons at ${LAB_TAB_ICON_SIZE}px; the compact tab bar's own size is 17px. */
+const tabIconSize = { "--lgw-icon-size": "${LAB_TAB_ICON_SIZE}px" }${ts ? " as CSSProperties" : ""};`;
 
   const css = ts ? ": CSSProperties" : "";
   const layoutDecl = `/** Centers the controls at the bottom of the viewport, clear of the home indicator. */
@@ -360,17 +370,13 @@ export function Example({ children }${ts ? ": ExampleProps" : ""}) {
         <div style={overlayStyle(tier)}>
           <div style={dockStyle}>
             <GlassContainer id="nav" mergeRadius={${Math.round(c.mergeRadius)}}>
-              <GlassTabBar items={tabs} value={activeTab} onChange={setActiveTab} />
+              <GlassTabBar items={tabs} value={activeTab} onChange={setActiveTab} style={tabIconSize} />
               <GlassOrb
                 merged={orbFused}
                 onClick={() => setOrbFused((v) => !v)}
                 aria-label="Search"
-              >
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
-                  <circle cx="11" cy="11" r="7" />
-                  <path d="m20 20-3.5-3.5" />
-                </svg>
-              </GlassOrb>
+                icon={<Search />}
+              />
             </GlassContainer>
 
             <div style={rowStyle}>
@@ -537,9 +543,7 @@ const dock: CSSProperties = {
     <div style={dock}>
       <GlassContainer id="nav" mergeRadius={${mergeR}}>
         <GlassTabBar items={sections} value={current} onChange={navigate} />
-        <GlassOrb merged={searchOpen} onClick={toggleSearch} aria-label="Search">
-          <SearchIcon />
-        </GlassOrb>
+        <GlassOrb merged={searchOpen} onClick={toggleSearch} aria-label="Search" icon={<Search />} />
       </GlassContainer>
       <GlassSwitch checked={on} onCheckedChange={setOn} aria-label="…" />
       <GlassSlider value={level} onValueChange={setLevel} aria-label="…" />
@@ -551,6 +555,7 @@ const dock: CSSProperties = {
 \`\`\`
 
 - \`GlassTabBar\` items come from the app's routes, not placeholder tabs. Keep its labels and icons, and connect \`value\` and \`onChange\` to the router.
+- Icons come from the icon library the app already uses (lucide-react if it has none). Pass the icon element as is, with no size prop: each slot sizes its \`<svg>\` (17px in a tab, 20px in the orb). To change that, set \`--lgw-icon-size\` on the component.
 ${orbBullet}
 - Add \`GlassSwitch\` and \`GlassSlider\` only where the app has a real setting for them, and leave them out otherwise. Their thumbs turn to glass only while pressed or dragged, which is intended.
 - Where content scrolls under the bar, add \`GlassScrollEdge\` at that edge.`;

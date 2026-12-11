@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
 } from "react";
@@ -37,9 +38,11 @@ import { CopyCodeDrawer, type ExportableLabConfig } from "./CopyCodeDrawer";
 import {
   ArrowLeftIcon,
   GripIcon,
+  HeartIcon,
+  HomeIcon,
+  LayersIcon,
+  SearchIcon,
 } from "./Icons";
-import { IconChoiceView } from "./IconChoiceView";
-import { iconsFolder, pickedIconsKey, readIcons, toTabItems } from "./iconDials";
 import {
   FIXTURE_CHECK,
   FIXTURE_CROSS,
@@ -89,6 +92,8 @@ const TIER_LABEL: Record<ResolvedGlassTier, string> = {
 };
 
 const WIDE_QUERY = "(min-width: 821px)";
+
+const LAB_TAB_ICON_STYLE = { "--lgw-icon-size": "20px" } as CSSProperties;
 
 function subscribeWide(onChange: () => void) {
   const mq = window.matchMedia(WIDE_QUERY);
@@ -227,7 +232,6 @@ export function MaterialLab() {
         },
         "proMotion 120Hz": false,
       },
-      Icons: { _collapsed: true, ...iconsFolder(4, "icon") },
     },
     {
       id: "liquid-glass-material-lab",
@@ -430,15 +434,17 @@ export function MaterialLab() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Icons folder: picked icons and labels, memoised on their values so the tab bar keeps its layout
-  // until something actually changes.
-  const picked = readIcons(d.Icons);
-  const iconsKey = pickedIconsKey(picked);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- iconsKey is the value identity of `picked`
-  const icons = useMemo(() => picked, [iconsKey]);
   const tabs = useMemo<readonly GlassTabItem[]>(
-    () => (iconFixture ? FIXTURE_TABS : toTabItems(icons.tabs, icons.fillActiveIcons, 20)),
-    [icons, iconFixture],
+    () =>
+      iconFixture
+        ? FIXTURE_TABS
+        : [
+            { id: "home", label: "Home", icon: (a) => <HomeIcon size={20} filled={a} /> },
+            { id: "search", label: "Search", icon: () => <SearchIcon size={20} /> },
+            { id: "saved", label: "Saved", icon: (a) => <HeartIcon size={20} filled={a} /> },
+            { id: "library", label: "Library", icon: (a) => <LayersIcon size={20} filled={a} /> },
+          ],
+    [iconFixture],
   );
 
   const ior = d.Optics["refractive index"];
@@ -663,6 +669,8 @@ export function MaterialLab() {
                 }}
                 parkedLoupe={parkedLoupe}
                 onDiagnostics={setDiag}
+                // The lab draws its tab icons at 20px; the compact tab bar's icon slot is 17px.
+                style={iconFixture ? undefined : LAB_TAB_ICON_STYLE}
               />
               <GlassOrb
                 merged={fuseOrb}
@@ -671,7 +679,7 @@ export function MaterialLab() {
                 title="Fuse with the tab bar (M)"
                 icon={iconFixture ? FIXTURE_SEARCH : undefined}
               >
-                {iconFixture ? undefined : <IconChoiceView choice={icons.orbIcon} size={20} />}
+                {iconFixture ? undefined : <SearchIcon size={20} />}
               </GlassOrb>
             </GlassContainer>
 
