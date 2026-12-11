@@ -57,6 +57,17 @@ export default defineConfig([
   },
   {
     entry: {
+      "controllers/index": "src/controllers/index.ts",
+    },
+    format: ["esm", "cjs"],
+    dts: true,
+    sourcemap: true,
+    clean: false,
+    external: ["react", "react-dom", "motion", "motion/react"],
+    esbuildPlugins: [workerSource],
+  },
+  {
+    entry: {
       "core/index": "src/core/index.ts",
     },
     format: ["esm", "cjs"],

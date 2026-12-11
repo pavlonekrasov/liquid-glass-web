@@ -1,0 +1,80 @@
+// Phase F-1: L2 controllers animate with vanilla `motion` instead of `motion/react`. This proves the
+// switch is pixel-neutral before any spring moves: every spring the library resolves, driven frame by
+// frame on one manual clock, gives the same sampled curve from both entries (max delta 0).
+import assert from "node:assert/strict";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+// motion's frame loop picks requestAnimationFrame when it loads, so install a manual one first.
+const frames = [];
+globalThis.requestAnimationFrame = (callback) => frames.push(callback);
+globalThis.cancelAnimationFrame = () => {};
+// motion checks `instanceof HTMLElement` / `SVGElement` before trying WAAPI on a value.
+globalThis.HTMLElement ??= class {};
+globalThis.SVGElement ??= class {};
+
+const vanilla = await import("motion");
+const react = await import("motion/react");
+const { GLASS_SPRINGS, resolveGlassMotion } = await import(pathToFileURL(path.join(pkgRoot, "src/core/motion.ts")).href);
+
+vanilla.MotionGlobalConfig.useManualTiming = true;
+const FRAME_MS = 1000 / 60;
+let clock = 0;
+
+function runFrames(n) {
+  for (let i = 0; i < n; i++) {
+    clock += FRAME_MS;
+    vanilla.frameData.timestamp = clock;
+    for (const callback of frames.splice(0)) callback(clock);
+  }
+}
+
+/**
+ * Samples 60 frames of `animate(from, to, spring)`; a spring that settles early stops updating.
+ * motion caches its clock until the next microtask, so each run starts after one.
+ */
+async function sampleCurve(animate, spring, from = 0, to = 100) {
+  await new Promise((resolve) => setImmediate(resolve));
+  const values = [];
+  const controls = animate(from, to, { ...spring, onUpdate: (v) => values.push(v) });
+  runFrames(60);
+  controls.stop();
+  runFrames(2);
+  return values;
+}
+
+function everySpring() {
+  const out = Object.entries(GLASS_SPRINGS).map(([name, spring]) => [`GLASS_SPRINGS.${name}`, spring]);
+  for (const preset of ["snappy", "smooth", "bouncy"]) {
+    for (const [name, spring] of Object.entries(resolveGlassMotion({ preset }).springs)) {
+      out.push([`${preset}.${name}`, spring]);
+    }
+  }
+  return out;
+}
+
+test("motion and motion/react share one frame clock in this harness", () => {
+  assert.equal(vanilla.frameData, react.frameData);
+});
+
+test("vanilla motion animate draws the same spring curves as motion/react (60 frames, max delta 0)", async () => {
+  const springs = everySpring();
+  assert.ok(springs.length >= 20, `sampled ${springs.length} springs`);
+  for (const [name, spring] of springs) {
+    for (const [from, to] of [
+      [0, 100],
+      [1, 0.945],
+      [-12, 40],
+    ]) {
+      const a = await sampleCurve(vanilla.animate, spring, from, to);
+      const b = await sampleCurve(react.animate, spring, from, to);
+      assert.ok(a.length >= 2, `${name} produced frames`);
+      assert.equal(a.length, b.length, `${name} ${from}->${to}: same number of frames`);
+      const maxDelta = Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+      assert.equal(maxDelta, 0, `${name} ${from}->${to}: max delta ${maxDelta}`);
+    }
+  }
+});

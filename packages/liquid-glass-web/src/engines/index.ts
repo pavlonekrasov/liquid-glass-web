@@ -3,7 +3,17 @@ export * from "./webgl.ts";
 export * from "./hicBridge.ts";
 export * from "./HicStage.tsx";
 export * from "./backdropSampler.ts";
-export * from "./backdropMirror.ts";
+export {
+  attachUnionBackdropSurface,
+  detachUnionBackdropSurface,
+  notifyBackdropMirrorsDirty,
+  onUnionRenderHostReset,
+  renderUnionBackdropMirror,
+  renderUnionCapsulesBackdropMirror,
+  type BackdropMirrorOptics,
+  type BackdropMirrorState,
+} from "./backdropMirror.ts";
+export * from "./useBackdropMirror.ts";
 export * from "./useLiquidGlass.ts";
 export * from "./useGlassTelemetry.ts";
 export {

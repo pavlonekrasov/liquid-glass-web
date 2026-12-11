@@ -227,7 +227,7 @@ test("WebKit bounding-box filter helpers avoid empty slices and compute per-axis
 });
 
 test("WebKit SVG filter obeys Rule W5 pass budget (<= 2 CPU passes, never 10)", () => {
-  const hook = read("src/engines/useLiquidGlass.ts");
+  const hook = read("src/controllers/glassController.ts");
   // When boxUnits is true (WebKit), spectral5 (5x2=10 CPU passes) is forbidden; only small
   // lifted loupes run aspect-normalized 2-band spectral2 (strictly 2 feDisplacementMap passes).
   assert.match(hook, /const dispersionMode: DispersionMode =\s*!boxUnits\s*&&/);

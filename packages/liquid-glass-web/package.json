@@ -59,6 +59,16 @@
         "default": "./dist/core/index.cjs"
       }
     },
+    "./controllers": {
+      "import": {
+        "types": "./dist/controllers/index.d.ts",
+        "default": "./dist/controllers/index.js"
+      },
+      "require": {
+        "types": "./dist/controllers/index.d.cts",
+        "default": "./dist/controllers/index.cjs"
+      }
+    },
     "./styles.css": "./dist/styles.css"
   },
   "files": [
