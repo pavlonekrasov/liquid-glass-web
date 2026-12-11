@@ -385,6 +385,9 @@ async function runMode({ mode, engine, cycles }) {
         { engine, fullscreen: false },
         { svgHost: svg, hic: { canvas, scene, chrome } },
       );
+      // Off Tier 0 a canvas's children get no layout: GlassStage renders its chrome outside the
+      // canvas there, and so does a vanilla host.
+      if (s.getDiagnostics().tier !== "html-in-canvas") stageEl.append(chrome);
       const surfaceEl = (label) => {
         const el = document.createElement("div");
         el.className = "lgw-glass-surface";
@@ -434,6 +437,9 @@ async function runMode({ mode, engine, cycles }) {
         return controllers.createSurfaceController(el, s, c, {}, { glow });
       });
       await frames(3);
+      // When Tier 0 falls back (Chrome: texture verify), React's GlassStage remounts its chrome
+      // outside the canvas; a vanilla host moves it out.
+      if (s.getDiagnostics().tier !== "html-in-canvas" && chrome.parentNode === canvas) stageEl.append(chrome);
       // No stage subscription yet (F-2): a vanilla host passes the stage's settled tier down.
       c?.update({});
       for (const g of glasses) g.update({});
