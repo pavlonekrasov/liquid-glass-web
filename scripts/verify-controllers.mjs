@@ -35,15 +35,10 @@ const cycles = Number(process.env.CYCLES ?? 100);
 const engines = (process.env.ENGINES ?? "chrome,webkit,firefox").split(",").map((s) => s.trim());
 const baselineReport = process.env.BASELINE ? JSON.parse(readFileSync(process.env.BASELINE, "utf8")) : null;
 
-// React development warnings that feat/icon-slots already logs, with where they come from. They
-// are reported, not failed: they belong to code this gate does not own. Anything else fails.
-const KNOWN_WARNINGS = [
-  {
-    modes: ["react-tabbar"],
-    match: /^Maximum update depth exceeded\. This can happen when a component calls setState inside useEffect/,
-    why: "GlassTabBar passive effect -> GlassStageRoot syncStageConfig setState chain (Firefox, under load; same count on feat/icon-slots)",
-  },
-];
+// React development warnings an older build already logs, with where they come from. They are
+// reported, not failed: they belong to code this gate does not own. Anything else fails. (Empty:
+// the GlassTabBar / syncStageConfig "Maximum update depth exceeded" loop is fixed, and now fails.)
+const KNOWN_WARNINGS = [];
 mkdirSync(out, { recursive: true });
 
 const webkitPath = [
@@ -312,7 +307,9 @@ async function runMode({ mode, engine, cycles }) {
   };
 
   let mounted = null;
-  const once = async () => {
+  // `idle`: hold the React mount, let it settle for 500 ms, then count the glass subtree's commits
+  // over the next 700 ms into `idle.commits`. A settled page commits nothing.
+  const once = async (idle = null) => {
     if (mode === "controller") {
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
       svg.setAttribute("class", "lgw-svg-host");
@@ -496,6 +493,12 @@ async function runMode({ mode, engine, cycles }) {
     );
     await frames(3);
     mounted ??= { snapshot: window.__lgwLeaks(), diag: null };
+    if (idle) {
+      await new Promise((r) => setTimeout(r, 500));
+      const before = commits;
+      await new Promise((r) => setTimeout(r, 700));
+      idle.commits = commits - before;
+    }
     rootApi.unmount();
     container.remove();
   };
@@ -509,9 +512,16 @@ async function runMode({ mode, engine, cycles }) {
   for (let i = 0; i < cycles; i++) await once();
   const ms = performance.now() - t0;
   const commitsPerMount = commits / cycles;
+  // GlassTabBar syncs its config to the stage; the two must settle, not re-render each other.
+  let idleCommits = null;
+  if (mode === "react-tabbar") {
+    const idle = { commits: 0 };
+    await once(idle);
+    idleCommits = idle.commits;
+  }
   await settle();
   const after = window.__lgwLeaks();
-  return { baseline, after, mounted, ms, commitsPerMount };
+  return { baseline, after, mounted, ms, commitsPerMount, idleCommits };
 }
 
 const STAGE_ENGINES = ["auto", "html-in-canvas", "svg-backdrop", "svg-content", "gpu-scene"];
@@ -524,7 +534,9 @@ const modes = [
     : []),
   { mode: "react-surface", engine: "auto" },
   { mode: "react-surface", engine: "gpu-scene" },
-  { mode: "react-tabbar", engine: "auto" },
+  // GlassStage with no material props + GlassTabBar: the stage takes the tab bar's config. Its idle
+  // check needs 0 commits once settled, on Tier 0 (auto on Chrome), Tier 1 and Tier 2.
+  ...["auto", "svg-backdrop", "svg-content"].map((engine) => ({ mode: "react-tabbar", engine })),
   // Container and surface (F-1.3): GlassStage + GlassContainer with two GlassSurfaces, and
   // GlassStage + one GlassSurface, per tier (react-surface auto and gpu-scene are above).
   ...STAGE_ENGINES.map((engine) => ({ mode: "react-container", engine })),
@@ -618,7 +630,9 @@ for (const engineName of engines) {
     );
     const unknown = errors.filter((e) => !known.includes(e));
     if (known.length) parity += `, known baseline warnings ${known.length}`;
-    const ok = same && creationOk && unknown.length === 0;
+    const settled = r.idleCommits === null || r.idleCommits === 0;
+    if (r.idleCommits !== null) parity += `, commits while idle ${r.idleCommits}`;
+    const ok = same && creationOk && settled && unknown.length === 0;
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} ${label}: ${cycles} cycles in ${Math.round(r.ms)} ms, ${r.commitsPerMount} React commits per mount, back to baseline ${same}, new WebGL contexts ${newGl}, new Workers ${newWorkers}, page errors ${unknown.length}${parity}`,
