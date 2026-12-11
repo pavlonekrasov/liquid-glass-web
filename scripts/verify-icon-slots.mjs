@@ -32,11 +32,19 @@ mkdirSync(out, { recursive: true });
 /**
  * Open the lab and wait for its own readiness signals, not "networkidle": the lab keeps a blob
  * script and a Google Fonts file in flight for ~10 s locally and never went idle within 30 s on CI.
+ *
+ * The budget is 120 s, not Playwright's 30 s default: headless Chrome on the CI runner draws the
+ * html-in-canvas tier in software and starves its own main thread (a 450 ms timer took 26 s there),
+ * so a lab load took 30 to 49 s on CI while it takes ~3 s locally. Each load's time is logged so a
+ * real slowdown still shows up.
  */
+const LAB_READY_TIMEOUT = Number(process.env.LAB_READY_TIMEOUT ?? 120_000);
 async function openLab(page, query) {
-  await page.goto(`${base}/lab?${query}`, { waitUntil: "load" });
-  await page.waitForSelector(".lgw-tabbar .lgw-tab__icon svg.lgw-icon");
+  const t0 = Date.now();
+  await page.goto(`${base}/lab?${query}`, { waitUntil: "load", timeout: LAB_READY_TIMEOUT });
+  await page.waitForSelector(".lgw-tabbar .lgw-tab__icon svg.lgw-icon", { timeout: LAB_READY_TIMEOUT });
   await page.evaluate(() => Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 5000))]));
+  console.log(`  lab ready in ${Date.now() - t0} ms (${query})`);
 }
 
 const webkitPath = [
