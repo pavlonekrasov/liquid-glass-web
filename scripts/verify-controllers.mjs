@@ -52,6 +52,9 @@ const hasStageController =
 const hasContainerController =
   hasControllers &&
   readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createContainerController");
+const hasSwitchController =
+  hasControllers &&
+  readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createSwitchController");
 // Run only some modes (comma-separated names), e.g. MODES=react-container,container-controller.
 const onlyModes = process.env.MODES ? process.env.MODES.split(",").map((s) => s.trim()) : null;
 if (!existsSync(path.join(pkgRoot, "dist/index.js"))) {
@@ -306,6 +309,24 @@ async function runMode({ mode, engine, cycles }) {
     commits++;
   };
 
+  // A press, a 3 px+ drag past the middle and a release: lift, drag stretch, release springs and
+  // the 200 ms click-suppress timer all start, and the unmount lands while they run.
+  const dragSwitch = async (target) => {
+    const r = target.getBoundingClientRect();
+    const y = r.top + r.height / 2;
+    const ev = (type, x) =>
+      target.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, isPrimary: true, clientX: x, clientY: y }),
+      );
+    ev("pointerdown", r.left + 21);
+    await frames(2);
+    ev("pointermove", r.left + 30);
+    await frames(1);
+    ev("pointermove", r.left + 50);
+    ev("pointerup", r.left + 50);
+    await frames(2);
+  };
+
   let mounted = null;
   // `idle`: hold the React mount, let it settle for 500 ms, then count the glass subtree's commits
   // over the next 700 ms into `idle.commits`. A settled page commits nothing.
@@ -354,6 +375,105 @@ async function runMode({ mode, engine, cycles }) {
       );
       await frames(3);
       mounted ??= { snapshot: window.__lgwLeaks(), diag: { tier: s.getDiagnostics().tier } };
+      s.destroy();
+      stageEl.remove();
+      return;
+    }
+    if (mode === "switch-controller") {
+      // The vanilla stage (GlassStage's Tier 0 markup) and GlassSwitch's markup in its chrome layer,
+      // driven by createSwitchController: the host renders the ghost track only on the content path.
+      const stageEl = document.createElement("div");
+      stageEl.className = "lgw-stage";
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "lgw-svg-host");
+      svg.setAttribute("aria-hidden", "true");
+      const canvas = document.createElement("canvas");
+      canvas.className = "lgw-hic-canvas";
+      canvas.setAttribute("layoutsubtree", "");
+      const scene = document.createElement("div");
+      scene.className = "lgw-hic-scene";
+      scene.textContent = "Scene";
+      const chrome = document.createElement("div");
+      chrome.className = "lgw-hic-chrome";
+      canvas.append(scene, chrome);
+      stageEl.append(svg, canvas);
+      host.append(stageEl);
+      const s = controllers.createStageController(
+        stageEl,
+        { engine, fullscreen: false },
+        { svgHost: svg, hic: { canvas, scene, chrome } },
+      );
+      if (s.getDiagnostics().tier !== "html-in-canvas") stageEl.append(chrome);
+      const el = (tag, className) => {
+        const n = document.createElement(tag);
+        n.className = className;
+        n.setAttribute("aria-hidden", "true");
+        return n;
+      };
+      const root = document.createElement("button");
+      root.type = "button";
+      root.className = "lgw-switch";
+      root.setAttribute("role", "switch");
+      root.setAttribute("aria-checked", "false");
+      const track = el("span", "lgw-switch__track");
+      const trackFill = el("span", "lgw-switch__track-fill");
+      const markers = el("span", "lgw-switch__markers");
+      markers.removeAttribute("aria-hidden");
+      markers.append(el("span", "lgw-switch__marker-on"), el("span", "lgw-switch__marker-off"));
+      markers.querySelectorAll("span").forEach((m) => m.removeAttribute("aria-hidden"));
+      track.append(trackFill, markers);
+      const thumb = el("span", "lgw-switch__thumb");
+      const loupe = el("div", "lgw-glass-surface lgw-switch__loupe");
+      const loupeGlow = el("span", "lgw-touch-glow");
+      loupe.append(loupeGlow);
+      root.append(track, thumb, loupe);
+      chrome.append(root);
+      let ghostTrack = null;
+      let ghostFill = null;
+      const syncGhost = (contentPath) => {
+        if (contentPath && !ghostTrack) {
+          const clip = el("div", "lgw-switch__content-clip");
+          ghostTrack = el("div", "lgw-switch__ghost-track");
+          ghostFill = el("span", "lgw-switch__track-fill");
+          ghostFill.removeAttribute("aria-hidden");
+          ghostTrack.append(ghostFill);
+          clip.append(ghostTrack);
+          loupe.append(clip);
+        }
+      };
+      let checked = false;
+      const c = controllers.createSwitchController(
+        { root, trackFill, thumb, loupe, loupeGlow, ghostTrack: () => ghostTrack, ghostFill: () => ghostFill },
+        s,
+        {
+          checked,
+          onCheckedChange(next) {
+            checked = next;
+            root.setAttribute("aria-checked", String(next));
+            c.update({ checked: next });
+          },
+        },
+      );
+      syncGhost(c.getDiagnostics().useContentPath);
+      const forward = (type, fn) => root.addEventListener(type, fn);
+      forward("pointerdown", (e) => c.pointerDown(e));
+      forward("pointermove", (e) => c.pointerMove(e));
+      forward("pointerup", (e) => c.pointerUp(e));
+      forward("pointercancel", (e) => c.pointerCancel(e));
+      forward("keydown", (e) => c.keyDown(e));
+      forward("click", () => c.click());
+      await frames(3);
+      if (s.getDiagnostics().tier !== "html-in-canvas" && chrome.parentNode === canvas) stageEl.append(chrome);
+      // No stage subscription yet (F-2): a vanilla host passes the stage's settled tier down.
+      c.update({});
+      syncGhost(c.getDiagnostics().useContentPath);
+      await frames(3);
+      mounted ??= {
+        snapshot: window.__lgwLeaks(),
+        diag: { tier: s.getDiagnostics().tier, contentPath: c.getDiagnostics().useContentPath },
+      };
+      await dragSwitch(root);
+      c.destroy();
       s.destroy();
       stageEl.remove();
       return;
@@ -462,6 +582,11 @@ async function runMode({ mode, engine, cycles }) {
             h(lgw.GlassSurface, { key: "a", style: { width: 110, height: 48 } }, "A"),
             h(lgw.GlassSurface, { key: "b", style: { width: 110, height: 48 } }, "B"),
           ])
+        : mode === "react-switch"
+        ? h(function SwitchHost() {
+            const [checked, setChecked] = React.useState(false);
+            return h(lgw.GlassSwitch, { checked, onCheckedChange: setChecked, "aria-label": "Switch" });
+          })
         : mode === "react-tabbar"
         ? h(lgw.GlassTabBar, {
             items: [
@@ -493,6 +618,7 @@ async function runMode({ mode, engine, cycles }) {
     );
     await frames(3);
     mounted ??= { snapshot: window.__lgwLeaks(), diag: null };
+    if (mode === "react-switch") await dragSwitch(container.querySelector(".lgw-switch"));
     if (idle) {
       await new Promise((r) => setTimeout(r, 500));
       const before = commits;
@@ -547,6 +673,10 @@ const modes = [
         { mode: "surface-controller", engine },
       ])
     : []),
+  // Switch (F-1.4): GlassStage + GlassSwitch, and the vanilla stage + createSwitchController, per
+  // tier. Each cycle presses, drags past the middle and releases, then unmounts mid-spring.
+  ...STAGE_ENGINES.map((engine) => ({ mode: "react-switch", engine })),
+  ...(hasSwitchController ? STAGE_ENGINES.map((engine) => ({ mode: "switch-controller", engine })) : []),
   // Stage only (F-1.2): GlassStage with no glass in it, per tier. On Chrome, auto and
   // html-in-canvas are Tier 0 (HicStage); WebKit and Firefox resolve them to Tier 2.
   ...STAGE_ENGINES.map((engine) => ({ mode: "react-stage", engine })),
@@ -598,6 +728,14 @@ for (const engineName of engines) {
       );
       creationOk = newWorkers === 0 && react !== undefined && newGl === react.newGl;
       parity = `, React GlassStage in this run: contexts ${react?.newGl}, tier ${r.mounted.diag?.tier}`;
+    } else if (m.mode === "switch-controller") {
+      // As the container controllers: the vanilla stage never remounts its children on a Tier 0
+      // fallback, so contexts per cycle may differ from React's, but must not pile up; no Worker.
+      const react = report.results.find(
+        (x) => x.engine === engineName && x.mode === "react-switch" && x.engineOption === m.engine,
+      );
+      creationOk = newWorkers === 0 && newGl % cycles === 0;
+      parity = `, contexts per cycle ${newGl / cycles} (React react-switch in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}, content path ${r.mounted.diag?.contentPath}`;
     } else if (m.mode === "container-controller" || m.mode === "surface-controller") {
       // The vanilla stage never remounts its children when Tier 0 falls back (React does), so its
       // WebGL requests per cycle can differ from React's. They must be the same every cycle (no
