@@ -136,6 +136,42 @@ export function snapTileToDevice(
   };
 }
 
+/** A CSS px rect whose edges sit on whole device pixels, with its device px position and size. */
+export interface DeviceRect extends Rect {
+  readonly deviceX: number;
+  readonly deviceY: number;
+  readonly deviceWidth: number;
+  readonly deviceHeight: number;
+}
+
+/**
+ * `rect` (CSS px) with each edge rounded to the nearest device pixel at `scale` device px per CSS
+ * px, the way browsers snap a box before they paint its background. Rounding the edges, not the
+ * size, keeps neighbours that share an edge flush. A scene bitmap drawn at the snapped rect maps
+ * 1:1 onto the device grid, so a hard edge in it stays one sharp step instead of a blended row.
+ * A rect under half a device pixel can snap to zero size, as it paints nothing in a browser.
+ * Without a usable `scale` the rect comes back as it is.
+ */
+export function snapRectToDevice(rect: Rect, scale: number): DeviceRect {
+  if (!(scale > 0) || !Number.isFinite(scale)) {
+    return { ...rect, deviceX: rect.x, deviceY: rect.y, deviceWidth: rect.width, deviceHeight: rect.height };
+  }
+  const x0 = Math.round(rect.x * scale);
+  const y0 = Math.round(rect.y * scale);
+  const x1 = Math.max(x0, Math.round((rect.x + rect.width) * scale));
+  const y1 = Math.max(y0, Math.round((rect.y + rect.height) * scale));
+  return {
+    x: x0 / scale,
+    y: y0 / scale,
+    width: x1 / scale - x0 / scale,
+    height: y1 / scale - y0 / scale,
+    deviceX: x0,
+    deviceY: y0,
+    deviceWidth: x1 - x0,
+    deviceHeight: y1 - y0,
+  };
+}
+
 /** Device px per CSS px for a `width` x `height` bitmap, at most `scale`, fitting `max` texels. */
 export function bitmapScale(width: number, height: number, scale: number, max: number): number {
   return Math.min(scale, max / Math.max(1e-6, width), max / Math.max(1e-6, height));
