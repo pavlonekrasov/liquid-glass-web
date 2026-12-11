@@ -20,7 +20,8 @@
     "verify:safari": "node scripts/verify-safari-path.mjs",
     "verify:cross-browser": "node scripts/verify-cross-browser.mjs",
     "verify:controllers": "node scripts/verify-controllers.mjs",
-    "verify:icons": "node scripts/verify-icon-slots.mjs"
+    "verify:icons": "node scripts/verify-icon-slots.mjs",
+    "verify:icon-fit": "node scripts/verify-icon-fit.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.2",

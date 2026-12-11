@@ -32,6 +32,21 @@ const out = path.resolve(process.env.VERIFY_OUTPUT ?? "dist/verify-icon-slots");
 const timeout = Number(process.env.VERIFY_TIMEOUT_MS ?? 30_000);
 mkdirSync(out, { recursive: true });
 
+/**
+ * Open the lab and wait for its own readiness signals, not "networkidle": the lab keeps a blob
+ * script and a Google Fonts file in flight for ~10 s locally and never went idle within 30 s on CI.
+ *
+ * Waits use the context's default timeout (VERIFY_TIMEOUT_MS, 120 s on CI, where a lab load took
+ * 30 to 49 s against ~3 s locally). Each load's time is logged so a real slowdown still shows up.
+ */
+async function openLab(page, query) {
+  const t0 = Date.now();
+  await page.goto(`${base}/lab?${query}`, { waitUntil: "load" });
+  await page.waitForSelector(".lgw-tabbar .lgw-tab__icon svg.lgw-icon");
+  await page.evaluate(() => Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 5000))]));
+  console.log(`  lab ready in ${Date.now() - t0} ms (${query})`);
+}
+
 const webkitPath = [
   process.env.WEBKIT_PATH,
   "C:/Users/Asus/AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Local/ms-playwright/webkit-2370/Playwright.exe",
@@ -219,8 +234,7 @@ async function verifyLab(engine, browser) {
     if (m.type() === "error") errors.push(m.text());
   });
 
-  await page.goto(`${base}/lab?backdrop=grid&paused=1&parked=1&icons=gradient`, { waitUntil: "networkidle" });
-  await page.waitForSelector(".lgw-tabbar .lgw-tab__icon svg.lgw-icon");
+  await openLab(page, "backdrop=grid&paused=1&parked=1&icons=gradient");
   await page.evaluate(() =>
     Array.from(document.querySelectorAll(".lab-bar button"))
       .find((b) => b.textContent?.includes("Hide controls"))
@@ -306,8 +320,7 @@ async function verifyLab(engine, browser) {
   );
 
   // Swap: unparked, tap "Saved". The bar and ghost must agree on the next frame, then go idle.
-  await page.goto(`${base}/lab?backdrop=grid&paused=1&icons=gradient`, { waitUntil: "networkidle" });
-  await page.waitForSelector(".lgw-tabbar .lgw-tab__icon svg.lgw-icon");
+  await openLab(page, "backdrop=grid&paused=1&icons=gradient");
   await page.waitForTimeout(700);
   const swap = await page.evaluate(async () => {
     const colours = (root) =>
@@ -322,30 +335,67 @@ async function verifyLab(engine, browser) {
   const ghostOk = swap.ghost.length === 0 || JSON.stringify(swap.ghost) === JSON.stringify(expected);
   check(engine, "Swap: active glyph moves to the tapped tab, bar and ghost agree on the next frame", JSON.stringify(swap.bar) === JSON.stringify(expected) && ghostOk, JSON.stringify(swap));
 
+  // Settle, then stay idle: count redraws in 450 ms windows from 1.2 s after the tap, and pass once
+  // two windows in a row are empty (900 ms with no draw). A fixed 1.2 s sleep and one window flaked on
+  // a slow CI WebKit (3 late redraws, the same head passed on the next run). An engine that keeps
+  // drawing never gets two empty windows and fails after 12 windows (5.4 s of measuring). The cap
+  // counts windows, not wall time: CI's software-GL Chrome starves its timers so one 450 ms window
+  // can take 25 s of wall time there, and a 6 s wall-clock deadline ended the loop after one window.
   await page.waitForTimeout(1200);
-  const idle = await page.evaluate(
-    () =>
-      new Promise((resolve) => {
-        const canvas = document.querySelector(".lgw-tabbar .lgw-backdrop-mirror__canvas");
-        const tel = window.__lgwTelemetry;
-        const rh = window.__lgwRenderHost;
-        tel?.setEnabled(true);
-        rh?.resetDraws();
-        const orig = CanvasRenderingContext2D.prototype.drawImage;
-        let calls = 0;
-        CanvasRenderingContext2D.prototype.drawImage = function (...args) {
-          if (this.canvas === canvas) calls++;
-          return orig.apply(this, args);
+  const idle = await page.evaluate(async () => {
+    const canvas = document.querySelector(".lgw-tabbar .lgw-backdrop-mirror__canvas");
+    const tel = window.__lgwTelemetry;
+    const rh = window.__lgwRenderHost;
+    tel?.setEnabled(true);
+    const orig = CanvasRenderingContext2D.prototype.drawImage;
+    let calls = 0;
+    CanvasRenderingContext2D.prototype.drawImage = function (...args) {
+      if (this.canvas === canvas) calls++;
+      return orig.apply(this, args);
+    };
+    // The html-in-canvas tier (Chrome) draws in WebGL on the stage canvas, not through the Tier 2
+    // mirror or render host above, so count its draw calls too. Without this the check saw 0 on
+    // Chrome even while tabs were tapped every 400 ms. Only draws to the canvas itself count (no
+    // framebuffer bound): the tab bar's legibility meter copies one texel row into its own texture
+    // every 420 ms by design (GlassTabBar), which is a readback, not a redraw.
+    const hic = document.querySelector(".lgw-hic-canvas");
+    let glCalls = 0;
+    const glRestore = [];
+    for (const proto of [globalThis.WebGLRenderingContext?.prototype, globalThis.WebGL2RenderingContext?.prototype]) {
+      if (!proto) continue;
+      for (const name of ["drawArrays", "drawElements"]) {
+        const fn = proto[name];
+        proto[name] = function (...args) {
+          if (hic && this.canvas === hic && this.getParameter(this.FRAMEBUFFER_BINDING) === null) glCalls++;
+          return fn.apply(this, args);
         };
+        glRestore.push(() => (proto[name] = fn));
+      }
+    }
+    const windowRedraws = () =>
+      new Promise((resolve) => {
+        calls = 0;
+        glCalls = 0;
+        rh?.resetDraws();
         setTimeout(() => {
-          CanvasRenderingContext2D.prototype.drawImage = orig;
           const hostDraws = rh ? Object.values(rh.draws()).reduce((a, b) => a + b, 0) : 0;
-          tel?.setEnabled(false);
-          resolve({ redraws: Math.max(calls, hostDraws), mirror: Boolean(canvas), host: Boolean(rh) });
+          resolve(Math.max(calls, hostDraws, glCalls));
         }, 450);
-      }),
-  );
-  check(engine, "Swap: engine idle afterwards (0 redraws over 450 ms)", idle.redraws === 0, JSON.stringify(idle));
+      });
+    const windows = [];
+    let quiet = 0;
+    while (quiet < 2 && windows.length < 12) {
+      const n = await windowRedraws();
+      windows.push(n);
+      quiet = n === 0 ? quiet + 1 : 0;
+    }
+    CanvasRenderingContext2D.prototype.drawImage = orig;
+    for (const restore of glRestore) restore();
+    tel?.setEnabled(false);
+    const settleMs = Math.round(1200 + (windows.length - 2) * 450);
+    return { settled: quiet >= 2, settleMs, windows, mirror: Boolean(canvas), host: Boolean(rh), hic: Boolean(hic) };
+  });
+  check(engine, "Swap: engine settles and stays idle (2 × 450 ms with 0 redraws, within 12 windows)", idle.settled, JSON.stringify(idle));
 
   check(engine, "Zero console or page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await ctx.close();

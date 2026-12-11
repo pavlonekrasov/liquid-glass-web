@@ -30,6 +30,41 @@ import "@pavlonekrasov/liquid-glass-web/styles.css";
 
 The underlying math, with no React or DOM, is available at `@pavlonekrasov/liquid-glass-web/core`.
 
+## Icons
+
+Use the icon library you already have. Every icon slot (tab bar, orb, button, slider, switch)
+takes an icon component, and an icon that renders an `<svg>` is sized to its slot: 17px in a tab,
+20px in the orb, 15, 17 or 19px in a small, medium or large button, 17px beside the slider, 12px in
+the switch. It needs no size prop, and it draws in `currentColor`, so it follows the glass's
+adaptive text colour.
+
+```tsx
+import { House, Search } from "lucide-react";
+
+<GlassTabBar
+  value={tab}
+  onChange={setTab}
+  items={[{ id: "home", label: "Home", icon: <House /> }]}
+/>
+<GlassOrb aria-label="Search" icon={<Search />} />
+```
+
+| Library | Import | Icon |
+|---|---|---|
+| Lucide | `import { House } from "lucide-react";` | `<House />` |
+| Phosphor | `import { HouseIcon } from "@phosphor-icons/react";` | `<HouseIcon weight="bold" />` |
+| Heroicons | `import { HomeIcon } from "@heroicons/react/24/outline";` | `<HomeIcon />` |
+| Tabler | `import { IconHome } from "@tabler/icons-react";` | `<IconHome stroke={1.75} />` |
+| Material Symbols (font) | Load the font in your page | `<span className="material-symbols-rounded" style={{ fontSize: 20 }}>home</span>` |
+| Your own SVG | | `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}><path d="M4 12l5 5L20 6" /></svg>` |
+| Markup, any framework | | `{ kind: "svg", svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 12l5 5L20 6"/></svg>' }` |
+
+To change the size, set `--lgw-icon-size` on the component, for example
+`style={{ "--lgw-icon-size": "22px" } as CSSProperties}`. Set it to `auto` to keep the icon's own
+size. A class or inline style on the icon itself also wins. Icon fonts and `<img>` icons keep their
+own size. The markup form is a `GlassIconDescriptor`: plain data, sanitised before it's drawn, for
+code that can't pass a React element.
+
 ## Tab indicators and scroll edges
 
 Use `activePill="solid"` for an opaque tab indicator. Target
