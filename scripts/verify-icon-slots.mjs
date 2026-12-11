@@ -335,30 +335,45 @@ async function verifyLab(engine, browser) {
   const ghostOk = swap.ghost.length === 0 || JSON.stringify(swap.ghost) === JSON.stringify(expected);
   check(engine, "Swap: active glyph moves to the tapped tab, bar and ghost agree on the next frame", JSON.stringify(swap.bar) === JSON.stringify(expected) && ghostOk, JSON.stringify(swap));
 
+  // Settle, then stay idle: count redraws in 450 ms windows from 1.2 s after the tap, and pass once
+  // two windows in a row are empty (900 ms with no draw). A fixed 1.2 s sleep and one window flaked on
+  // a slow CI WebKit (3 late redraws, the same head passed on the next run). An engine that keeps
+  // drawing never gets two empty windows and fails at the 6 s deadline.
   await page.waitForTimeout(1200);
-  const idle = await page.evaluate(
-    () =>
+  const idle = await page.evaluate(async () => {
+    const canvas = document.querySelector(".lgw-tabbar .lgw-backdrop-mirror__canvas");
+    const tel = window.__lgwTelemetry;
+    const rh = window.__lgwRenderHost;
+    tel?.setEnabled(true);
+    const orig = CanvasRenderingContext2D.prototype.drawImage;
+    let calls = 0;
+    CanvasRenderingContext2D.prototype.drawImage = function (...args) {
+      if (this.canvas === canvas) calls++;
+      return orig.apply(this, args);
+    };
+    const windowRedraws = () =>
       new Promise((resolve) => {
-        const canvas = document.querySelector(".lgw-tabbar .lgw-backdrop-mirror__canvas");
-        const tel = window.__lgwTelemetry;
-        const rh = window.__lgwRenderHost;
-        tel?.setEnabled(true);
+        calls = 0;
         rh?.resetDraws();
-        const orig = CanvasRenderingContext2D.prototype.drawImage;
-        let calls = 0;
-        CanvasRenderingContext2D.prototype.drawImage = function (...args) {
-          if (this.canvas === canvas) calls++;
-          return orig.apply(this, args);
-        };
         setTimeout(() => {
-          CanvasRenderingContext2D.prototype.drawImage = orig;
           const hostDraws = rh ? Object.values(rh.draws()).reduce((a, b) => a + b, 0) : 0;
-          tel?.setEnabled(false);
-          resolve({ redraws: Math.max(calls, hostDraws), mirror: Boolean(canvas), host: Boolean(rh) });
+          resolve(Math.max(calls, hostDraws));
         }, 450);
-      }),
-  );
-  check(engine, "Swap: engine idle afterwards (0 redraws over 450 ms)", idle.redraws === 0, JSON.stringify(idle));
+      });
+    const t0 = performance.now();
+    const windows = [];
+    let quiet = 0;
+    while (quiet < 2 && performance.now() - t0 < 6000) {
+      const n = await windowRedraws();
+      windows.push(n);
+      quiet = n === 0 ? quiet + 1 : 0;
+    }
+    CanvasRenderingContext2D.prototype.drawImage = orig;
+    tel?.setEnabled(false);
+    const settleMs = Math.round(1200 + (windows.length - 2) * 450);
+    return { settled: quiet >= 2, settleMs, windows, mirror: Boolean(canvas), host: Boolean(rh) };
+  });
+  check(engine, "Swap: engine settles and stays idle (2 × 450 ms with 0 redraws, within 6 s)", idle.settled, JSON.stringify(idle));
 
   check(engine, "Zero console or page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
   await ctx.close();
