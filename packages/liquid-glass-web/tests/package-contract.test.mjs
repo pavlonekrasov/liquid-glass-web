@@ -94,7 +94,7 @@ test("GlassTabBar scrub release re-syncs even when activePill is tint or solid o
 });
 
 test("GlassStage marks interactive and adaptiveContrast as explicit props and keeps inline motion literals stable", () => {
-  const src = read(path.join(pkgRoot, "src/primitives/GlassStage.tsx"));
+  const src = read(path.join(pkgRoot, "src/controllers/stageController.ts"));
   const explicitBlock = /const hasExplicitStageStyle\s*=([\s\S]*?);/.exec(src)?.[1] ?? "";
   assert.match(explicitBlock, /\binteractive\s*!==\s*undefined/, "hasExplicitStageStyle must include interactive");
   assert.match(
@@ -110,7 +110,7 @@ test("GlassStage marks interactive and adaptiveContrast as explicit props and ke
 });
 
 test("useLiquidGlass and GlassSurface re-measure corner radius when border-radius changes without resizing", () => {
-  const hookSrc = read(path.join(pkgRoot, "src/engines/useLiquidGlass.ts"));
+  const hookSrc = read(path.join(pkgRoot, "src/controllers/glassController.ts"));
   assert.match(
     hookSrc,
     /new MutationObserver/,

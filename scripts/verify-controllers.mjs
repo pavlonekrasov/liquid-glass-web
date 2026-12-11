@@ -1,0 +1,524 @@
+// G-F3 on real engines: mounting and unmounting glass 100 times leaks nothing, in Chrome, WebKit
+// and Firefox, through the L2 controllers (`./controllers`) and through the React components in
+// React's development StrictMode (effects mount, clean up and mount again).
+//
+// The page is a small harness bundled from the built package (dist/index.js and
+// dist/controllers/index.js) with React's development build. An init script counts what a glass
+// can hold on to: WebGL contexts, Workers and the Tier 2 surfaces attached to the render worker,
+// ResizeObserver targets, active MutationObservers, pending requestAnimationFrame callbacks,
+// intervals and timeouts, listeners on window, document, visualViewport and media queries, and
+// the filters, mirrors and lens markers in the DOM. Each mode warms up, takes a baseline, runs
+// 100 cycles, and must land back on that baseline exactly. The controllers must create no WebGL
+// context or Worker during the 100 cycles. The React modes include GlassStage, whose Tier 0
+// (HicStage, picked by `auto` where HTML-in-canvas ships) makes one WebGL2 context per mount; with
+// BASELINE they must match another build's report mode for mode: same contexts and Workers per
+// cycle, same counts while mounted.
+//
+// Usage:
+//   pnpm build:pkg && node scripts/verify-controllers.mjs
+//   LGW_PACKAGE=path/to/packages/liquid-glass-web node scripts/verify-controllers.mjs   # another build
+//   BASELINE=path/to/report.json node scripts/verify-controllers.mjs                   # parity
+//   CYCLES=100 ENGINES=chrome,webkit,firefox node scripts/verify-controllers.mjs
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium, firefox, webkit } from "playwright";
+
+const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
+const pkgRoot = path.resolve(process.env.LGW_PACKAGE ?? path.join(root, "packages/liquid-glass-web"));
+const out = path.resolve(process.env.VERIFY_OUTPUT ?? path.join(root, "dist/verify-controllers"));
+const cycles = Number(process.env.CYCLES ?? 100);
+const engines = (process.env.ENGINES ?? "chrome,webkit,firefox").split(",").map((s) => s.trim());
+const baselineReport = process.env.BASELINE ? JSON.parse(readFileSync(process.env.BASELINE, "utf8")) : null;
+
+// React development warnings that feat/icon-slots already logs, with where they come from. They
+// are reported, not failed: they belong to code this gate does not own. Anything else fails.
+const KNOWN_WARNINGS = [
+  {
+    modes: ["react-tabbar"],
+    match: /^Maximum update depth exceeded\. This can happen when a component calls setState inside useEffect/,
+    why: "GlassTabBar passive effect -> GlassStageRoot syncStageConfig setState chain (Firefox, under load; same count on feat/icon-slots)",
+  },
+];
+mkdirSync(out, { recursive: true });
+
+const webkitPath = [
+  process.env.WEBKIT_PATH,
+  "C:/Users/Asus/AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Local/ms-playwright/webkit-2370/Playwright.exe",
+].find((p) => p && existsSync(p));
+
+const hasControllers = existsSync(path.join(pkgRoot, "dist/controllers/index.js"));
+const hasStageController =
+  hasControllers && readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createStageController");
+if (!existsSync(path.join(pkgRoot, "dist/index.js"))) {
+  console.error(`No build at ${pkgRoot}/dist. Run pnpm build:pkg first.`);
+  process.exit(1);
+}
+
+// esbuild comes with tsup, which builds the package.
+const pkgRequire = createRequire(path.join(pkgRoot, "package.json"));
+const esbuild = createRequire(pkgRequire.resolve("tsup"))("esbuild");
+
+const entry = `
+import * as React from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import * as lgw from ${JSON.stringify(path.join(pkgRoot, "dist/index.js").replaceAll("\\", "/"))};
+${hasControllers ? `import * as controllers from ${JSON.stringify(path.join(pkgRoot, "dist/controllers/index.js").replaceAll("\\", "/"))};` : "const controllers = null;"}
+window.__harness = { React, flushSync, createRoot, lgw, controllers };
+`;
+const bundle = await esbuild.build({
+  stdin: { contents: entry, resolveDir: pkgRoot, sourcefile: "harness.js" },
+  bundle: true,
+  write: false,
+  format: "iife",
+  platform: "browser",
+  define: { "process.env.NODE_ENV": '"development"' },
+  logLevel: "error",
+});
+const harnessJs = bundle.outputFiles[0].text;
+const css = readFileSync(path.join(pkgRoot, "dist/styles.css"), "utf8");
+const html = `<!doctype html><html><head><meta charset="utf-8"><style>${css}
+html,body{margin:0;background:linear-gradient(135deg,#f5c16c,#4f7cff 60%,#16243f);min-height:100vh}
+#host{position:relative;width:640px;height:400px;padding:40px}
+#scene{position:absolute;inset:0;background:repeating-linear-gradient(45deg,#fff 0 12px,#222 12px 24px)}
+</style></head><body><div id="scene"></div><div id="host"></div><script src="/harness.js"></script></body></html>`;
+
+const server = createServer((req, res) => {
+  if (req.url?.startsWith("/harness.js")) {
+    res.writeHead(200, { "content-type": "text/javascript" });
+    res.end(harnessJs);
+    return;
+  }
+  res.writeHead(200, { "content-type": "text/html" });
+  res.end(html);
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const base = `http://127.0.0.1:${server.address().port}/`;
+
+// Runs in the page before anything else: counts what glass can leak.
+function instrument() {
+  const live = {
+    glCreated: 0,
+    workersCreated: 0,
+    workersTerminated: 0,
+    workerSurfaces: 0,
+    roObservers: new Set(),
+    moActive: new Set(),
+    raf: new Set(),
+    intervals: new Set(),
+    timeouts: new Set(),
+    listeners: [],
+  };
+  const seenContexts = new WeakSet();
+  const wrapGetContext = (C) => {
+    if (!C) return;
+    const orig = C.prototype.getContext;
+    C.prototype.getContext = function getContext(kind, ...rest) {
+      const ctx = orig.call(this, kind, ...rest);
+      if (ctx && /webgl/i.test(String(kind)) && !seenContexts.has(ctx)) {
+        seenContexts.add(ctx);
+        live.glCreated++;
+      }
+      return ctx;
+    };
+  };
+  wrapGetContext(window.HTMLCanvasElement);
+  wrapGetContext(window.OffscreenCanvas);
+
+  if (window.Worker) {
+    const W = window.Worker;
+    window.Worker = class extends W {
+      constructor(...args) {
+        super(...args);
+        live.workersCreated++;
+      }
+      terminate() {
+        live.workersTerminated++;
+        return super.terminate();
+      }
+      postMessage(message, ...rest) {
+        if (message && message.type === "attach") live.workerSurfaces++;
+        if (message && message.type === "detach") live.workerSurfaces--;
+        return super.postMessage(message, ...rest);
+      }
+    };
+  }
+
+  const RO = window.ResizeObserver;
+  window.ResizeObserver = class extends RO {
+    constructor(cb) {
+      super(cb);
+      this.__targets = new Set();
+      live.roObservers.add(this);
+    }
+    observe(target, options) {
+      this.__targets.add(target);
+      return super.observe(target, options);
+    }
+    unobserve(target) {
+      this.__targets.delete(target);
+      return super.unobserve(target);
+    }
+    disconnect() {
+      this.__targets.clear();
+      return super.disconnect();
+    }
+  };
+  const MO = window.MutationObserver;
+  window.MutationObserver = class extends MO {
+    observe(target, options) {
+      live.moActive.add(this);
+      return super.observe(target, options);
+    }
+    disconnect() {
+      live.moActive.delete(this);
+      return super.disconnect();
+    }
+  };
+
+  const rAF = window.requestAnimationFrame.bind(window);
+  const cAF = window.cancelAnimationFrame.bind(window);
+  window.requestAnimationFrame = (cb) => {
+    const id = rAF((t) => {
+      live.raf.delete(id);
+      cb(t);
+    });
+    live.raf.add(id);
+    return id;
+  };
+  window.cancelAnimationFrame = (id) => {
+    live.raf.delete(id);
+    return cAF(id);
+  };
+  const sI = window.setInterval.bind(window);
+  const cI = window.clearInterval.bind(window);
+  window.setInterval = (...args) => {
+    const id = sI(...args);
+    live.intervals.add(id);
+    return id;
+  };
+  window.clearInterval = (id) => {
+    live.intervals.delete(id);
+    return cI(id);
+  };
+  const sT = window.setTimeout.bind(window);
+  const cT = window.clearTimeout.bind(window);
+  window.setTimeout = (cb, ms, ...args) => {
+    const id = sT(
+      (...a) => {
+        live.timeouts.delete(id);
+        if (typeof cb === "function") cb(...a);
+      },
+      ms,
+      ...args,
+    );
+    live.timeouts.add(id);
+    return id;
+  };
+  window.clearTimeout = (id) => {
+    live.timeouts.delete(id);
+    return cT(id);
+  };
+
+  const label = (t) =>
+    t === window
+      ? "window"
+      : t === document
+        ? "document"
+        : window.visualViewport && t === window.visualViewport
+          ? "visualViewport"
+          : window.MediaQueryList && t instanceof window.MediaQueryList
+            ? "mediaQuery"
+            : null;
+  const capOf = (o) => (typeof o === "boolean" ? o : Boolean(o && o.capture));
+  const add = EventTarget.prototype.addEventListener;
+  const remove = EventTarget.prototype.removeEventListener;
+  EventTarget.prototype.addEventListener = function addEventListener(type, l, o) {
+    const where = label(this);
+    if (where && l) {
+      const cap = capOf(o);
+      if (!live.listeners.some((e) => e.t === this && e.type === type && e.l === l && e.cap === cap)) {
+        live.listeners.push({ t: this, where, type, l, cap });
+      }
+    }
+    return add.call(this, type, l, o);
+  };
+  EventTarget.prototype.removeEventListener = function removeEventListener(type, l, o) {
+    const cap = capOf(o);
+    const i = live.listeners.findIndex((e) => e.t === this && e.type === type && e.l === l && e.cap === cap);
+    if (i >= 0) live.listeners.splice(i, 1);
+    return remove.call(this, type, l, o);
+  };
+  // MediaQueryList.addListener / removeListener forward to the EventTarget methods.
+
+  window.__lgwLeaks = () => {
+    const listeners = {};
+    for (const e of live.listeners) {
+      const k = `${e.where}:${e.type}${e.cap ? ":capture" : ""}`;
+      listeners[k] = (listeners[k] ?? 0) + 1;
+    }
+    let roTargets = 0;
+    for (const o of live.roObservers) roTargets += o.__targets.size;
+    return {
+      glCreated: live.glCreated,
+      workersCreated: live.workersCreated,
+      workersAlive: live.workersCreated - live.workersTerminated,
+      workerSurfaces: live.workerSurfaces,
+      resizeTargets: roTargets,
+      mutationObservers: live.moActive.size,
+      rafPending: live.raf.size,
+      intervals: live.intervals.size,
+      timeouts: live.timeouts.size,
+      listeners,
+      filters: document.querySelectorAll("filter").length,
+      mirrors: document.querySelectorAll(".lgw-backdrop-mirror").length,
+      lensMarkers: document.querySelectorAll("[data-lgw-lens]").length,
+      elements: document.getElementsByTagName("*").length,
+    };
+  };
+}
+
+// Runs in the page: the modes.
+async function runMode({ mode, engine, cycles }) {
+  const { React, flushSync, createRoot, lgw, controllers } = window.__harness;
+  const h = React.createElement;
+  const host = document.getElementById("host");
+  const frames = (n) =>
+    new Promise((resolve) => {
+      let left = n;
+      const f = () => (--left <= 0 ? resolve() : requestAnimationFrame(f));
+      requestAnimationFrame(f);
+    });
+  const settle = async () => {
+    await frames(4);
+    await new Promise((r) => setTimeout(r, 700));
+    await frames(4);
+  };
+  const config = lgw.resolveGlassConfig({ engine });
+  // React commits of the glass subtree (Profiler works in the development build).
+  let commits = 0;
+  const onRender = () => {
+    commits++;
+  };
+
+  let mounted = null;
+  const once = async () => {
+    if (mode === "controller") {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "lgw-svg-host");
+      svg.setAttribute("aria-hidden", "true");
+      const el = document.createElement("div");
+      el.style.cssText = "position:relative;width:220px;height:64px;border-radius:32px";
+      host.append(svg, el);
+      const c = controllers.createGlassController(el, svg, config, {});
+      await frames(3);
+      mounted ??= { snapshot: window.__lgwLeaks(), diag: c.getDiagnostics() };
+      c.destroy();
+      el.remove();
+      svg.remove();
+      return;
+    }
+    if (mode === "stage-controller") {
+      // The markup GlassStage renders for Tier 0, driven by the vanilla stage controller.
+      const stageEl = document.createElement("div");
+      stageEl.className = "lgw-stage";
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "lgw-svg-host");
+      svg.setAttribute("aria-hidden", "true");
+      const canvas = document.createElement("canvas");
+      canvas.className = "lgw-hic-canvas";
+      canvas.setAttribute("content", "drawable");
+      canvas.setAttribute("layoutsubtree", "");
+      const scene = document.createElement("div");
+      scene.className = "lgw-hic-scene";
+      scene.setAttribute("drawable", "");
+      scene.textContent = "Scene";
+      const chrome = document.createElement("div");
+      chrome.className = "lgw-hic-chrome";
+      chrome.setAttribute("drawable", "");
+      chrome.textContent = "Chrome";
+      canvas.append(scene, chrome);
+      stageEl.append(svg, canvas);
+      host.append(stageEl);
+      const s = controllers.createStageController(
+        stageEl,
+        { engine, fullscreen: false },
+        { svgHost: svg, hic: { canvas, scene, chrome } },
+      );
+      await frames(3);
+      mounted ??= { snapshot: window.__lgwLeaks(), diag: { tier: s.getDiagnostics().tier } };
+      s.destroy();
+      stageEl.remove();
+      return;
+    }
+    const container = document.createElement("div");
+    host.append(container);
+    const rootApi = createRoot(container);
+    const glass =
+      mode === "react-stage"
+        ? h("div", { style: { width: 220, height: 64 } }, "Scene")
+        : mode === "react-tabbar"
+        ? h(lgw.GlassTabBar, {
+            items: [
+              { id: "a", label: "Home" },
+              { id: "b", label: "Search" },
+              { id: "c", label: "Library" },
+            ],
+            value: "a",
+            onChange() {},
+          })
+        : h(lgw.GlassSurface, { style: { width: 220, height: 64 } }, "Glass");
+    flushSync(() =>
+      rootApi.render(
+        h(
+          React.StrictMode,
+          null,
+          h(
+            lgw.GlassStage,
+            { fullscreen: false, engine },
+            mode === "react-stage"
+              ? [
+                  h(React.Profiler, { id: "glass", onRender, key: "scene" }, glass),
+                  h(lgw.GlassStage.Chrome, { key: "chrome" }, h("span", null, "Chrome")),
+                ]
+              : h(lgw.GlassStage.Chrome, null, h(React.Profiler, { id: "glass", onRender }, glass)),
+          ),
+        ),
+      ),
+    );
+    await frames(3);
+    mounted ??= { snapshot: window.__lgwLeaks(), diag: null };
+    rootApi.unmount();
+    container.remove();
+  };
+
+  for (let i = 0; i < 3; i++) await once();
+  await settle();
+  const baseline = window.__lgwLeaks();
+  mounted = null;
+  commits = 0;
+  const t0 = performance.now();
+  for (let i = 0; i < cycles; i++) await once();
+  const ms = performance.now() - t0;
+  const commitsPerMount = commits / cycles;
+  await settle();
+  const after = window.__lgwLeaks();
+  return { baseline, after, mounted, ms, commitsPerMount };
+}
+
+const STAGE_ENGINES = ["auto", "html-in-canvas", "svg-backdrop", "svg-content", "gpu-scene"];
+const modes = [
+  ...(hasControllers
+    ? [
+        { mode: "controller", engine: "auto" },
+        { mode: "controller", engine: "gpu-scene" },
+      ]
+    : []),
+  { mode: "react-surface", engine: "auto" },
+  { mode: "react-surface", engine: "gpu-scene" },
+  { mode: "react-tabbar", engine: "auto" },
+  // Stage only (F-1.2): GlassStage with no glass in it, per tier. On Chrome, auto and
+  // html-in-canvas are Tier 0 (HicStage); WebKit and Firefox resolve them to Tier 2.
+  ...STAGE_ENGINES.map((engine) => ({ mode: "react-stage", engine })),
+  ...(hasStageController ? STAGE_ENGINES.map((engine) => ({ mode: "stage-controller", engine })) : []),
+];
+
+const launchers = {
+  chrome: () => chromium.launch({ channel: process.env.CHANNEL || "chrome", headless: true }),
+  webkit: () => webkit.launch(webkitPath ? { executablePath: webkitPath } : {}),
+  firefox: () => firefox.launch({ channel: process.env.FIREFOX_CHANNEL ?? "moz-firefox" }),
+};
+
+// What must come back: everything but the running totals of contexts and Workers created.
+const steady = (s) => Object.fromEntries(Object.entries(s).filter(([k]) => k !== "glCreated" && k !== "workersCreated"));
+
+let failures = 0;
+const report = { package: path.relative(root, pkgRoot) || ".", cycles, results: [] };
+for (const engineName of engines) {
+  const browser = await launchers[engineName]();
+  const version = browser.version();
+  for (const m of modes) {
+    const page = await browser.newPage({ viewport: { width: 900, height: 600 }, deviceScaleFactor: 2 });
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") errors.push(msg.text());
+    });
+    await page.addInitScript(instrument);
+    await page.goto(base);
+    await page.waitForFunction(() => Boolean(window.__harness));
+    const r = await page.evaluate(runMode, { ...m, cycles });
+    const label = `[${engineName} ${version}] ${m.mode} engine=${m.engine}`;
+    const same = JSON.stringify(steady(r.after)) === JSON.stringify(steady(r.baseline));
+    const newGl = r.after.glCreated - r.baseline.glCreated;
+    const newWorkers = r.after.workersCreated - r.baseline.workersCreated;
+    const ref = baselineReport?.results.find(
+      (x) => x.engine === engineName && x.mode === m.mode && x.engineOption === m.engine,
+    );
+    let creationOk;
+    let parity = "";
+    if (m.mode === "controller") {
+      creationOk = newGl === 0 && newWorkers === 0;
+    } else if (m.mode === "stage-controller") {
+      // Same WebGL contexts per cycle as the React GlassStage in this run (Tier 0 makes one per
+      // mount on both), no Workers, and the same tier.
+      const react = report.results.find(
+        (x) => x.engine === engineName && x.mode === "react-stage" && x.engineOption === m.engine,
+      );
+      creationOk = newWorkers === 0 && react !== undefined && newGl === react.newGl;
+      parity = `, React GlassStage in this run: contexts ${react?.newGl}, tier ${r.mounted.diag?.tier}`;
+    } else if (ref) {
+      const mountedSame =
+        JSON.stringify(steady(ref.mounted.snapshot)) === JSON.stringify(steady(r.mounted.snapshot));
+      creationOk = newGl === ref.newGl && newWorkers === ref.newWorkers && mountedSame;
+      parity = `, baseline build: contexts ${ref.newGl}, Workers ${ref.newWorkers}, mounted counts equal ${mountedSame}`;
+      if (!mountedSame) {
+        console.log("  mounted (baseline build)", JSON.stringify(steady(ref.mounted.snapshot)));
+        console.log("  mounted (this build)    ", JSON.stringify(steady(r.mounted.snapshot)));
+      }
+    } else {
+      creationOk = newWorkers === 0;
+      if (newGl) parity = " (GlassStage Tier 0 context per mount; pass BASELINE to check parity)";
+    }
+    const known = errors.filter((e) =>
+      KNOWN_WARNINGS.some((k) => k.modes.includes(m.mode) && k.match.test(e)),
+    );
+    const unknown = errors.filter((e) => !known.includes(e));
+    if (known.length) parity += `, known baseline warnings ${known.length}`;
+    const ok = same && creationOk && unknown.length === 0;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} ${label}: ${cycles} cycles in ${Math.round(r.ms)} ms, ${r.commitsPerMount} React commits per mount, back to baseline ${same}, new WebGL contexts ${newGl}, new Workers ${newWorkers}, page errors ${unknown.length}${parity}`,
+    );
+    if (!same) {
+      console.log("  baseline", JSON.stringify(steady(r.baseline)));
+      console.log("  after   ", JSON.stringify(steady(r.after)));
+    }
+    if (unknown.length) console.log("  errors", unknown.slice(0, 5));
+    if (known.length) {
+      const k = KNOWN_WARNINGS.find((w) => w.match.test(known[0]));
+      console.log(`  known: ${k.why}`);
+    }
+    report.results.push({
+      engine: engineName,
+      version,
+      mode: m.mode,
+      engineOption: m.engine,
+      ok,
+      newGl,
+      newWorkers,
+      errors,
+      ...r,
+    });
+    await page.close();
+  }
+  await browser.close();
+}
+server.close();
+writeFileSync(path.join(out, "report.json"), JSON.stringify(report, null, 2));
+console.log(`\n${failures === 0 ? "ALL PASS" : `${failures} FAILED`}; report: ${path.join(out, "report.json")}`);
+process.exit(failures === 0 ? 0 : 1);
