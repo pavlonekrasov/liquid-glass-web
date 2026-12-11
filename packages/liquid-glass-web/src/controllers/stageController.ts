@@ -72,6 +72,13 @@ export interface StageSnapshot {
   readonly capabilities: GlassCapabilities;
   /** The stage's material: its own props, or the config a child synced (`syncStageConfig`). */
   readonly config: ResolvedGlassConfig;
+  /**
+   * The stage's own material: its props resolved, before any child's `syncStageConfig`. A child
+   * that syncs its config resolves it from this, not from `config`: `config` is its own output
+   * echoed back, and resolving on top of it never settles (a new object each round, and an rgba
+   * tint's alpha compounding into `tintAlpha`).
+   */
+  readonly baseConfig: ResolvedGlassConfig;
   /** The Tier 0 bridge while the tier is `html-in-canvas`, else null. */
   readonly hicBridge: HicGlassBridge | null;
   readonly useHic: boolean;
@@ -371,6 +378,7 @@ export function createStageController(
         tier,
         capabilities,
         effectiveConfig,
+        stageConfig,
         activeBridge,
         legibility,
         effectiveFg,
@@ -383,6 +391,7 @@ export function createStageController(
         tier,
         capabilities,
         config: effectiveConfig,
+        baseConfig: stageConfig,
         hicBridge: activeBridge,
         useHic,
         reducedMotion: capabilities.reducedMotion,
