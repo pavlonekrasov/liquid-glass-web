@@ -353,6 +353,7 @@ try {
       ghostTransform: ghost ? getComputedStyle(ghost).transform : null,
       filterId: filter?.id ?? null,
       displacementBands: filter ? filter.querySelectorAll('feDisplacementMap').length : 0,
+      floodCount: filter ? filter.querySelectorAll('feFlood').length : 0,
       trackMaskImage: track ? getComputedStyle(track).maskImage?.slice(0, 48) : null,
       trackMaskMode: track ? getComputedStyle(track).maskMode : null,
       wrapRect: wrapRect
@@ -642,8 +643,9 @@ report.gates = {
       report.materialLab?.hasDialKitPanel &&
       report.materialLab?.exportDrawerWorks,
   ),
-  tier2AaveFiveBandsRendered:
-    report.tier2Aave?.displacementBands === 5 &&
+  tier2AaveSinglePassRefraction:
+    report.tier2Aave?.displacementBands === 1 &&
+    report.tier2Aave?.floodCount === 0 &&
     Boolean(report.tier2Aave?.hasGhostBar) &&
     (report.tier2Aave?.aavePixelCheck?.diffPixels ?? 0) > 50,
   daylightWcagAndTintParity:

@@ -18,7 +18,6 @@ import {
   maxSpectralFactor,
   sheetScale,
   SPECTRAL_BANDS,
-  SPECTRAL_BANDS_2,
   spectralDelta,
   tileScale,
   type DualLightingSpec,
@@ -159,7 +158,7 @@ function placeRect(el: Element, rect: LensRect | null, box?: { width: number; he
   setAttrs(el, { x: r.x, y: r.y, width: r.width, height: r.height });
 }
 
-type DispersionMode = "single" | "spectral2" | "spectral5";
+type DispersionMode = "single" | "aspect" | "spectral5";
 
 interface DisplacementPass {
   readonly el: SVGFEDisplacementMapElement;
@@ -189,11 +188,13 @@ interface FilterRefs {
  * maps (`greySplit = true`) fused with `feColorMatrix` into two sequential axis passes.
  * Neutral greys sit on the D65 achromatic axis so Display-P3 / Rec.2020 screens do not
  * skew or shrink the rim pull (Rule W7), while holding 60 fps (`p50 ~16.7 ms`).
- * Tier 2 uses five spectral bands on Gecko (`userSpaceOnUse`). On WebKit
- * (`objectBoundingBox`), every SVG filter stays strictly within Rule W5's 2-pass
- * `feDisplacementMap` budget: small lifted loupes normalize aspect ratio with one
- * `feColorMatrix` to run 2-band Warm/Cool dispersion (`spectral2`, 2 passes total), while
- * full-size SVG fallback mirrors run a single 2-pass axis split.
+ * Tier 2 Gecko SVG-fallback mirrors keep five spectral bands (`userSpaceOnUse`); WebKit
+ * fallback mirrors keep 1 tap as two axis passes (Rule W5). Dispersion belongs to the backdrop
+ * (GPU WebGL2 mirror), never to the raised content: on the content path, spectral bands pull
+ * 11 px label ink apart by up to 2.8 px (WebKit 2 bands) / 3.7 px (Gecko 5 bands) at full pull,
+ * and each band's opaque ground flood turns the gap into a second, full-opacity coloured glyph
+ * copy. The content-path filter is therefore one geometric pass: `aspect` on WebKit, `single`
+ * on Gecko.
  */
 function buildFilterNode(
   id: string,
@@ -453,11 +454,12 @@ function buildFilterNode(
     return refs();
   }
 
-  if (dispersionMode === "spectral2") {
-    // Aspect-normalize the RG map once so each spectral band takes 1 `feDisplacementMap`
-    // pass instead of 2 (2 CPU passes total on WebKit, obeying Rule W5). Grounding RGB
-    // over white (dark foreground) or black (light foreground) and masking with the alpha union produces
-    // full-chroma orange & electric-blue fringes in normal blend mode with zero clamping.
+  if (dispersionMode === "aspect") {
+    // WebKit content-path loupe (objectBoundingBox): normalize the RG map with
+    // `boxAspectMapMatrix` so X+Y displace in one CPU `feDisplacementMap` pass
+    // (`scale = px / min(width, height)`) instead of two axis passes (Rule W5). Same map
+    // geometry the former 2-band loupe used per band; kept to small loupes, where the long
+    // axis keeps >= 2/3 of its 8-bit map precision.
     aspectMatrix = document.createElementNS(SVG_NS, "feColorMatrix");
     setAttrs(aspectMatrix, {
       in: "map",
@@ -466,92 +468,16 @@ function buildFilterNode(
       result: "map_aspect",
     });
     filter.append(aspectMatrix);
-
-    for (let i = 0; i < SPECTRAL_BANDS_2.length; i++) {
-      const band = SPECTRAL_BANDS_2[i];
-      const disp = document.createElementNS(SVG_NS, "feDisplacementMap");
-      setAttrs(disp, {
-        in: "SourceGraphic",
-        in2: "map_aspect",
-        scale: 0,
-        xChannelSelector: "R",
-        yChannelSelector: "G",
-        result: `d_${band.id}`,
-      });
-      filter.append(disp);
-      displacements.push({ el: disp, band: i, axis: "min" });
-    }
-
-    const alphaUnion = document.createElementNS(SVG_NS, "feComposite");
-    setAttrs(alphaUnion, {
-      in: `d_${SPECTRAL_BANDS_2[0].id}`,
-      in2: `d_${SPECTRAL_BANDS_2[1].id}`,
-      operator: "over",
-      result: "a_over",
+    const disp = document.createElementNS(SVG_NS, "feDisplacementMap");
+    setAttrs(disp, {
+      in: "SourceGraphic",
+      in2: "map_aspect",
+      scale: 0,
+      xChannelSelector: "R",
+      yChannelSelector: "G",
     });
-    filter.append(alphaUnion);
-
-    const ground = document.createElementNS(SVG_NS, "feFlood");
-    setAttrs(ground, {
-      "flood-color": darkInk ? "#ffffff" : "#000000",
-      "flood-opacity": 1,
-      result: "gnd",
-    });
-    filter.append(ground);
-
-    let accum = "";
-    for (let i = 0; i < SPECTRAL_BANDS_2.length; i++) {
-      const band = SPECTRAL_BANDS_2[i];
-      const gId = `g_${band.id}`;
-      const colId = `c_${band.id}`;
-      const overGnd = document.createElementNS(SVG_NS, "feComposite");
-      setAttrs(overGnd, {
-        in: `d_${band.id}`,
-        in2: "gnd",
-        operator: "over",
-        result: gId,
-      });
-      const mat = document.createElementNS(SVG_NS, "feColorMatrix");
-      setAttrs(mat, {
-        in: gId,
-        type: "matrix",
-        values: `${band.r} 0 0 0 0  0 ${band.g} 0 0 0  0 0 ${band.b} 0 0  0 0 0 1 0`,
-        result: colId,
-      });
-      filter.append(overGnd, mat);
-      if (i === 0) {
-        accum = colId;
-      } else {
-        const comp = document.createElementNS(SVG_NS, "feComposite");
-        setAttrs(comp, {
-          in: accum,
-          in2: colId,
-          operator: "arithmetic",
-          k1: 0,
-          k2: 1,
-          k3: 1,
-          k4: 0,
-          result: "rgb_sum",
-        });
-        filter.append(comp);
-        accum = "rgb_sum";
-      }
-    }
-
-    const rgbFull = document.createElementNS(SVG_NS, "feColorMatrix");
-    setAttrs(rgbFull, {
-      in: accum,
-      type: "matrix",
-      values: "1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0 1",
-      result: "rgb_full",
-    });
-    const masked = document.createElementNS(SVG_NS, "feComposite");
-    setAttrs(masked, {
-      in: "rgb_full",
-      in2: "a_over",
-      operator: "in",
-    });
-    filter.append(rgbFull, masked);
+    filter.append(disp);
+    displacements.push({ el: disp, band: -1, axis: "min" });
     return refs();
   }
 
@@ -854,10 +780,11 @@ export function createGlassController(
     const f = filterRef.current;
     if (!f) return;
     const delta = spectralDelta(dispersion);
-    const bands = f.dispersionMode === "spectral2" ? SPECTRAL_BANDS_2 : SPECTRAL_BANDS;
+    // `single` has one pass with no band; only the Gecko backdrop mirror builds `spectral5`.
+    const bands = f.dispersionMode === "spectral5" ? SPECTRAL_BANDS : null;
     const fmt = (n: number) => String(Math.round(n * 1000) / 1000);
     for (const pass of f.displacements) {
-      const factor = pass.band < 0 ? 1 : 1 + bands[pass.band].offset * delta;
+      const factor = pass.band < 0 || !bands ? 1 : 1 + bands[pass.band].offset * delta;
       const scale = boxDisplacementScale(s * factor, pass.axis, f.box.width, f.box.height);
       pass.el.setAttribute(
         "scale",
@@ -1233,19 +1160,20 @@ export function createGlassController(
 
           // Tier 1 (Chromium backdrop): pure-grey X/Y maps (Display-P3 invariant, Rule W7),
           // with 5-band spectral dispersion when `activeDispersion > 0.01` (e.g. lifted loupes).
-          // Tier 2 Gecko: 5 spectral bands on content/SVG-fallback.
-          // Tier 2 WebKit (`boxUnits`): strictly <= 2 CPU `feDisplacementMap` passes (Rule W5).
-          // Small lifted loupes normalize aspect ratio via one `feColorMatrix` to run 2-band
-          // Warm/Cool dispersion (`spectral2`, 2 passes total); full-size fallback mirrors stay
-          // at 1 tap (2 axis passes), while primary backdrop refraction runs on GPU WebGL2.
+          // Tier 2 SVG-fallback mirrors: 5 spectral bands on Gecko, 1 tap (2 axis passes) on
+          // WebKit. Tier 2 content path (`contentPath`, the raised ghost bar): one geometric
+          // pass, no spectral bands. Its labels are 11 px UI ink at the loupe rim, where band
+          // offsets plus the opaque per-band flood drew a second, coloured glyph copy. Backdrop
+          // dispersion stays on the WebGL2 mirror. WebKit (`boxUnits`) stays within Rule W5:
+          // 2 passes on fallback mirrors, 1 on the content path, never 10.
           const useBackdropUrl = !frostOnly && !contentPath && isChromium && !forceTier2;
           const useContentFilter = !frostOnly && (contentPath || mirrorNeedsSvg);
           const darkInk = contentPath && contentInk === "dark";
           const dispersionMode: DispersionMode =
-            !boxUnits && (useBackdropUrl || useContentFilter) && activeDispersion > 0.01
+            !boxUnits && (useBackdropUrl || (useContentFilter && !contentPath)) && activeDispersion > 0.01
               ? "spectral5"
-              : boxUnits && contentPath && role === "loupe" && activeDispersion > 0.01
-                ? "spectral2"
+              : boxUnits && contentPath
+                ? "aspect"
                 : "single";
           const greySplit = useBackdropUrl && !boxUnits;
           const buildSvgLens = (useBackdropUrl || useContentFilter) && !!host;
