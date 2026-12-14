@@ -257,7 +257,9 @@ export function GlassTabBar({
     mirrorBackdrop: useContentPath,
     frostOnly,
     scaleMultiplier: 1.0,
-    blurOverride: 0,
+    // The loupe sits on the frosted bar. On the SVG path it refracts that frost; the content path
+    // mirrors the page under the bar, so it applies the bar's frost itself.
+    blurOverride: useContentPath ? config.blur : 0,
     tintAlphaOverride: useContentPath
       ? Math.min(0.22, config.tintAlpha * 0.65)
       : Math.min(0.04, config.tintAlpha * 0.25),

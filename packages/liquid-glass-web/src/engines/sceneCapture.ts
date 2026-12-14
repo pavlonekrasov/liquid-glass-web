@@ -45,7 +45,14 @@ import {
   SceneLedger,
 } from "../core/displayList.ts";
 import { assignOrders, type OrderElement, paintSequence } from "../core/paintOrder.ts";
-import { backgroundChunks, bitmapScale, composeFloor, cornerRadii, parseBoxShadows } from "../core/sceneCaptureMath.ts";
+import {
+  backgroundChunks,
+  bitmapScale,
+  composeFloor,
+  cornerRadii,
+  parseBoxShadows,
+  snapRectToDevice,
+} from "../core/sceneCaptureMath.ts";
 import { getGlassTelemetry, GLASS_TELEMETRY_COUNTER } from "../core/telemetry.ts";
 import type { AtlasSource, GpuAtlas } from "./gpu/atlas.ts";
 import { ATLAS_MAX_BITMAP } from "./gpu/atlasPlanner.ts";
@@ -727,26 +734,42 @@ export class SceneCapture {
     const layers = parseCssBackgroundLayers(cs.backgroundImage, cs.backgroundSize, cs.backgroundPosition, cs.backgroundRepeat);
     if (layers.length === 0) return;
     const layerKey = `${cs.backgroundImage}|${cs.backgroundSize}|${cs.backgroundPosition}|${cs.backgroundRepeat}`;
-    const chunks = backgroundChunks(box, this.window, CHUNK_CSS).slice(0, MAX_CHUNKS);
-    const whole = chunks.length === 1 && chunks[0].width === box.width && chunks[0].height === box.height;
+    // Browsers snap a box to device pixels before they paint its background. Painting from the
+    // snapped box, in chunks snapped the same way, keeps every bitmap 1:1 with the device grid,
+    // so a hard edge (the lab checker) never blends into a row of in-between color.
+    const area = snapRectToDevice(box, this.scale);
+    if (area.deviceWidth < 1 || area.deviceHeight < 1) return;
+    const chunks = backgroundChunks(area, this.window, CHUNK_CSS).slice(0, MAX_CHUNKS);
+    const whole = chunks.length === 1 && chunks[0].width === area.width && chunks[0].height === area.height;
     const rounded = radii.some((r) => r > 0.25);
     let clip = own.clip;
     if (rounded && !whole) {
       // Chunks of a rounded box are clipped to its rounded border box together.
       clip = this.nodeId(el) * 4 + 1;
-      this.clips.set(clip, { id: clip, parent: own.clip, scroller: own.scroller, rect: this.norm(box, own.scroller), radii });
+      this.clips.set(clip, { id: clip, parent: own.clip, scroller: own.scroller, rect: this.norm(area, own.scroller), radii });
     }
     for (let i = 0; i < chunks.length; i += 1) {
       const c = chunks[i];
-      const s = bitmapScale(c.width, c.height, this.scale, ATLAS_MAX_BITMAP);
-      const bw = Math.max(1, Math.round(c.width * s));
-      const bh = Math.max(1, Math.round(c.height * s));
-      const key = `bg|${layerKey}|${box.width.toFixed(2)}x${box.height.toFixed(2)}|${c.x},${c.y}|${bw}x${bh}`;
+      const cell = snapRectToDevice(
+        { x: area.x + c.x, y: area.y + c.y, width: c.width, height: c.height },
+        this.scale,
+      );
+      if (cell.deviceWidth < 1 || cell.deviceHeight < 1) continue;
+      const s = bitmapScale(cell.width, cell.height, this.scale, ATLAS_MAX_BITMAP);
+      const exact = s >= this.scale;
+      const bw = exact ? cell.deviceWidth : Math.max(1, Math.round(cell.width * s));
+      const bh = exact ? cell.deviceHeight : Math.max(1, Math.round(cell.height * s));
+      // The box's origin relative to this chunk, a whole number of device px.
+      const dx = area.deviceX - cell.deviceX;
+      const dy = area.deviceY - cell.deviceY;
+      const ox = dx / this.scale;
+      const oy = dy / this.scale;
+      const key = `bg|${layerKey}|${area.deviceWidth}x${area.deviceHeight}@${this.scale}|${dx},${dy}|${bw}x${bh}`;
       const resource = this.bitmap(key, bw, bh, () => (ctx) => {
         let pending = false;
-        ctx.setTransform(bw / c.width, 0, 0, bh / c.height, 0, 0);
+        ctx.setTransform(bw / cell.width, 0, 0, bh / cell.height, 0, 0);
         for (let l = layers.length - 1; l >= 0; l -= 1) {
-          if (paintBackgroundLayer(ctx, layers[l], -c.x, -c.y, box.width, box.height, s, this.onAsyncLoad)) pending = true;
+          if (paintBackgroundLayer(ctx, layers[l], ox, oy, area.width, area.height, s, this.onAsyncLoad)) pending = true;
         }
         return pending;
       });
@@ -759,7 +782,7 @@ export class SceneCapture {
         scroller: own.scroller,
         clip,
         opacity,
-        rect: this.norm({ x: box.x + c.x, y: box.y + c.y, width: c.width, height: c.height }, own.scroller),
+        rect: this.norm(cell, own.scroller),
         radii: whole ? radii : [0, 0, 0, 0],
         bitmap: resource.id,
         source: { x: 0, y: 0, width: bw, height: bh },
