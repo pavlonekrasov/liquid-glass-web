@@ -434,17 +434,28 @@ test("tab bar legibility: samples the backdrop, reports to the stage, feeds the 
     });
     assert.equal(intervals.size, 1, "a 420 ms interval keeps sampling");
     assert.ok(dom.resources().windowListeners["scroll|false"] >= 1, "scrolling asks for a sample");
-    await settleAll();
-    const legibility = tb.getDiagnostics().legibility;
-    assert.ok(legibility, "a sample landed");
-    assert.equal(legibility.polarity, "dark", "a light backdrop gets dark ink");
-    assert.equal(stage.getDiagnostics().legibility?.polarity, "dark", "...and the stage heard it");
-    assert.ok(reports.some((d) => d.legibility === legibility), "onDiagnostics carries the legibility");
-    assert.ok(reports.at(-1).bar && reports.at(-1).loupe, "...and both bakes");
-    tb.destroy();
+    try {
+      await settleAll();
+      const first = tb.getDiagnostics().legibility;
+      assert.ok(first, "a sample landed");
+      assert.equal(first.polarity, "light", "the first sample keeps the committed ink: dark waits on the dwell");
+      assert.equal(stage.getDiagnostics().legibility?.polarity, "light", "...and the stage heard it");
+      // Past the 220 ms polarity dwell, the confirming sample the schedule asked for commits dark ink.
+      clockSkew += 300;
+      await settleAll();
+      const legibility = tb.getDiagnostics().legibility;
+      assert.equal(legibility.polarity, "dark", "a light backdrop gets dark ink once the dwell confirms it");
+      assert.equal(stage.getDiagnostics().legibility?.polarity, "dark", "...and the stage heard it");
+      assert.ok(reports.some((d) => d.legibility === legibility), "onDiagnostics carries the legibility");
+      assert.ok(reports.at(-1).bar && reports.at(-1).loupe, "...and both bakes");
+    } finally {
+      tb.destroy();
+      stage.destroy();
+      host.remove();
+    }
     assert.equal(intervals.size, 0, "destroy() clears the interval");
-    stage.destroy();
-    host.remove();
+    drainFrames();
+    dom.timers();
   } finally {
     dom.document.elementsFromPoint = savedHit;
   }
@@ -528,6 +539,8 @@ test("tab bar (React host): render, layout and update split like GlassTabBar; St
   assert.ok(flushes >= 2, "a press asks the host to render (pressed)");
   assert.equal(tb.getDiagnostics().pressed, true);
   assert.equal(tb.render(opts).loupeLifted, true);
+  tb.pointerUp(pointer(232));
+  assert.equal(tb.render(opts).loupeLifted, false, "the release drops it");
 
   tb.disconnect();
   assert.equal(svg.children.length, 0, "disconnect() destroys both glasses and removes their filters");

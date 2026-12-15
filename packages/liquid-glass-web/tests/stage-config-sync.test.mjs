@@ -124,9 +124,12 @@ test("explicit stage material props still win, and are the tab bar's base", asyn
 
 test("GlassTabBar resolves its config from the stage's own material, not from stage.config", () => {
   const src = readFileSync(path.join(pkgRoot, "src/components/GlassTabBar.tsx"), "utf8");
-  const resolve = src.match(/const config = useMemo\(\(\) => \{[\s\S]*?\r?\n {2}\]\);/)?.[0] ?? "";
+  // The config memo moved into GlassTabBar's L2 controller (F-1.8); GlassTabBar hands it the base.
+  const controller = readFileSync(path.join(pkgRoot, "src/controllers/tabBarController.ts"), "utf8");
+  const resolve = controller.match(/const config = memo\(\s*configMemo,[\s\S]*?\r?\n {4}\);/)?.[0] ?? "";
   assert.ok(resolve, "GlassTabBar's config memo");
   assert.ok(/useStageBaseConfig\(\)/.test(src), "GlassTabBar reads the stage's own material with useStageBaseConfig()");
+  assert.ok(/\bstageBaseConfig,/.test(src), "...and hands it to the controller");
   assert.ok(
     !/stage\.config/.test(resolve),
     "the config memo must not read stage.config: that is the tab bar's own output echoed back",

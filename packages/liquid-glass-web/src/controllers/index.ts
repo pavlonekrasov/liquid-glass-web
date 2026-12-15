@@ -65,3 +65,17 @@ export {
   type SwitchSnapshot,
 } from "./switchController.ts";
 export { NO_CONTAINER_VIEW, NO_STAGE_VIEW, type ContainerView, type StageView } from "./views.ts";
+export {
+  createTabBarController,
+  type TabBarController,
+  type TabBarControllerHooks,
+  type TabBarControllerOptions,
+  type TabBarDiagnostics,
+  type TabBarGlassDiagnostics,
+  type TabBarItem,
+  type TabBarNodes,
+  type TabBarPointer,
+  type TabBarSize,
+  type TabBarSnapshot,
+  type TabBarStageView,
+} from "./tabBarController.ts";
