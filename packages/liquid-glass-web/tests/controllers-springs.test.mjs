@@ -114,3 +114,40 @@ test("GlassSwitch springs: vanilla motion matches motion/react on every switch s
     }
   }
 });
+
+// F-1.5: every spring GlassSlider starts, with the exact options it passes: the five presets it
+// reads (the release settle without momentum is the plain interactive spring, unlike the switch),
+// the release settle with the incoming velocity it adds, over its own ranges (thumb centre
+// 16 <-> 140 px on a 156 px track, lift 0 <-> 1, stretch back to 1, glow 0 <-> 1).
+function sliderSprings() {
+  const out = [];
+  const sets = [["default", resolveGlassMotion()]];
+  for (const preset of ["snappy", "smooth", "bouncy"]) sets.push([preset, resolveGlassMotion({ preset })]);
+  for (const [name, motion] of sets) {
+    const s = motion.springs;
+    out.push([`${name}.micro (touch glow)`, s.micro, [[0, 1], [1, 0], [0.6, 0]]]);
+    out.push([`${name}.loupeLift (press)`, s.loupeLift, [[0, 1], [0.4, 1]]]);
+    out.push([`${name}.loupeSettle (release)`, s.loupeSettle, [[1, 0], [0.55, 0]]]);
+    out.push([`${name}.snappy (keyboard, Reduce Motion, stretch)`, s.snappy, [[78, 84.2], [16, 140], [140, 16], [1.08, 1], [0.94, 1]]]);
+    out.push([`${name}.interactive (release settle)`, s.interactive, [[109, 78], [151.3, 140], [8.4, 16]]]);
+    for (const velocity of [-2400, -120, 120, 2400]) {
+      out.push([`${name}.interactive + velocity ${velocity} (drag release)`, { ...s.interactive, velocity }, [[109, 78], [151.3, 140], [8.4, 16]]]);
+    }
+  }
+  return out;
+}
+
+test("GlassSlider springs: vanilla motion matches motion/react on every slider spring (60 frames, max delta 0)", async () => {
+  const springs = sliderSprings();
+  assert.equal(springs.length, 4 * (5 + 4), `sampled ${springs.length} slider springs`);
+  for (const [name, spring, ranges] of springs) {
+    for (const [from, to] of ranges) {
+      const a = await sampleCurve(vanilla.animate, spring, from, to);
+      const b = await sampleCurve(react.animate, spring, from, to);
+      assert.ok(a.length >= 2, `${name} produced frames`);
+      assert.equal(a.length, b.length, `${name} ${from}->${to}: same number of frames`);
+      const maxDelta = Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+      assert.equal(maxDelta, 0, `${name} ${from}->${to}: max delta ${maxDelta}`);
+    }
+  }
+});

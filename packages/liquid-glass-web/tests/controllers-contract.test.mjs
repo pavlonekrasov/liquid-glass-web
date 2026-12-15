@@ -298,3 +298,54 @@ test("the root entry keeps exactly its exports while hooks move into controllers
     .sort();
   assert.deepEqual(types, fixture.types, "dist/index.d.ts exports the same value and type names");
 });
+
+// ---- F-1.5 Slider (self-contained block: sibling extractions append their own) ----
+
+test("F-1.5: built ./controllers exports createSliderController in bare Node (ESM and CJS)", (t) => {
+  if (!distBuilt) {
+    t.skip("dist/ not built yet; run pnpm build:pkg first");
+    return;
+  }
+  const [esm, cjs] = importWithoutDom(CONTROLLER_DIST.map((rel) => path.join(pkgRoot, rel)));
+  assert.ok(esm.ok, esm.error);
+  assert.ok(cjs.ok, cjs.error);
+  assert.ok(esm.exports.includes("createSliderController"), "./controllers exports createSliderController (ESM)");
+  assert.ok(cjs.exports.includes("createSliderController"), "./controllers exports createSliderController (CJS)");
+});
+
+test("GlassSlider is a thin React caller of the L2 slider controller", () => {
+  const source = read("src/components/GlassSlider.tsx");
+  assert.match(source, /createSliderController\(/, "GlassSlider creates a slider controller");
+  for (const engineWork of [
+    /addEventListener/,
+    /requestAnimationFrame/,
+    /setTimeout/,
+    /setPointerCapture/,
+    /getBoundingClientRect/,
+    /performance\.now/,
+    /resolveGlassConfig/,
+    /useLiquidGlass/,
+    /upsertSurface/,
+    /upsertLoupe/,
+    /paintTouchGlow/,
+    /glassDeformationForSize/,
+    /rubberband/,
+    /clamp01/,
+    /Number\.isFinite/,
+    /\.style\./,
+    /\banimate\(/,
+    /from "motion\/react"/,
+  ]) {
+    assert.doesNotMatch(source, engineWork, `GlassSlider keeps no engine work (${engineWork})`);
+  }
+});
+
+test("spring guard (F-1.5): the slider animates with vanilla motion and the resolved springs", () => {
+  const sliderPath = "src/controllers/sliderController.ts";
+  assert.ok(existsSync(path.join(pkgRoot, sliderPath)), `${sliderPath} exists`);
+  const sliderSrc = read(sliderPath);
+  assert.match(sliderSrc, /import \{[^}]*\banimate\b[^}]*\} from "motion";/, "the slider springs come from vanilla motion");
+  for (const spring of ["micro", "loupeLift", "snappy", "interactive", "loupeSettle"]) {
+    assert.match(sliderSrc, new RegExp(`springs\\.${spring}\\b`), `the slider reads the resolved ${spring} spring`);
+  }
+});
