@@ -199,6 +199,8 @@ test("button (vanilla, Tier 1): bakes its glass, presses on the micro spring, pu
   assert.ok(tx > 0 && ty > 0, `the pull follows the pointer (${tx}, ${ty})`);
   assert.notEqual(sx, sy, "the pull stretches the glass along the drag");
 
+  // motion caches its clock until the next microtask; a browser runs one between frames.
+  await dom.settle();
   btn.release();
   assert.equal(dom.resources().windowListeners["pointerup|false"], undefined, "release drops the window listeners");
   await dom.settle();
