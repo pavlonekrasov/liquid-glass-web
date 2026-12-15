@@ -730,6 +730,7 @@ try {
     return {
       filterId: id ?? null,
       displacementBands: filter ? filter.querySelectorAll("feDisplacementMap").length : 0,
+      floodCount: filter ? filter.querySelectorAll("feFlood").length : 0,
       hasGhostBar: Boolean(document.querySelector(".lgw-loupe__ghost-bar")),
     };
   });
@@ -856,8 +857,10 @@ report.gates = {
     report.tier1.daylightFeed?.fg === "dark" &&
     (report.tier1.daylightFeed?.worstContrast ?? 0) >= 4.5 &&
     Boolean(report.tier1.daylightFeed?.tintParity),
-  tier2AaveFiveBands:
-    report.tier2Aave?.displacementBands === 5 && Boolean(report.tier2Aave?.hasGhostBar),
+  tier2AaveSinglePass:
+    report.tier2Aave?.displacementBands === 1 &&
+    report.tier2Aave?.floodCount === 0 &&
+    Boolean(report.tier2Aave?.hasGhostBar),
 };
 
 writeFileSync(path.join(out, "report.json"), JSON.stringify(report, null, 2));
