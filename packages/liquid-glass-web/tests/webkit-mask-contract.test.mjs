@@ -23,6 +23,7 @@ test("no shipped CSS or source relies on mask-mode: luminance (Rule W1)", () => 
     "src/components/GlassSwitch.tsx",
     "src/controllers/switchController.ts",
     "src/components/GlassSlider.tsx",
+    "src/controllers/sliderController.ts",
     "src/engines/useLiquidGlass.ts",
     "src/controllers/glassController.ts",
     "src/primitives/GlassContainer.tsx",
@@ -117,7 +118,8 @@ test("Tier 2 loupe copies stay in normal flow so WebKit uses the clip's filter b
     "src/components/GlassTabBar.tsx",
     // GlassSwitch's paint moved into its L2 controller (F-1.4).
     "src/controllers/switchController.ts",
-    "src/components/GlassSlider.tsx",
+    // GlassSlider's paint moved into its L2 controller (F-1.5).
+    "src/controllers/sliderController.ts",
   ]) {
     const src = read(rel);
     assert.match(src, /(?:ghostBar|ghostTrackRef\.current)\.style\.marginLeft\s*=/);

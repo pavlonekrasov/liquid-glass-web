@@ -64,4 +64,15 @@ export {
   type SwitchPointer,
   type SwitchSnapshot,
 } from "./switchController.ts";
+export {
+  createSliderController,
+  type SliderController,
+  type SliderControllerHooks,
+  type SliderControllerOptions,
+  type SliderDiagnostics,
+  type SliderKey,
+  type SliderNodes,
+  type SliderPointer,
+  type SliderSnapshot,
+} from "./sliderController.ts";
 export { NO_CONTAINER_VIEW, NO_STAGE_VIEW, type ContainerView, type StageView } from "./views.ts";
