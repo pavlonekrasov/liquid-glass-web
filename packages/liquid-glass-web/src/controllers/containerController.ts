@@ -505,7 +505,12 @@ export function createContainerController(
 
         if (!webglInitTriedRef.current) {
           webglInitTriedRef.current = true;
-          webglRef.current = createUnionWebGLRenderer(canvas);
+          // A canvas that left the document and came back gets its context restored a task
+          // later: paint the last frame again then.
+          webglRef.current = createUnionWebGLRenderer(canvas, () => {
+            const snap = lastRenderedRef.current;
+            if (snap) paintUnionSurfaceMemo.value?.(snap.w, snap.h, snap.caps);
+          });
         }
 
         if (webglRef.current && webglRef.current.renderCapsules(w, h, caps, safeMergeRadius, params)) {
