@@ -327,6 +327,29 @@ async function runMode({ mode, engine, cycles }) {
     await frames(2);
   };
 
+  // F-1.8: a press on the first tab (the loupe blooms), a drag past the 10 px touch slop onto the
+  // next tab (scrub, catch-up spring, drag-stretch rAF, cutout mask on Tier 2) and a release that
+  // selects it; the unmount lands while the settle springs and the legibility schedule run.
+  const dragTabBar = async (track) => {
+    const tabs = track.querySelectorAll(".lgw-tab");
+    const a = tabs[0].getBoundingClientRect();
+    const b = tabs[1].getBoundingClientRect();
+    const y = a.top + a.height / 2;
+    const ev = (type, x) =>
+      track.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, isPrimary: true, clientX: x, clientY: y }),
+      );
+    const x0 = a.left + a.width / 2;
+    ev("pointerdown", x0);
+    await frames(2);
+    ev("pointermove", x0 + 14);
+    await frames(1);
+    ev("pointermove", b.left + b.width / 2);
+    await frames(1);
+    ev("pointerup", b.left + b.width / 2);
+    await frames(2);
+  };
+
   let mounted = null;
   // `idle`: hold the React mount, let it settle for 500 ms, then count the glass subtree's commits
   // over the next 700 ms into `idle.commits`. A settled page commits nothing.
@@ -478,6 +501,142 @@ async function runMode({ mode, engine, cycles }) {
       stageEl.remove();
       return;
     }
+    if (mode === "tabbar-controller") {
+      // F-1.8: the vanilla stage (GlassStage's Tier 0 markup) and GlassTabBar's markup in its chrome
+      // layer, driven by createTabBarController: the host renders the loupe's scrim and ghost bar
+      // only on the content path, and re-renders aria-selected, tabindex and is-active on a change.
+      const stageEl = document.createElement("div");
+      stageEl.className = "lgw-stage";
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "lgw-svg-host");
+      svg.setAttribute("aria-hidden", "true");
+      const canvas = document.createElement("canvas");
+      canvas.className = "lgw-hic-canvas";
+      canvas.setAttribute("layoutsubtree", "");
+      const scene = document.createElement("div");
+      scene.className = "lgw-hic-scene";
+      scene.textContent = "Scene";
+      const chrome = document.createElement("div");
+      chrome.className = "lgw-hic-chrome";
+      canvas.append(scene, chrome);
+      stageEl.append(svg, canvas);
+      host.append(stageEl);
+      const s = controllers.createStageController(
+        stageEl,
+        { engine, fullscreen: false },
+        { svgHost: svg, hic: { canvas, scene, chrome } },
+      );
+      if (s.getDiagnostics().tier !== "html-in-canvas") stageEl.append(chrome);
+      const el = (tag, className, hidden = true) => {
+        const n = document.createElement(tag);
+        n.className = className;
+        if (hidden) n.setAttribute("aria-hidden", "true");
+        return n;
+      };
+      const items = [
+        { id: "a", label: "Home" },
+        { id: "b", label: "Search" },
+        { id: "c", label: "Library" },
+      ];
+      const wrap = el("div", "lgw-tabbar-wrap", false);
+      const bar = el("div", "lgw-glass-surface lgw-tabbar lgw-tabbar--compact", false);
+      bar.setAttribute("role", "tablist");
+      bar.setAttribute("aria-label", "Navigation tabs");
+      const scrim = el("div", "lgw-scrim");
+      scrim.style.opacity = "0";
+      const barGlow = el("span", "lgw-touch-glow");
+      const track = el("div", "lgw-tabbar__track", false);
+      const thumb = el("div", "lgw-tabbar__thumb lgw-tabbar__thumb--refracting-loupe");
+      const tabs = items.map((item) => {
+        const b = el("button", "lgw-tab", false);
+        b.type = "button";
+        b.setAttribute("role", "tab");
+        b.setAttribute("aria-label", item.label);
+        const label = el("span", "lgw-tab__label", false);
+        label.textContent = item.label;
+        b.append(label);
+        return b;
+      });
+      track.append(thumb, ...tabs);
+      bar.append(scrim, barGlow, track);
+      const loupe = el("div", "lgw-glass-surface lgw-loupe lgw-loupe--compact");
+      const loupeGlow = el("span", "lgw-touch-glow");
+      loupe.append(loupeGlow);
+      wrap.append(bar, loupe);
+      chrome.append(wrap);
+      let ghostBar = null;
+      const syncGhost = (contentPath) => {
+        if (!contentPath || ghostBar) return;
+        loupe.classList.add("is-aave-content");
+        const loupeScrim = el("div", "lgw-scrim");
+        loupeScrim.style.opacity = "0";
+        const clip = el("div", "lgw-loupe__content-clip");
+        ghostBar = el("div", "lgw-loupe__ghost-bar lgw-tabbar--compact");
+        ghostBar.inert = true;
+        const ghostTrack = el("div", "lgw-tabbar__track", false);
+        for (const item of items) {
+          const t = el("div", "lgw-tab", false);
+          const label = el("span", "lgw-tab__label", false);
+          label.textContent = item.label;
+          t.append(label);
+          ghostTrack.append(t);
+        }
+        ghostBar.append(ghostTrack);
+        clip.append(ghostBar);
+        loupe.prepend(loupeScrim);
+        loupe.append(clip);
+      };
+      let value = "a";
+      const paint = (snap) => {
+        bar.classList.toggle("is-scrubbing", snap.scrubbing);
+        loupe.classList.toggle("is-lifted", snap.loupeLifted);
+        tabs.forEach((t, i) => {
+          t.setAttribute("aria-selected", String(i === snap.activeIndex));
+          t.tabIndex = i === snap.activeIndex ? 0 : -1;
+          t.classList.toggle("is-active", i === snap.shownIndex);
+        });
+      };
+      const c = controllers.createTabBarController(
+        { root: wrap, bar, barGlow, track, thumb, tabs, loupe, loupeGlow, ghostBar: () => ghostBar },
+        s,
+        null,
+        {
+          items,
+          value,
+          onChange(next) {
+            value = next;
+            c.update({ value: next });
+            paint(c.getDiagnostics());
+          },
+        },
+      );
+      syncGhost(c.getDiagnostics().useContentPath);
+      paint(c.getDiagnostics());
+      const forward = (type, fn) => track.addEventListener(type, fn);
+      forward("pointerdown", (e) => c.pointerDown(e));
+      forward("pointermove", (e) => c.pointerMove(e));
+      forward("pointerup", (e) => c.pointerUp(e));
+      forward("pointercancel", (e) => c.pointerCancel(e));
+      forward("keydown", (e) => c.keyDown(e));
+      tabs.forEach((t, i) => t.addEventListener("click", () => c.tabClick(i)));
+      await frames(3);
+      if (s.getDiagnostics().tier !== "html-in-canvas" && chrome.parentNode === canvas) stageEl.append(chrome);
+      // No stage subscription yet (F-2): a vanilla host passes the stage's settled tier down.
+      c.update({});
+      syncGhost(c.getDiagnostics().useContentPath);
+      c.update({});
+      paint(c.getDiagnostics());
+      await frames(3);
+      mounted ??= {
+        snapshot: window.__lgwLeaks(),
+        diag: { tier: s.getDiagnostics().tier, contentPath: c.getDiagnostics().useContentPath },
+      };
+      await dragTabBar(track);
+      c.destroy();
+      s.destroy();
+      stageEl.remove();
+      return;
+    }
     if (mode === "container-controller" || mode === "surface-controller") {
       // The vanilla stage (with GlassStage's Tier 0 markup), then a container with two surfaces, or
       // one surface alone, in its chrome layer: the markup GlassContainer and GlassSurface render.
@@ -619,6 +778,7 @@ async function runMode({ mode, engine, cycles }) {
     await frames(3);
     mounted ??= { snapshot: window.__lgwLeaks(), diag: null };
     if (mode === "react-switch") await dragSwitch(container.querySelector(".lgw-switch"));
+    if (mode === "react-tabbar") await dragTabBar(container.querySelector(".lgw-tabbar__track"));
     if (idle) {
       await new Promise((r) => setTimeout(r, 500));
       const before = commits;
@@ -677,6 +837,14 @@ const modes = [
   // tier. Each cycle presses, drags past the middle and releases, then unmounts mid-spring.
   ...STAGE_ENGINES.map((engine) => ({ mode: "react-switch", engine })),
   ...(hasSwitchController ? STAGE_ENGINES.map((engine) => ({ mode: "switch-controller", engine })) : []),
+  // Tab bar (F-1.8): GlassStage + GlassTabBar (react-tabbar above, plus the two engines it lacked),
+  // and the vanilla stage + createTabBarController, per tier. Each cycle presses the first tab,
+  // scrubs onto the second and releases, then unmounts mid-spring.
+  ...["html-in-canvas", "gpu-scene"].map((engine) => ({ mode: "react-tabbar", engine })),
+  ...(hasControllers &&
+  readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createTabBarController")
+    ? STAGE_ENGINES.map((engine) => ({ mode: "tabbar-controller", engine }))
+    : []),
   // Stage only (F-1.2): GlassStage with no glass in it, per tier. On Chrome, auto and
   // html-in-canvas are Tier 0 (HicStage); WebKit and Firefox resolve them to Tier 2.
   ...STAGE_ENGINES.map((engine) => ({ mode: "react-stage", engine })),
@@ -736,6 +904,14 @@ for (const engineName of engines) {
       );
       creationOk = newWorkers === 0 && newGl % cycles === 0;
       parity = `, contexts per cycle ${newGl / cycles} (React react-switch in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}, content path ${r.mounted.diag?.contentPath}`;
+    } else if (m.mode === "tabbar-controller") {
+      // As the switch: contexts per cycle may differ from React's on a Tier 0 fallback, but must
+      // not pile up; no Worker.
+      const react = report.results.find(
+        (x) => x.engine === engineName && x.mode === "react-tabbar" && x.engineOption === m.engine,
+      );
+      creationOk = newWorkers === 0 && newGl % cycles === 0;
+      parity = `, contexts per cycle ${newGl / cycles} (React react-tabbar in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}, content path ${r.mounted.diag?.contentPath}`;
     } else if (m.mode === "container-controller" || m.mode === "surface-controller") {
       // The vanilla stage never remounts its children when Tier 0 falls back (React does), so its
       // WebGL requests per cycle can differ from React's. They must be the same every cycle (no
