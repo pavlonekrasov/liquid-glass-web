@@ -55,6 +55,9 @@ const hasContainerController =
 const hasSwitchController =
   hasControllers &&
   readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createSwitchController");
+const hasSliderController =
+  hasControllers &&
+  readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createSliderController");
 // Run only some modes (comma-separated names), e.g. MODES=react-container,container-controller.
 const onlyModes = process.env.MODES ? process.env.MODES.split(",").map((s) => s.trim()) : null;
 if (!existsSync(path.join(pkgRoot, "dist/index.js"))) {
@@ -327,6 +330,27 @@ async function runMode({ mode, engine, cycles }) {
     await frames(2);
   };
 
+  // Slider (F-1.5): a press on the thumb (value 0.5, 78 px in), a drag to 130 px, a release, then an
+  // ArrowLeft: lift, drag stretch, the release settle and the keyboard spring all start, and the
+  // unmount lands while they run.
+  const dragSlider = async (target) => {
+    const r = target.getBoundingClientRect();
+    const y = r.top + r.height / 2;
+    const ev = (type, x) =>
+      target.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, isPrimary: true, clientX: x, clientY: y }),
+      );
+    ev("pointerdown", r.left + 78);
+    await frames(2);
+    ev("pointermove", r.left + 90);
+    await frames(1);
+    ev("pointermove", r.left + 130);
+    ev("pointerup", r.left + 130);
+    await frames(2);
+    target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "ArrowLeft" }));
+    await frames(2);
+  };
+
   let mounted = null;
   // `idle`: hold the React mount, let it settle for 500 ms, then count the glass subtree's commits
   // over the next 700 ms into `idle.commits`. A settled page commits nothing.
@@ -478,6 +502,103 @@ async function runMode({ mode, engine, cycles }) {
       stageEl.remove();
       return;
     }
+    if (mode === "slider-controller") {
+      // The vanilla stage (GlassStage's Tier 0 markup) and GlassSlider's markup in its chrome layer,
+      // driven by createSliderController: the host renders the ghost track only on the content path.
+      const stageEl = document.createElement("div");
+      stageEl.className = "lgw-stage";
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "lgw-svg-host");
+      svg.setAttribute("aria-hidden", "true");
+      const canvas = document.createElement("canvas");
+      canvas.className = "lgw-hic-canvas";
+      canvas.setAttribute("layoutsubtree", "");
+      const scene = document.createElement("div");
+      scene.className = "lgw-hic-scene";
+      scene.textContent = "Scene";
+      const chrome = document.createElement("div");
+      chrome.className = "lgw-hic-chrome";
+      canvas.append(scene, chrome);
+      stageEl.append(svg, canvas);
+      host.append(stageEl);
+      const s = controllers.createStageController(
+        stageEl,
+        { engine, fullscreen: false },
+        { svgHost: svg, hic: { canvas, scene, chrome } },
+      );
+      if (s.getDiagnostics().tier !== "html-in-canvas") stageEl.append(chrome);
+      const el = (tag, className, hidden = true) => {
+        const n = document.createElement(tag);
+        n.className = className;
+        if (hidden) n.setAttribute("aria-hidden", "true");
+        return n;
+      };
+      const root = el("div", "lgw-slider", false);
+      root.setAttribute("role", "slider");
+      root.tabIndex = 0;
+      root.setAttribute("aria-label", "Slider");
+      const track = el("div", "lgw-slider__track");
+      const fill = el("div", "lgw-slider__fill", false);
+      track.append(fill);
+      const thumb = el("div", "lgw-slider__thumb");
+      const loupe = el("div", "lgw-glass-surface lgw-slider__loupe");
+      const loupeGlow = el("span", "lgw-touch-glow");
+      loupe.append(loupeGlow);
+      root.append(track, thumb, loupe);
+      chrome.append(root);
+      let ghostTrack = null;
+      let ghostFill = null;
+      const syncGhost = (contentPath) => {
+        if (contentPath && !ghostTrack) {
+          const clip = el("div", "lgw-slider__content-clip");
+          ghostTrack = el("div", "lgw-slider__ghost-track");
+          ghostFill = el("div", "lgw-slider__fill", false);
+          ghostTrack.append(ghostFill);
+          clip.append(ghostTrack);
+          loupe.append(clip);
+        }
+      };
+      const aria = (snap) => {
+        root.setAttribute("aria-valuemin", String(snap.min));
+        root.setAttribute("aria-valuemax", String(snap.max));
+        root.setAttribute("aria-valuenow", String(snap.valueNow));
+        root.setAttribute("aria-valuetext", snap.valueText);
+      };
+      const c = controllers.createSliderController(
+        { root, track, fill, thumb, loupe, loupeGlow, ghostTrack: () => ghostTrack, ghostFill: () => ghostFill },
+        s,
+        {
+          value: 0.5,
+          onValueChange(next) {
+            c.update({ value: next });
+            aria(c.getDiagnostics());
+          },
+        },
+      );
+      aria(c.getDiagnostics());
+      syncGhost(c.getDiagnostics().useContentPath);
+      const forward = (type, fn) => root.addEventListener(type, fn);
+      forward("pointerdown", (e) => c.pointerDown(e));
+      forward("pointermove", (e) => c.pointerMove(e));
+      forward("pointerup", (e) => c.pointerUp(e));
+      forward("pointercancel", (e) => c.pointerCancel(e));
+      forward("keydown", (e) => c.keyDown(e));
+      await frames(3);
+      if (s.getDiagnostics().tier !== "html-in-canvas" && chrome.parentNode === canvas) stageEl.append(chrome);
+      // No stage subscription yet (F-2): a vanilla host passes the stage's settled tier down.
+      c.update({});
+      syncGhost(c.getDiagnostics().useContentPath);
+      await frames(3);
+      mounted ??= {
+        snapshot: window.__lgwLeaks(),
+        diag: { tier: s.getDiagnostics().tier, contentPath: c.getDiagnostics().useContentPath },
+      };
+      await dragSlider(root);
+      c.destroy();
+      s.destroy();
+      stageEl.remove();
+      return;
+    }
     if (mode === "container-controller" || mode === "surface-controller") {
       // The vanilla stage (with GlassStage's Tier 0 markup), then a container with two surfaces, or
       // one surface alone, in its chrome layer: the markup GlassContainer and GlassSurface render.
@@ -587,6 +708,11 @@ async function runMode({ mode, engine, cycles }) {
             const [checked, setChecked] = React.useState(false);
             return h(lgw.GlassSwitch, { checked, onCheckedChange: setChecked, "aria-label": "Switch" });
           })
+        : mode === "react-slider"
+        ? h(function SliderHost() {
+            const [value, setValue] = React.useState(0.5);
+            return h(lgw.GlassSlider, { value, onValueChange: setValue, "aria-label": "Slider" });
+          })
         : mode === "react-tabbar"
         ? h(lgw.GlassTabBar, {
             items: [
@@ -619,6 +745,7 @@ async function runMode({ mode, engine, cycles }) {
     await frames(3);
     mounted ??= { snapshot: window.__lgwLeaks(), diag: null };
     if (mode === "react-switch") await dragSwitch(container.querySelector(".lgw-switch"));
+    if (mode === "react-slider") await dragSlider(container.querySelector(".lgw-slider"));
     if (idle) {
       await new Promise((r) => setTimeout(r, 500));
       const before = commits;
@@ -677,6 +804,10 @@ const modes = [
   // tier. Each cycle presses, drags past the middle and releases, then unmounts mid-spring.
   ...STAGE_ENGINES.map((engine) => ({ mode: "react-switch", engine })),
   ...(hasSwitchController ? STAGE_ENGINES.map((engine) => ({ mode: "switch-controller", engine })) : []),
+  // Slider (F-1.5): GlassStage + GlassSlider, and the vanilla stage + createSliderController, per
+  // tier. Each cycle presses the thumb, drags, releases and steps a key, then unmounts mid-spring.
+  ...STAGE_ENGINES.map((engine) => ({ mode: "react-slider", engine })),
+  ...(hasSliderController ? STAGE_ENGINES.map((engine) => ({ mode: "slider-controller", engine })) : []),
   // Stage only (F-1.2): GlassStage with no glass in it, per tier. On Chrome, auto and
   // html-in-canvas are Tier 0 (HicStage); WebKit and Firefox resolve them to Tier 2.
   ...STAGE_ENGINES.map((engine) => ({ mode: "react-stage", engine })),
@@ -736,6 +867,13 @@ for (const engineName of engines) {
       );
       creationOk = newWorkers === 0 && newGl % cycles === 0;
       parity = `, contexts per cycle ${newGl / cycles} (React react-switch in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}, content path ${r.mounted.diag?.contentPath}`;
+    } else if (m.mode === "slider-controller") {
+      // As the switch controller: contexts per cycle must not pile up, and no Worker.
+      const react = report.results.find(
+        (x) => x.engine === engineName && x.mode === "react-slider" && x.engineOption === m.engine,
+      );
+      creationOk = newWorkers === 0 && newGl % cycles === 0;
+      parity = `, contexts per cycle ${newGl / cycles} (React react-slider in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}, content path ${r.mounted.diag?.contentPath}`;
     } else if (m.mode === "container-controller" || m.mode === "surface-controller") {
       // The vanilla stage never remounts its children when Tier 0 falls back (React does), so its
       // WebGL requests per cycle can differ from React's. They must be the same every cycle (no
