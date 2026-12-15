@@ -173,7 +173,9 @@ test("orb (vanilla, Tier 1): paints GlassOrb's rest pose, bakes its glass, and d
   assert.ok(diag.glass, "the orb's glass baked");
   assert.equal(svg.children.length, 1, "its filter lives in the stage's SVG host");
   assert.ok(n.root.hasAttribute("data-lgw-lens"));
-  assert.equal(controllers.createOrbController({ root: null }, null, null, { size: "sm" }).getDiagnostics().diameter, 52);
+  const small = controllers.createOrbController({ root: null }, null, null, { size: "sm" });
+  assert.equal(small.getDiagnostics().diameter, 52, "size sm is 52 px");
+  small.destroy();
 
   orb.destroy();
   stage.destroy();
@@ -204,6 +206,7 @@ test("orb merge: starts merged at -11 px, detaches on the morph spring with flig
   // Interrupt mid-flight: the merge spring hands the flight velocity over.
   orb.update({ merged: true, mergeOffsetPx: -20 });
   drainFrames();
+  await dom.settle(); // motion calls onComplete after the last frame
   assert.equal(n.root.style.transform, "translate3d(-20.00px, 0.00px, 0) scale(1.0000, 1.0000)");
   assert.equal(orb.getDiagnostics().offsetX, -20);
   assert.deepEqual(dom.resources(), idle, "the spring settled and let go of its frames");
