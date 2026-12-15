@@ -295,7 +295,11 @@ async function verifyLab(engine, browser) {
     await waitFrames(page, 3);
     const noneSat = saturatedPixels(await loupe.screenshot());
     await setHidden(".lgw-loupe .lgw-tab__icon", false);
-    check(engine, "G-I2: gradient paints in the loupe ghost", refs.ghost === 4 && ghostSat - noneSat > 200, `saturated px ${ghostSat} vs ${noneSat} hidden, ${refs.ghost} ghost icons, ${refs.switchGhost} switch ghost glyphs`);
+    // The ghost has no spectral bands any more (one geometric pass), so only the gradient itself
+    // is saturated: working +201 WebKit / +208 Firefox (Windows), +158 Firefox (CI Linux); every
+    // url(#…) paint forced to flat currentColor gives exactly 0. On the old 5-/2-band filter the
+    // colour fringes alone scored +146..+150 with a broken gradient, hence the old 200 threshold.
+    check(engine, "G-I2: gradient paints in the loupe ghost", refs.ghost === 4 && ghostSat - noneSat > 60,`saturated px ${ghostSat} vs ${noneSat} hidden, ${refs.ghost} ghost icons, ${refs.switchGhost} switch ghost glyphs`);
   } else {
     check(engine, "G-I2: no loupe ghost on this tier (bar only)", tier === "svg-backdrop" || tier === "html-in-canvas", `tier ${tier}`);
   }

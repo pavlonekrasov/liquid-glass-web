@@ -1622,6 +1622,9 @@ async function verifyTier2Engine(engineName, browser) {
       loupeMode: loupe?.getAttribute("data-lgw-mirror-mode"),
       baselineDeltaY: r1 && r2 ? +Math.abs(r1.top - r2.top).toFixed(2) : null,
       dispMaps: filterEl ? filterEl.querySelectorAll("feDisplacementMap").length : 0,
+      floods: filterEl ? filterEl.querySelectorAll("feFlood").length : 0,
+      overComposites: filterEl ? filterEl.querySelectorAll('feComposite[operator="over"]').length : 0,
+      bandMatrices: filterEl ? filterEl.querySelectorAll('feColorMatrix[result^="c_"]').length : 0,
       hasAspectMatrix: Boolean(filterEl?.querySelector('feColorMatrix[result="map_aspect"]')),
     };
   });
@@ -1660,12 +1663,27 @@ async function verifyTier2Engine(engineName, browser) {
     }
     return { chromaPixels, maxRgbSpread };
   }, loupeShot.toString("base64"));
-  const expectedDispMaps = engineName === "webkit" ? loupeMeta.dispMaps === 2 && loupeMeta.hasAspectMatrix : loupeMeta.dispMaps === 5;
+  // The raised content filter is `single`: one geometric displacement pass, no spectral bands,
+  // no opaque flood, no per-band composites. WebKit normalizes the map for one box-unit pass.
+  // A regression to spectral bands shows up as a second full-opacity glyph copy: the icon band
+  // jumps to thousands of chroma pixels (measured leak: 2268 px / spread 247) from 0 / <= 40.
+  const contentFilterIsSingle =
+    loupeMeta.dispMaps === 1 &&
+    loupeMeta.floods === 0 &&
+    loupeMeta.overComposites === 0 &&
+    loupeMeta.bandMatrices === 0 &&
+    (engineName === "webkit" ? loupeMeta.hasAspectMatrix : !loupeMeta.hasAspectMatrix);
   check(
     engineName,
-    "Lifted loupe renders chromatic dispersion within engine pass budget (Rule W5 <= 2 on WebKit)",
-    expectedDispMaps && loupeChroma.maxRgbSpread >= 100 && loupeChroma.chromaPixels >= 40,
-    JSON.stringify({ ...loupeMeta, ...loupeChroma }),
+    "Lifted loupe content filter is single-pass geometric (no spectral bands, Rule W5)",
+    contentFilterIsSingle,
+    JSON.stringify(loupeMeta),
+  );
+  check(
+    engineName,
+    "Lifted loupe icon band has no chromatic fringe or doubled glyph copy",
+    loupeChroma.chromaPixels === 0 && loupeChroma.maxRgbSpread <= 40,
+    JSON.stringify({ ...loupeChroma, passThreshold: "0 px / spread <= 40" }),
   );
   await page.locator(".lgw-container").first().screenshot({ path: path.join(out, `${engineName}-grid-parked.png`) });
 

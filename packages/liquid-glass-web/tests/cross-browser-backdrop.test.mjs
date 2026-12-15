@@ -203,7 +203,9 @@ test("WebKit bounding-box filter helpers avoid empty slices and compute per-axis
     assert.ok(Math.abs(sc * h * kY - 14) < 1e-4, "Y displacement must match CSS px");
   }
 
-  // 2-band WebKit spectral weights sum bit-exact to (1, 1, 1) in 2 passes.
+  // Public two-band export stays exact (1, 1, 1) for downstream consumers. The content path no
+  // longer instantiates it: `single` is the only geometric mode, so this is an API invariant,
+  // not a rendering path.
   assert.equal(SPECTRAL_BANDS_2.length, 2);
   assert.equal(
     SPECTRAL_BANDS_2.reduce((s, b) => s + b.r, 0),
@@ -226,12 +228,34 @@ test("WebKit bounding-box filter helpers avoid empty slices and compute per-axis
   }
 });
 
-test("WebKit SVG filter obeys Rule W5 pass budget (<= 2 CPU passes, never 10)", () => {
+test("content-path loupes never run spectral bands; WebKit obeys Rule W5 (<= 2 CPU passes)", () => {
   const hook = read("src/controllers/glassController.ts");
-  // When boxUnits is true (WebKit), spectral5 (5x2=10 CPU passes) is forbidden; only small
-  // lifted loupes run aspect-normalized 2-band spectral2 (strictly 2 feDisplacementMap passes).
+  // Backdrop dispersion (Tier 1 / Gecko SVG mirror) keeps spectral5, but the raised content
+  // path (labels and icons on the ghost bar) is one geometric pass. Spectral bands pulled 11 px
+  // label ink apart by up to 2.8 px (WebKit) / 3.7 px (Gecko), and each band's opaque flood drew
+  // a second, coloured full-opacity glyph copy. W5 also forbids 10 WebKit passes.
   assert.match(hook, /const dispersionMode: DispersionMode =\s*!boxUnits\s*&&/);
-  assert.match(hook, /boxUnits && contentPath && role === "loupe"/);
+  assert.match(hook, /useBackdropUrl \|\| \(useContentFilter && !contentPath\)/);
+  assert.doesNotMatch(hook, /boxUnits && contentPath && role === "loupe"/);
+  assert.doesNotMatch(hook, /spectral2/, "the dead 2-band branch must not come back");
+  // WebKit content path is `aspect`: `map_aspect` + one feDisplacementMap (1 CPU pass, was 2).
+  // WebKit SVG-fallback mirrors keep `single` = 1 tap as two axis passes, untouched: a full-size
+  // bar (aspect ~5:1) would lose ~80% of its long-axis 8-bit map precision to `map_aspect`.
+  assert.match(hook, /: boxUnits && contentPath\s*\?\s*"aspect"\s*:\s*"single"/);
+  assert.match(hook, /if \(dispersionMode === "single"\) \{\s*displace\("SourceGraphic", -1\);\s*return refs\(\);/);
+  assert.match(hook, /if \(dispersionMode === "aspect"\) \{/);
+  assert.match(hook, /result: "map_aspect"/);
+  assert.match(hook, /displacements\.push\(\{ el: disp, band: -1, axis: "min" \}\)/);
+  assert.match(hook, /const bands = f\.dispersionMode === "spectral5" \? SPECTRAL_BANDS : null/);
+});
+
+test("backdrop mirror keeps GPU spectral dispersion after the content-path fix", () => {
+  const shader = read("src/engines/lensWebgl.ts");
+  // Dispersion belongs to the backdrop mirror: the shader still receives it every frame and
+  // converts it to a Cauchy delta. Only the raised content filter dropped spectral bands.
+  assert.match(shader, /uniform vec4 uDisp/);
+  assert.match(shader, /params\.dispersion > 0\.01 \? spectralDelta\(params\.dispersion\) : 0/);
+  assert.match(shader, /float delta = uDisp\.z;/);
 });
 
 test("styles.css hides child backdrop mirrors when GlassContainer is fused and keeps mirror below tint", () => {
