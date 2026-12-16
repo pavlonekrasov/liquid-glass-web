@@ -37,6 +37,10 @@ const workerSource: Plugin = {
   },
 };
 
+// No config sets `clean`: the three build at once into the same `dist`, and a cleaning config's dts
+// worker deletes every `**/*.d.{ts,cts}` under it at its rollup buildStart, including a sibling's
+// .d.ts already written (core's, under load). The `build` script empties `dist` before tsup instead.
+// Guarded by tests/build-clean-contract.test.mjs.
 export default defineConfig([
   {
     entry: {
@@ -45,7 +49,7 @@ export default defineConfig([
     format: ["esm", "cjs"],
     dts: true,
     sourcemap: true,
-    clean: true,
+    clean: false,
     external: ["react", "react-dom", "motion", "motion/react"],
     esbuildPlugins: [workerSource],
     banner: {

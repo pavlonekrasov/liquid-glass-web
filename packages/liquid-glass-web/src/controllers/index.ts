@@ -66,6 +66,17 @@ export {
 } from "./switchController.ts";
 export { NO_CONTAINER_VIEW, NO_STAGE_VIEW, type ContainerView, type StageView } from "./views.ts";
 export {
+  createOrbController,
+  type OrbController,
+  type OrbControllerHooks,
+  type OrbControllerOptions,
+  type OrbDiagnostics,
+  type OrbNodes,
+  type OrbPoint,
+  type OrbSize,
+  type OrbSnapshot,
+} from "./orbController.ts";
+export {
   createTabBarController,
   type TabBarController,
   type TabBarControllerHooks,

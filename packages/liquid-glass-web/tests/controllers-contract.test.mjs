@@ -299,6 +299,56 @@ test("the root entry keeps exactly its exports while hooks move into controllers
   assert.deepEqual(types, fixture.types, "dist/index.d.ts exports the same value and type names");
 });
 
+// F-1.6 Orb: GlassOrb is a thin caller of createOrbController, which the ./controllers entry
+// exports, and whose springs come from vanilla motion.
+test("F-1.6: ./controllers exports createOrbController (ESM and CJS)", (t) => {
+  if (!distBuilt) {
+    t.skip("dist/ not built yet; run pnpm build:pkg first");
+    return;
+  }
+  const [esm, cjs] = importWithoutDom(CONTROLLER_DIST.map((rel) => path.join(pkgRoot, rel)));
+  assert.ok(esm.exports.includes("createOrbController"), "./controllers exports createOrbController (ESM)");
+  assert.ok(cjs.exports.includes("createOrbController"), "./controllers exports createOrbController (CJS)");
+});
+
+test("F-1.6: GlassOrb is a thin React caller of the L2 orb controller", () => {
+  const source = read("src/components/GlassOrb.tsx");
+  assert.match(source, /createOrbController\(/, "GlassOrb creates an orb controller");
+  assert.match(source, /useContainerController\(\)/, "GlassOrb hands its container's controller in explicitly");
+  for (const engineWork of [
+    /addEventListener/,
+    /requestAnimationFrame/,
+    /getBoundingClientRect/,
+    /performance\.now/,
+    /resolveGlassConfig/,
+    /useLiquidGlass/,
+    /upsertSurface/,
+    /removeSurface/,
+    /registerUnionElement/,
+    /paintTouchGlow/,
+    /gelatinousPull/,
+    /glassDeformationForSize/,
+    /blendSpringVelocity/,
+    /velocityStretch/,
+    /\.style\./,
+    /\banimate\(/,
+    /from "motion\/react"/,
+  ]) {
+    assert.doesNotMatch(source, engineWork, `GlassOrb keeps no engine work (${engineWork})`);
+  }
+});
+
+test("F-1.6 spring guard: the orb animates with vanilla motion on its resolved springs", () => {
+  const orbPath = "src/controllers/orbController.ts";
+  assert.ok(existsSync(path.join(pkgRoot, orbPath)), `${orbPath} exists`);
+  const orb = read(orbPath);
+  assert.match(orb, /import \{[^}]*\banimate\b[^}]*\} from "motion";/, "the orb springs come from vanilla motion");
+  assert.doesNotMatch(orb, /from ["']motion\/react["']/);
+  for (const spring of ["micro", "interactive", "morph"]) {
+    assert.match(orb, new RegExp(`springs\\.${spring}\\b`), `the orb reads the resolved ${spring} spring`);
+  }
+});
+
 // F-1.8: the tab bar's block (kept apart so the parallel F-1 rows merge append-only).
 test("F-1.8: built ./controllers exports createTabBarController", (t) => {
   if (!distBuilt) {
