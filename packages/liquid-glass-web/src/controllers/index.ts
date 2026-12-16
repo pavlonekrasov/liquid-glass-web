@@ -65,3 +65,13 @@ export {
   type SwitchSnapshot,
 } from "./switchController.ts";
 export { NO_CONTAINER_VIEW, NO_STAGE_VIEW, type ContainerView, type StageView } from "./views.ts";
+export {
+  createButtonController,
+  type ButtonController,
+  type ButtonControllerHooks,
+  type ButtonControllerOptions,
+  type ButtonDiagnostics,
+  type ButtonNodes,
+  type ButtonPoint,
+  type ButtonSnapshot,
+} from "./buttonController.ts";

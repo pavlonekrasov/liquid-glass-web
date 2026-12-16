@@ -298,3 +298,49 @@ test("the root entry keeps exactly its exports while hooks move into controllers
     .sort();
   assert.deepEqual(types, fixture.types, "dist/index.d.ts exports the same value and type names");
 });
+
+// F-1.7 Button: its own block, so the parallel F-1 rows append without touching each other's lines.
+test("F-1.7: ./controllers exports createButtonController with no DOM at import time", (t) => {
+  if (!distBuilt) {
+    t.skip("dist/ not built yet; run pnpm build:pkg first");
+    return;
+  }
+  const [esm, cjs] = importWithoutDom(CONTROLLER_DIST.map((rel) => path.join(pkgRoot, rel)));
+  assert.ok(esm.ok, esm.error);
+  assert.ok(cjs.ok, cjs.error);
+  assert.ok(esm.exports.includes("createButtonController"), "./controllers exports createButtonController (ESM)");
+  assert.ok(cjs.exports.includes("createButtonController"), "./controllers exports createButtonController (CJS)");
+});
+
+test("F-1.7: GlassButton is a thin React caller of the L2 button controller", () => {
+  const source = read("src/components/GlassButton.tsx");
+  assert.match(source, /createButtonController\(/, "GlassButton creates a button controller");
+  for (const engineWork of [
+    /addEventListener/,
+    /requestAnimationFrame/,
+    /getBoundingClientRect/,
+    /resolveGlassConfig/,
+    /useLiquidGlass/,
+    /upsertSurface/,
+    /removeSurface/,
+    /registerUnionElement/,
+    /notifyUnionMove/,
+    /paintTouchGlow/,
+    /glassDeformationForSize/,
+    /gelatinousPull/,
+    /\.style\./,
+    /\banimate\(/,
+    /from "motion\/react"/,
+  ]) {
+    assert.doesNotMatch(source, engineWork, `GlassButton keeps no engine work (${engineWork})`);
+  }
+});
+
+test("F-1.7: the button springs come from vanilla motion with the resolved presets", () => {
+  const buttonSrc = read("src/controllers/buttonController.ts");
+  assert.doesNotMatch(buttonSrc, /from ["']motion\/react["']|from ["']framer-motion/, "no React animation entry");
+  assert.match(buttonSrc, /import \{[^}]*\banimate\b[^}]*\} from "motion";/, "the button springs come from vanilla motion");
+  for (const spring of ["micro", "interactive"]) {
+    assert.match(buttonSrc, new RegExp(`config\\.motion\\.springs\\.${spring}\\b`), `the button reads the resolved ${spring} spring`);
+  }
+});

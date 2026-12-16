@@ -114,3 +114,42 @@ test("GlassSwitch springs: vanilla motion matches motion/react on every switch s
     }
   }
 });
+
+// F-1.7: every spring GlassButton starts, with the exact options it passes: the touch glow and the
+// press scale on the micro spring, and the four pull channels back to rest on the interactive
+// spring, over its own ranges (glow 0 <-> 1, scale 1 <-> the size's press scale, pull back to 0/1).
+const buttonMotionModule = await import(pathToFileURL(path.join(pkgRoot, "src/core/motion.ts")).href);
+
+function buttonSprings() {
+  const out = [];
+  const sets = [["default", resolveGlassMotion()]];
+  for (const preset of ["snappy", "smooth", "bouncy"]) sets.push([preset, resolveGlassMotion({ preset })]);
+  // Press scales of a small icon button, the default md capsule and a wide lg one.
+  const pressScales = [
+    [44, 44],
+    [120, 46],
+    [220, 56],
+  ].map(([w, h]) => buttonMotionModule.glassDeformationForSize(w, h, true).pressScale);
+  for (const [name, motion] of sets) {
+    const s = motion.springs;
+    out.push([`${name}.micro (touch glow)`, s.micro, [[0, 1], [1, 0], [0.4, 0]]]);
+    out.push([`${name}.micro (press scale)`, s.micro, pressScales.flatMap((p) => [[1, p], [p, 1]])]);
+    out.push([`${name}.interactive (pull back to rest)`, s.interactive, [[6.4, 0], [-3.1, 0], [1.0412, 1], [0.9733, 1]]]);
+  }
+  return out;
+}
+
+test("GlassButton springs: vanilla motion matches motion/react on every button spring (60 frames, max delta 0)", async () => {
+  const springs = buttonSprings();
+  assert.equal(springs.length, 4 * 3, `sampled ${springs.length} button springs`);
+  for (const [name, spring, ranges] of springs) {
+    for (const [from, to] of ranges) {
+      const a = await sampleCurve(vanilla.animate, spring, from, to);
+      const b = await sampleCurve(react.animate, spring, from, to);
+      assert.ok(a.length >= 2, `${name} produced frames`);
+      assert.equal(a.length, b.length, `${name} ${from}->${to}: same number of frames`);
+      const maxDelta = Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+      assert.equal(maxDelta, 0, `${name} ${from}->${to}: max delta ${maxDelta}`);
+    }
+  }
+});
