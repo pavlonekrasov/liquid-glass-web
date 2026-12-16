@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { clamp01 } from "../core/motion.ts";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  createScrollEdgeController,
+  type ScrollEdgeControllerOptions,
+} from "../controllers/scrollEdgeController.ts";
 import { useGlassStage } from "../primitives/context.tsx";
+import { useStageController } from "../primitives/stageControllerContext.ts";
 
 export interface GlassScrollEdgeProps {
   /** Edge the effect sits on (default "bottom"). */
@@ -22,6 +26,8 @@ export interface GlassScrollEdgeProps {
 /**
  * Progressive blur at a scroll edge that fades out as content reaches the boundary.
  * Turns off under prefers-reduced-transparency and forced-colors.
+ * A React caller of `createScrollEdgeController` (`./controllers`): the controller lives as long
+ * as the component, and measures the scroll where this component's effect did.
  */
 export function GlassScrollEdge({
   position = "bottom",
@@ -33,78 +39,39 @@ export function GlassScrollEdge({
   style,
 }: GlassScrollEdgeProps) {
   const stage = useGlassStage();
+  const stageController = useStageController();
   const edgeRef = useRef<HTMLDivElement>(null);
-  const [intensity, setIntensity] = useState(alwaysVisible ? 1 : 0);
+  const [, setFlushRequests] = useState(0);
+  const requestFlush = useCallback(() => setFlushRequests((n) => n + 1), []);
 
-  const safeHeight = Number.isFinite(height) && height > 0 ? height : 112;
-  const safeFadeDistance = Number.isFinite(fadeDistance) && fadeDistance > 0 ? fadeDistance : 72;
+  // Every option, every render: one the caller leaves out means its default, not the last value.
+  const input: ScrollEdgeControllerOptions = {
+    position,
+    height,
+    tintColor,
+    alwaysVisible,
+    fadeDistance,
+    stageView: stage,
+  };
 
+  const [edge] = useState(() =>
+    createScrollEdgeController({ root: () => edgeRef.current }, stageController, input, {
+      hostRenders: true,
+      requestFlush,
+    }),
+  );
+  const snapshot = edge.render(input);
+
+  // StrictMode's extra unmount cleans the effect up; the next update() runs it again.
+  useEffect(() => () => edge.disconnect(), [edge]);
   useEffect(() => {
-    if (alwaysVisible) {
-      setIntensity(1);
-      return;
-    }
-
-    const resolveScrollHost = (): HTMLElement | null =>
-      edgeRef.current
-        ?.closest(".lgw-stage")
-        ?.querySelector<HTMLElement>('[data-lgw-scroll-container="true"]') ??
-      document.querySelector<HTMLElement>('[data-lgw-scroll-container="true"]');
-
-    let raf = 0;
-    const measure = () => {
-      raf = 0;
-      const host = resolveScrollHost();
-      const useHost = Boolean(host && host.scrollHeight > host.clientHeight + 1);
-      let remaining: number;
-      if (useHost && host) {
-        const scrollTop = host.scrollTop || 0;
-        remaining =
-          position === "bottom"
-            ? Math.max(0, host.scrollHeight - host.clientHeight - scrollTop)
-            : Math.max(0, scrollTop);
-      } else {
-        const doc = document.documentElement;
-        const scrollTop = window.scrollY || doc.scrollTop || 0;
-        remaining =
-          position === "bottom"
-            ? Math.max(0, doc.scrollHeight - window.innerHeight - scrollTop)
-            : Math.max(0, scrollTop);
-      }
-      const next = remaining <= 4 ? 0 : clamp01((remaining - 4) / Math.max(16, safeFadeDistance));
-      setIntensity((prev) => (Math.abs(prev - next) < 0.015 ? prev : next));
-    };
-
-    const schedule = () => {
-      if (raf) return;
-      raf = requestAnimationFrame(measure);
-    };
-
-    const host = resolveScrollHost();
-    measure();
-    window.addEventListener("scroll", schedule, { passive: true });
-    host?.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule, { passive: true });
-    const ro = new ResizeObserver(schedule);
-    ro.observe(document.documentElement);
-    if (host) {
-      ro.observe(host);
-      if (host.firstElementChild) ro.observe(host.firstElementChild);
-    }
-
-    return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener("scroll", schedule);
-      host?.removeEventListener("scroll", schedule);
-      window.removeEventListener("resize", schedule);
-      ro.disconnect();
-    };
-  }, [alwaysVisible, safeFadeDistance, position, stage.tier, stage.layoutVersion]);
+    edge.update(input);
+  });
 
   const edgeStyle = {
-    height: `${safeHeight}px`,
+    height: `${snapshot.height}px`,
     "--lgw-edge-tint": tintColor,
-    "--lgw-edge-opacity": intensity.toFixed(3),
+    "--lgw-edge-opacity": snapshot.opacity,
     ...style,
   } as CSSProperties;
 

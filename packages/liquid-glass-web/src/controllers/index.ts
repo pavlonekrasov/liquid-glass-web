@@ -76,3 +76,13 @@ export {
   type OrbSize,
   type OrbSnapshot,
 } from "./orbController.ts";
+// F-1.9 ScrollEdge: GlassScrollEdge's scroll tracking, with its stage passed in explicitly.
+export {
+  createScrollEdgeController,
+  type ScrollEdgeController,
+  type ScrollEdgeControllerHooks,
+  type ScrollEdgeControllerOptions,
+  type ScrollEdgeDiagnostics,
+  type ScrollEdgeNodes,
+  type ScrollEdgeSnapshot,
+} from "./scrollEdgeController.ts";
