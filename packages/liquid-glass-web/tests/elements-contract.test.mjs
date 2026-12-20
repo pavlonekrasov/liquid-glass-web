@@ -192,7 +192,7 @@ test("R2: styles.css defines intentional :not(:defined) frost fallback rules and
   ]) {
     assert.match(css, selector, `styles.css must define ${selector}`);
   }
-  const surfaceFallback = /(?:^|\n)lg-surface:not\(:defined\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  const surfaceFallback = /:where\(lg-surface:not\(:defined\)\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   assert.match(surfaceFallback, /-webkit-backdrop-filter:/, "lg-surface:not(:defined) sets -webkit-backdrop-filter");
   assert.match(surfaceFallback, /(?<!-webkit-)backdrop-filter:/, "lg-surface:not(:defined) sets backdrop-filter");
   assert.match(surfaceFallback, /box-shadow:/, "lg-surface:not(:defined) paints an intentional rim/shadow");

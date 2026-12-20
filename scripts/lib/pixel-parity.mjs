@@ -212,27 +212,33 @@ export async function measureInterleavedPair(
     beforeShot = null,
   } = {},
 ) {
+  const rawPairs = [];
+  const errorsA = [];
+  const errorsB = [];
+  const opts = { engineName, viewport, dpr, selector, pad, settleMs, media, beforeShot };
+  for (let i = 0; i < captures; i++) {
+    let shotA;
+    let shotB;
+    if (i % 2 === 0) {
+      shotA = await captureCroppedPng(browser, urlA, opts);
+      shotB = await captureCroppedPng(browser, urlB, opts);
+    } else {
+      shotB = await captureCroppedPng(browser, urlB, opts);
+      shotA = await captureCroppedPng(browser, urlA, opts);
+    }
+    errorsA.push(...shotA.errors);
+    errorsB.push(...shotB.errors);
+    rawPairs.push([shotA.png, shotB.png]);
+  }
+
+  // Open the diff context only after every capture context has closed, so no extra open page
+  // can shift the first load's raster tile schedule.
   const diffCtx = await browser.newContext({ viewport: { width: 320, height: 240 } });
   const diffPage = await diffCtx.newPage();
   const pairs = [];
-  const errorsA = [];
-  const errorsB = [];
   try {
-    const opts = { engineName, viewport, dpr, selector, pad, settleMs, media, beforeShot };
-    for (let i = 0; i < captures; i++) {
-      let shotA;
-      let shotB;
-      if (i % 2 === 0) {
-        shotA = await captureCroppedPng(browser, urlA, opts);
-        shotB = await captureCroppedPng(browser, urlB, opts);
-      } else {
-        shotB = await captureCroppedPng(browser, urlB, opts);
-        shotA = await captureCroppedPng(browser, urlA, opts);
-      }
-      errorsA.push(...shotA.errors);
-      errorsB.push(...shotB.errors);
-      const d = await diffPngBuffers(diffPage, shotA.png, shotB.png);
-      pairs.push(d);
+    for (const [pngA, pngB] of rawPairs) {
+      pairs.push(await diffPngBuffers(diffPage, pngA, pngB));
     }
   } finally {
     await diffCtx.close();

@@ -92,6 +92,7 @@ try {
           const solo = document.querySelector("lg-surface.lab-surface-solo")?.getBoundingClientRect();
           return {
             defined: Boolean(customElements.get("lg-surface")),
+            display: cs?.display || "",
             backdropFilter: cs?.backdropFilter || cs?.webkitBackdropFilter || "",
             boxShadow: cs?.boxShadow || "",
             backgroundColor: cs?.backgroundColor || "",
@@ -105,6 +106,7 @@ try {
 
         const r2Ok =
           !before.defined &&
+          before.display === "inline-flex" &&
           before.width === 240 &&
           before.height === 56 &&
           before.backdropFilter.includes("blur(") &&
@@ -114,7 +116,7 @@ try {
           engineName,
           "R2 :not(:defined) intentional frost fallback (2 s delay)",
           r2Ok,
-          `${version} defined=${before.defined} box=${before.width}x${before.height} backdrop=${before.backdropFilter}`,
+          `${version} defined=${before.defined} display=${before.display} box=${before.width}x${before.height} backdrop=${before.backdropFilter}`,
         );
 
         // Wait for the 2 s delayed define to run and glass to settle.
