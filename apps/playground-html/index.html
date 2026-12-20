@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Liquid Glass Elements Playground</title>
+    <script>
+      (function () {
+        try {
+          var uad = navigator.userAgentData;
+          var isChromium = Boolean(
+            (uad &&
+              Array.isArray(uad.brands) &&
+              uad.brands.some(function (b) {
+                return /Chrom|Edge|Opera|Brave/i.test(b.brand);
+              })) ||
+              (/\b(?:Chrome|Chromium|Edg|OPR)\/\d/.test(navigator.userAgent) &&
+                !/Firefox|FxiOS/.test(navigator.userAgent)),
+          );
+          if (isChromium && typeof CSS !== "undefined" && CSS.supports("backdrop-filter", "url(#x)")) {
+            document.documentElement.setAttribute("data-lg-refract", "");
+          }
+        } catch {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

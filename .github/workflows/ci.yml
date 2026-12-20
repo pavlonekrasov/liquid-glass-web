@@ -61,8 +61,10 @@ jobs:
       # verify-icon-slots runs WebKit only when it's told where it is.
       - run: echo "WEBKIT_PATH=$(node -p 'require("playwright").webkit.executablePath()')" >> "$GITHUB_ENV"
       - run: pnpm build
+      - run: pnpm --filter @liquid-glass-web/playground-html build
       # Every library's icon at its slot size, no server needed.
       - run: pnpm verify:icon-fit
+      - run: pnpm verify:elements
       - name: Serve the built site
         run: |
           node scripts/serve-prod.mjs --port 3010 > serve.log 2>&1 &

@@ -1,0 +1,19 @@
+{
+  "name": "@liquid-glass-web/playground-html",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 3175",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 3175",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@pavlonekrasov/liquid-glass-web": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

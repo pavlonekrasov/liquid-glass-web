@@ -1385,3 +1385,110 @@ button.lgw-slider__icon:focus-visible {
     background-color: ButtonText;
   }
 }
+
+/* L3 Web Components (`./elements`): pre-upgrade frost fallback (R2, R3) and transparent hosts. */
+
+lg-stage:not(:defined) {
+  display: block;
+  position: relative;
+  width: 100%;
+  min-height: 100svh;
+}
+
+lg-stage[fullscreen="false"]:not(:defined) {
+  min-height: 100%;
+}
+
+lg-stage-chrome:not(:defined) {
+  display: block;
+  pointer-events: none;
+}
+
+lg-stage-chrome:not(:defined) lg-container:not(:defined),
+lg-stage-chrome:not(:defined) lg-surface:not(:defined) {
+  pointer-events: auto;
+}
+
+lg-container:not(:defined) {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  max-width: 100%;
+}
+
+lg-surface:not(:defined) {
+  display: block;
+  position: relative;
+  isolation: isolate;
+  border-radius: 999px;
+  border: 0 solid transparent;
+  background-color: rgb(14 18 28 / 0.18);
+  color: rgb(255 255 255 / 0.94);
+  -webkit-backdrop-filter: blur(2px) saturate(1.25);
+  backdrop-filter: blur(2px) saturate(1.25);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.14),
+    0 1px 3px rgb(15 20 32 / 0.07),
+    0 8px 22px -6px rgb(15 20 32 / 0.13);
+}
+
+lg-stage[variant="clear"]:not(:defined) lg-surface:not(:defined),
+lg-surface[variant="clear"]:not(:defined) {
+  background-color: rgb(14 18 28 / 0.06);
+  -webkit-backdrop-filter: blur(0.8px) saturate(1.32);
+  backdrop-filter: blur(0.8px) saturate(1.32);
+}
+
+lg-stage[variant="tinted"]:not(:defined) lg-surface:not(:defined),
+lg-surface[variant="tinted"]:not(:defined) {
+  background-color: rgb(250 251 254 / 0.45);
+  color: rgb(10 12 18 / 0.94);
+  -webkit-backdrop-filter: blur(6px) saturate(1.38);
+  backdrop-filter: blur(6px) saturate(1.38);
+  box-shadow:
+    inset 0 0 0 1px rgb(15 18 26 / 0.16),
+    0 1px 3px rgb(15 20 32 / 0.05),
+    0 8px 22px -6px rgb(15 20 32 / 0.09);
+}
+
+lg-stage:defined,
+lg-stage-chrome:defined,
+lg-container:defined,
+lg-surface:defined {
+  display: contents;
+}
+
+lg-container:defined > .lgw-container > :defined > .lgw-glass-surface {
+  position: relative;
+  z-index: 1;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  lg-surface:not(:defined) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background-color: rgb(18 22 32);
+  }
+
+  lg-stage[variant="tinted"]:not(:defined) lg-surface:not(:defined),
+  lg-surface[variant="tinted"]:not(:defined) {
+    background-color: rgb(248 249 252);
+  }
+}
+
+@media (prefers-contrast: more) {
+  lg-surface:not(:defined) {
+    box-shadow: inset 0 0 0 2px currentColor;
+  }
+}
+
+@media (forced-colors: active) {
+  lg-surface:not(:defined) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background-color: Canvas;
+    color: CanvasText;
+    box-shadow: inset 0 0 0 1px CanvasText;
+  }
+}

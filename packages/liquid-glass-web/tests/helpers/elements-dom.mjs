@@ -173,6 +173,13 @@ class MockNode {
     return false;
   }
 
+  get nextSibling() {
+    if (!this.parentNode) return null;
+    const siblings = this.parentNode.childNodes;
+    const idx = siblings.indexOf(this);
+    return idx >= 0 && idx + 1 < siblings.length ? siblings[idx + 1] : null;
+  }
+
   remove() {
     if (!this.parentNode) return;
     this.parentNode.removeChild(this);
@@ -334,13 +341,19 @@ export function installElementsDom({
     });
   }
 
-  // Track which tag is currently being constructed via `new Ctor()` or `createElement`.
+  // Track which tag is currently being constructed via `new Ctor()` or upgraded (HTML spec § 4.13.4).
   let constructingTag = null;
+  const upgradeStack = [];
   const ctorToTag = new WeakMap();
 
   class MockElement extends MockNode {
     constructor(tagName, namespaceURI = HTML_NS) {
       super(1);
+      if (upgradeStack.length > 0) {
+        const existing = upgradeStack.pop();
+        Object.setPrototypeOf(existing, new.target.prototype);
+        return existing;
+      }
       const resolvedTag = tagName ?? constructingTag ?? ctorToTag.get(new.target) ?? "div";
       this.localName = resolvedTag.toLowerCase();
       this.tagName = namespaceURI === SVG_NS ? resolvedTag : resolvedTag.toUpperCase();
@@ -674,7 +687,15 @@ export function installElementsDom({
 
   function upgradeElement(el, Ctor) {
     if (el._upgraded) return;
-    Object.setPrototypeOf(el, Ctor.prototype);
+    // HTML Custom Elements upgrade: construct `Ctor` against the existing element so ES class field
+    // initializers run on `el`, just as Chrome, WebKit and Firefox do.
+    upgradeStack.push(el);
+    try {
+      new Ctor();
+    } catch (err) {
+      if (upgradeStack[upgradeStack.length - 1] === el) upgradeStack.pop();
+      throw err;
+    }
     el._upgraded = true;
     // Replay observed attributes before connectedCallback, matching the HTML Custom Elements spec.
     const obs = Ctor.observedAttributes;

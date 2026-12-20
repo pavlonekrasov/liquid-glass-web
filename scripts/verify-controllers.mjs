@@ -60,6 +60,8 @@ const hasSwitchController =
 const hasOrbController =
   hasControllers &&
   readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createOrbController");
+// Elements (F-2.1): a build with ./elements also runs the wc-stage, wc-container and wc-surface modes.
+const hasElements = existsSync(path.join(pkgRoot, "dist/elements/index.js"));
 // Run only some modes (comma-separated names), e.g. MODES=react-container,container-controller.
 const onlyModes = process.env.MODES ? process.env.MODES.split(",").map((s) => s.trim()) : null;
 if (!existsSync(path.join(pkgRoot, "dist/index.js"))) {
@@ -77,7 +79,8 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import * as lgw from ${JSON.stringify(path.join(pkgRoot, "dist/index.js").replaceAll("\\", "/"))};
 ${hasControllers ? `import * as controllers from ${JSON.stringify(path.join(pkgRoot, "dist/controllers/index.js").replaceAll("\\", "/"))};` : "const controllers = null;"}
-window.__harness = { React, flushSync, createRoot, lgw, controllers };
+${hasElements ? `import * as elements from ${JSON.stringify(path.join(pkgRoot, "dist/elements/index.js").replaceAll("\\", "/"))};` : "const elements = null;"}
+window.__harness = { React, flushSync, createRoot, lgw, controllers, elements };
 `;
 const bundle = await esbuild.build({
   stdin: { contents: entry, resolveDir: pkgRoot, sourcefile: "harness.js" },
@@ -293,7 +296,7 @@ function instrument() {
 
 // Runs in the page: the modes.
 async function runMode({ mode, engine, cycles }) {
-  const { React, flushSync, createRoot, lgw, controllers } = window.__harness;
+  const { React, flushSync, createRoot, lgw, controllers, elements } = window.__harness;
   const h = React.createElement;
   const host = document.getElementById("host");
   const frames = (n) =>
@@ -336,6 +339,53 @@ async function runMode({ mode, engine, cycles }) {
   // `idle`: hold the React mount, let it settle for 500 ms, then count the glass subtree's commits
   // over the next 700 ms into `idle.commits`. A settled page commits nothing.
   const once = async (idle = null) => {
+    // Elements (F-2.1): custom elements (`lg-stage`, `lg-stage-chrome`, `lg-container`, `lg-surface`)
+    // mounted and removed 100 times; waits one microtask after removal so R5 deferred teardown runs.
+    if (mode === "wc-stage" || mode === "wc-container" || mode === "wc-surface") {
+      elements.defineLiquidGlassElements();
+      const stage = document.createElement("lg-stage");
+      stage.setAttribute("engine", engine);
+      stage.setAttribute("fullscreen", "false");
+      const scene = document.createElement("div");
+      scene.textContent = "Scene";
+      const chrome = document.createElement("lg-stage-chrome");
+      let container = null;
+      if (mode === "wc-stage") {
+        const span = document.createElement("span");
+        span.textContent = "Chrome";
+        chrome.append(span);
+      } else if (mode === "wc-container") {
+        container = document.createElement("lg-container");
+        container.setAttribute("id", "dock");
+        container.setAttribute("style", "display:flex;gap:8px;width:240px");
+        for (const label of ["A", "B"]) {
+          const s = document.createElement("lg-surface");
+          s.setAttribute("style", "width:110px;height:48px");
+          s.textContent = label;
+          container.append(s);
+        }
+        chrome.append(container);
+      } else {
+        const s = document.createElement("lg-surface");
+        s.setAttribute("style", "width:220px;height:64px");
+        s.textContent = "Glass";
+        chrome.append(s);
+      }
+      stage.append(scene, chrome);
+      host.append(stage);
+      await frames(4);
+      mounted ??= {
+        snapshot: window.__lgwLeaks(),
+        diag: {
+          tier: stage.diagnostics?.tier ?? null,
+          fused: container ? (container.diagnostics?.fused ?? null) : null,
+        },
+      };
+      stage.remove();
+      await Promise.resolve();
+      await frames(1);
+      return;
+    }
     if (mode === "react-orb" || mode === "orb-controller") {
       // Orb (F-1.6): the orb beside a tab bar in one container, so it joins the union and fuses.
       // Each cycle presses, pulls and releases the orb, then clicks it, which toggles `merged`, and
@@ -855,6 +905,14 @@ const modes = [
   // clicks the orb (toggling merged), then unmounts mid-spring.
   ...STAGE_ENGINES.map((engine) => ({ mode: "react-orb", engine })),
   ...(hasOrbController ? STAGE_ENGINES.map((engine) => ({ mode: "orb-controller", engine })) : []),
+  // Elements (F-2.1): custom elements (`lg-stage`, `lg-container`, `lg-surface`) per tier.
+  ...(hasElements
+    ? STAGE_ENGINES.flatMap((engine) => [
+        { mode: "wc-stage", engine },
+        { mode: "wc-container", engine },
+        { mode: "wc-surface", engine },
+      ])
+    : []),
 ];
 
 const launchers = {
@@ -917,6 +975,15 @@ for (const engineName of engines) {
       );
       creationOk = newWorkers === 0 && newGl % cycles === 0;
       parity = `, contexts per cycle ${newGl / cycles} (React react-orb in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}, fused ${r.mounted.diag?.fused}`;
+    } else if (m.mode === "wc-stage" || m.mode === "wc-container" || m.mode === "wc-surface") {
+      // Elements (F-2.1): custom elements over the L2 controllers; contexts per cycle must stay flat
+      // (no pile-up), with 0 new Workers.
+      const reactMode = m.mode.replace(/^wc-/, "react-");
+      const react = report.results.find(
+        (x) => x.engine === engineName && x.mode === reactMode && x.engineOption === m.engine,
+      );
+      creationOk = newWorkers === 0 && newGl % cycles === 0;
+      parity = `, contexts per cycle ${newGl / cycles} (React ${reactMode} in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}${r.mounted.diag?.fused !== null ? `, fused ${r.mounted.diag?.fused}` : ""}`;
     } else if (m.mode === "container-controller" || m.mode === "surface-controller") {
       // The vanilla stage never remounts its children when Tier 0 falls back (React does), so its
       // WebGL requests per cycle can differ from React's. They must be the same every cycle (no
