@@ -147,6 +147,7 @@ function instrument() {
     }
     return n;
   };
+  window.__lgwGlCreated = () => live.glCreated;
   wrapGetContext(window.HTMLCanvasElement);
   wrapGetContext(window.OffscreenCanvas);
 
@@ -834,10 +835,10 @@ async function runMode({ mode, engine, cycles }) {
 
 // Runs in the page: the union surface canvas must paint the same union when a container is created
 // again on it. `same-canvas`: the canvas stays in the document (StrictMode's cleanup + setup, an
-// effect re-run): its WebGL2 context is kept and the new container draws with it. `reinserted`: the
-// canvas leaves the document (its context is given back for good) and the same element comes back:
-// the container draws on a twin canvas beside it. Each is compared with a fresh mount, and no twin
-// may outlive its container.
+// effect re-run). `reinserted`: the canvas leaves the document and the same element comes back (a
+// host that caches DOM, e.g. a router or a tab panel). Each is compared with a fresh mount. The union
+// renders in one shared WebGL2 context and the canvas shows it through 2D, so no re-create may make
+// a WebGL context, and the canvas must end its life as it began, but for its size.
 async function runRecreate({ engine }) {
   const { controllers } = window.__harness;
   const host = document.getElementById("host");
@@ -913,11 +914,10 @@ async function runRecreate({ engine }) {
     for (const g of glasses) g.destroy();
     c.destroy();
   };
-  // The visible union canvas's pixels (preserveDrawingBuffer keeps the last frame readable).
+  // The union canvas's pixels (a 2D canvas keeps its last frame).
   const unionCanvases = () => [...unionWrap.querySelectorAll("canvas.lgw-container__union-surface")];
   const capture = () => {
-    const shown = unionCanvases().filter((el) => getComputedStyle(el).display !== "none");
-    const target = shown.length === 1 ? shown[0] : surfaceCanvas;
+    const target = surfaceCanvas;
     const w = target.width;
     const h = target.height;
     const probe = document.createElement("canvas");
@@ -928,16 +928,14 @@ async function runRecreate({ engine }) {
     const data = ctx.getImageData(0, 0, w, h).data;
     let covered = 0;
     for (let i = 3; i < data.length; i += 4) if (data[i] > 0) covered++;
-    const gl = target.getContext("webgl2");
     return {
       w,
       h,
       data,
       covered,
-      contextLost: gl ? gl.isContextLost() : null,
       union: c.getDiagnostics().fused,
-      shown: shown.length,
-      twin: target !== surfaceCanvas,
+      shown: unionCanvases().filter((el) => getComputedStyle(el).display !== "none").length,
+      glCreated: window.__lgwGlCreated(),
     };
   };
   const compare = (a, b) => {
@@ -955,13 +953,12 @@ async function runRecreate({ engine }) {
   const summary = (x) => ({
     size: `${x.w}x${x.h}`,
     covered: x.covered,
-    contextLost: x.contextLost,
     fused: x.union,
     shown: x.shown,
-    twin: x.twin,
+    glCreated: x.glCreated,
   });
 
-  // Serialised DOM: the host's canvas, and every union-surface canvas in the wrap (a twin shows here).
+  // Serialised DOM: the host's canvas, and every union-surface canvas in the wrap.
   const serialise = () => ({
     host: surfaceCanvas.outerHTML,
     surfaces: unionCanvases()
@@ -980,19 +977,16 @@ async function runRecreate({ engine }) {
     return [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => x[k] !== y[k]).sort();
   };
   const pristine = serialise();
+  const glBefore = window.__lgwGlCreated();
   await mount();
   const fresh = capture();
   unmount();
   await settle(); // the container paints on a later frame than its effects: keep the gap real
-  const liveAfterParkedUnmount = window.__lgwLiveContexts();
   await mount();
   const sameCanvas = capture();
   unmount();
   containerEl.remove();
   await settle();
-  const liveAfterRemoval = window.__lgwLiveContexts();
-  const unionLost = () => surfaceCanvas.getContext("webgl2")?.isContextLost() ?? null;
-  const unionLostAfterRemoval = unionLost();
   chrome.append(containerEl);
   const beforeReinsertMount = serialise();
   await mount();
@@ -1003,7 +997,7 @@ async function runRecreate({ engine }) {
   const afterReinsertUnmount = {
     canvases: unionCanvases().length,
     hostDisplay: surfaceCanvas.style.display,
-    // The mount that drew on the twin leaves the host canvas and the wrap byte for byte as it found them.
+    // The re-created container leaves the host canvas and the wrap byte for byte as it found them.
     hostSame: afterReinsert.host === beforeReinsertMount.host,
     surfacesSame: afterReinsert.surfaces === beforeReinsertMount.surfaces,
     hostBefore: beforeReinsertMount.host,
@@ -1013,17 +1007,16 @@ async function runRecreate({ engine }) {
   stageEl.remove();
   await settle();
   return {
-    unionLostAfterRemoval,
-    unionLostAtEnd: unionLost(),
     afterReinsertUnmount,
     // Whole life (before the first mount, after the last unmount): only the canvas's own drawing-
     // buffer size (width / height, set by every paint, on main too) may differ.
     lifecycleAttrDiff: attrDiff(pristine.host, surfaceCanvas.outerHTML),
+    // WebGL contexts made by the first mount, and by the two re-creates after it.
+    glByFirstMount: fresh.glCreated - glBefore,
+    glByRecreates: reinserted.glCreated - fresh.glCreated,
     fresh: summary(fresh),
     sameCanvas: { ...summary(sameCanvas), ...compare(fresh, sameCanvas) },
     reinserted: { ...summary(reinserted), ...compare(fresh, reinserted) },
-    liveAfterParkedUnmount,
-    liveAfterRemoval,
     liveAtEnd: window.__lgwLiveContexts(),
   };
 }
@@ -1207,19 +1200,13 @@ for (const engineName of engines) {
       await page.waitForFunction(() => Boolean(window.__harness));
       const r = await page.evaluate(runRecreate, { engine });
       const label = `[${engineName} ${version}] container-recreate engine=${engine}`;
-      const drew = r.fresh.covered > 0 && r.fresh.contextLost === false;
+      const drew = r.fresh.covered > 0;
       const ok =
         drew &&
-        [r.sameCanvas, r.reinserted].every((x) => x.sameSize && x.maxDelta === 0 && x.contextLost === false) &&
-        // The union canvas's own context: kept while the canvas is in the document, given back once
-        // it leaves (other contexts on the page, e.g. WebKit's shared lens context, stay).
-        r.unionLostAfterRemoval === true &&
-        r.unionLostAtEnd === true &&
-        r.liveAfterParkedUnmount === r.liveAfterRemoval + 1 &&
-        r.liveAtEnd === r.liveAfterRemoval &&
+        [r.sameCanvas, r.reinserted].every((x) => x.sameSize && x.maxDelta === 0 && x.covered > 0) &&
+        // A container made again (same canvas or reinserted) makes no WebGL context.
+        r.glByRecreates === 0 &&
         [r.fresh, r.sameCanvas, r.reinserted].every((x) => x.shown === 1) &&
-        r.fresh.twin === false &&
-        r.sameCanvas.twin === false &&
         r.afterReinsertUnmount.canvases === 1 &&
         r.afterReinsertUnmount.hostDisplay === "" &&
         r.afterReinsertUnmount.hostSame &&
@@ -1229,12 +1216,11 @@ for (const engineName of engines) {
       if (!ok) failures++;
       console.log(
         `${ok ? "PASS" : "FAIL"} ${label}: fresh mount ${r.fresh.size} covered ${r.fresh.covered} px (fused ${r.fresh.fused}); ` +
-          `same canvas maxDelta ${r.sameCanvas.maxDelta} (${r.sameCanvas.diffPixels} px differ, lost ${r.sameCanvas.contextLost}); ` +
-          `reinserted maxDelta ${r.reinserted.maxDelta} (${r.reinserted.diffPixels} px differ, twin ${r.reinserted.twin}, lost ${r.reinserted.contextLost}); ` +
+          `same canvas maxDelta ${r.sameCanvas.maxDelta} (${r.sameCanvas.diffPixels} px differ, covered ${r.sameCanvas.covered}); ` +
+          `reinserted maxDelta ${r.reinserted.maxDelta} (${r.reinserted.diffPixels} px differ, covered ${r.reinserted.covered}); ` +
           `after its unmount ${r.afterReinsertUnmount.canvases} union canvas, host outerHTML same ${r.afterReinsertUnmount.hostSame}, ` +
           `wrap surfaces same ${r.afterReinsertUnmount.surfacesSame}; whole-life host attrs differing [${r.lifecycleAttrDiff.join(",")}]; ` +
-          `live contexts: kept canvas ${r.liveAfterParkedUnmount}, removed canvas ${r.liveAfterRemoval}, at end ${r.liveAtEnd}; ` +
-          `union context lost once removed ${r.unionLostAfterRemoval}, at end ${r.unionLostAtEnd}; page errors ${errors.length}`,
+          `new WebGL contexts: first mount ${r.glByFirstMount}, re-creates ${r.glByRecreates}; still live at end ${r.liveAtEnd}; page errors ${errors.length}`,
       );
       if (!r.afterReinsertUnmount.hostSame) {
         console.log("  host before", r.afterReinsertUnmount.hostBefore);

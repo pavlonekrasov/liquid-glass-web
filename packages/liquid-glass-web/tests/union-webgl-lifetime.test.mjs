@@ -1,63 +1,29 @@
-// The union renderer's WebGL2 context lives exactly as long as its canvas (unionWebgl.ts).
-//  - A canvas that leaves the document gives its context back with WEBGL_lose_context, so 100
-//    mount/unmount cycles leave no live context behind (WebKit warns past 16 live contexts and
-//    starts losing the oldest, which were other glass's contexts).
-//  - A canvas that stays in the document (StrictMode's cleanup + setup, a React effect re-run, an
-//    <Activity> hide) keeps its context, so a renderer created on it again draws on the next frame:
-//    after loseContext(), getContext("webgl2") hands back the same lost context, which draws nothing.
-//  - The loss is never cancelled: WebKit keeps a lost context whose webglcontextlost event was
-//    cancelled counted against its 16 active contexts. So a released canvas can't be restored;
-//    it is reported (isReleasedUnionCanvas) and its owner draws on a fresh canvas instead.
-// The fake context below behaves as the WebGL spec says: getContext returns one context per
-// canvas for life, loseContext/restoreContext fire their events in a later task, and a lost
-// context restores only if its webglcontextlost event was cancelled.
+// In WebKit and Chromium the union renders in ONE WebGL2 context for the page (unionWebgl.ts), on a
+// canvas the module owns, and each container's canvas shows the frame through its own 2D context.
+// Gecko keeps one context per container canvas, as before (checked at the end).
+//  - Mounting and unmounting 100 containers creates no WebGL context after the first: WebKit frees
+//    a slot of its 16 active contexts only on GC (WEBGL_lose_context doesn't free it), and past 16
+//    it logs an error and loses the least recently used context; Chrome loses the oldest, live or not.
+//  - A container canvas never holds a WebGL context, so a container made again on the same canvas
+//    (StrictMode cleanup + setup, an effect re-run) or on a canvas that left the document and came
+//    back (a host that caches DOM) draws on its first frame.
+//  - The frame reaches the container canvas unchanged: same size, `copy`, no smoothing.
+//  - Containers of different sizes don't resize the shared drawing buffer every frame (a resize
+//    reallocates it: two such containers cost ~8 ms a frame in Chrome 159). It only grows, and
+//    each frame draws in its top-left corner.
+//  - A shared context lost to the GPU is replaced on the next frame.
+// The fake below counts contexts per canvas and records each 2D present.
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createUnionWebGLRenderer, isReleasedUnionCanvas } from "../src/engines/unionWebgl.ts";
-
-const contexts = new Set();
-const liveContexts = () => [...contexts].filter((gl) => !gl.isContextLost()).length;
-const task = () => new Promise((resolve) => setTimeout(resolve, 0));
+const glContexts = [];
 
 function fakeGl(canvas) {
-  const state = { lost: false, canRestore: false, cancelled: 0, draws: 0 };
-  const fire = (type) => {
-    const event = {
-      type,
-      target: canvas,
-      currentTarget: canvas,
-      defaultPrevented: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-    };
-    canvas.dispatch(event);
-    return event;
-  };
-  const ext = {
-    loseContext() {
-      if (state.lost) return;
-      state.lost = true;
-      setTimeout(() => {
-        state.canRestore = fire("webglcontextlost").defaultPrevented;
-        if (state.canRestore) state.cancelled++;
-      }, 0);
-    },
-    restoreContext() {
-      if (!state.lost || !state.canRestore) return; // INVALID_OPERATION
-      state.canRestore = false;
-      setTimeout(() => {
-        state.lost = false;
-        fire("webglcontextrestored");
-      }, 0);
-    },
-  };
+  const state = { lost: false, draws: 0 };
   const token = () => ({});
   const methods = {
+    canvas,
     isContextLost: () => state.lost,
-    getExtension: (name) => (state.lost || name !== "WEBGL_lose_context" ? null : ext),
-    // A lost context hands out no objects (the spec's "null on a lost context").
     createShader: () => (state.lost ? null : token()),
     createProgram: () => (state.lost ? null : token()),
     createVertexArray: () => (state.lost ? null : token()),
@@ -77,52 +43,81 @@ function fakeGl(canvas) {
       return () => undefined;
     },
   });
-  contexts.add(gl);
+  glContexts.push(gl);
   return gl;
 }
 
+function fake2d(canvas) {
+  const ctx = {
+    canvas,
+    globalCompositeOperation: "source-over",
+    imageSmoothingEnabled: true,
+    presents: [],
+    drawImage(src, ...args) {
+      ctx.presents.push({
+        src,
+        args,
+        op: ctx.globalCompositeOperation,
+        smoothing: ctx.imageSmoothingEnabled,
+        dstSize: `${canvas.width}x${canvas.height}`,
+      });
+    },
+  };
+  return ctx;
+}
+
+let webgl2Available = true;
 function fakeCanvas() {
-  const listeners = new Map();
+  let width = 300;
+  let height = 150;
   const canvas = {
-    width: 300,
-    height: 150,
-    parent: null,
-    get isConnected() {
-      return this.parent !== null;
+    resizes: 0,
+    get width() {
+      return width;
     },
-    gl: null,
+    set width(v) {
+      canvas.resizes++;
+      width = v;
+    },
+    get height() {
+      return height;
+    },
+    set height(v) {
+      canvas.resizes++;
+      height = v;
+    },
+    kind: null,
+    ctx: null,
     getContext(type) {
-      if (type !== "webgl2") return null;
-      this.gl ??= fakeGl(canvas);
-      return this.gl;
+      if (this.kind && this.kind !== type) return null; // one context type per canvas, as in browsers
+      if (type === "webgl2") {
+        if (!webgl2Available) return null;
+        this.ctx ??= fakeGl(canvas);
+      } else if (type === "2d") {
+        this.ctx ??= fake2d(canvas);
+      } else return null;
+      this.kind = type;
+      return this.ctx;
     },
-    addEventListener(type, fn, options) {
-      if (!listeners.has(type)) listeners.set(type, []);
-      listeners.get(type).push({ fn, once: Boolean(options?.once) });
-    },
-    removeEventListener(type, fn) {
-      listeners.set(
-        type,
-        (listeners.get(type) ?? []).filter((l) => l.fn !== fn),
-      );
-    },
-    dispatch(event) {
-      for (const l of [...(listeners.get(event.type) ?? [])]) {
-        if (l.once) canvas.removeEventListener(event.type, l.fn);
-        l.fn(event);
-      }
-    },
-    listenerCount: () => [...listeners.values()].reduce((n, ls) => n + ls.length, 0),
   };
   return canvas;
 }
-const page = {};
-const attach = (canvas) => {
-  canvas.parent = page;
+globalThis.document = { createElement: (tag) => (tag === "canvas" ? fakeCanvas() : {}) };
+
+const UA = {
+  chrome:
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+  safari:
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+  iosFirefox:
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 16_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/140.0 Mobile/15E148 Safari/605.1.15",
+  firefox: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0",
 };
-const detach = (canvas) => {
-  canvas.parent = null;
-};
+const setUserAgent = (userAgent) =>
+  Object.defineProperty(globalThis, "navigator", { value: { userAgent }, configurable: true, writable: true });
+setUserAgent(UA.safari);
+
+const { createUnionWebGLRenderer, unionPresentsDirect } = await import("../src/engines/unionWebgl.ts");
 
 const SRGBA = (r, g, b, a) => ({ r, g, b, a });
 const PARAMS = {
@@ -152,135 +147,150 @@ const CAPS = [
   { cx: 173, cy: 24, hw: 55, hh: 24, r: 24 },
 ];
 const draw = (r) => r.renderCapsules(240, 48, CAPS, 22, PARAMS);
+// (240 + 2 * 12) * 2 = 528, (48 + 2 * 12) * 2 = 144
+const SIZE = "528x144";
 
-test("100 mount/unmount cycles leave no live WebGL context (React order: canvas leaves, then destroy)", async () => {
-  contexts.clear();
+test("100 mount/unmount cycles create one WebGL context in all; container canvases hold none", () => {
+  const before = glContexts.length;
+  const hosts = [];
   for (let i = 0; i < 100; i++) {
-    const canvas = fakeCanvas();
-    attach(canvas);
-    const r = createUnionWebGLRenderer(canvas);
+    const host = fakeCanvas();
+    hosts.push(host);
+    const r = createUnionWebGLRenderer(host);
     assert.ok(r, "a renderer");
     assert.equal(draw(r), true, "it draws");
-    detach(canvas);
     r.destroy();
   }
-  await task();
-  assert.equal(contexts.size, 100, "one context per mounted canvas");
-  assert.equal(liveContexts(), 0, "no live context after 100 cycles");
+  assert.equal(glContexts.length - before, 1, "one shared WebGL2 context for 100 mounts");
+  assert.ok(hosts.every((h) => h.kind === "2d"), "every container canvas has a 2D context, none a WebGL one");
 });
 
-test("100 mount/unmount cycles leave no live WebGL context (vanilla order: destroy, then the host removes the canvas)", async () => {
-  contexts.clear();
-  for (let i = 0; i < 100; i++) {
-    const canvas = fakeCanvas();
-    attach(canvas);
-    const r = createUnionWebGLRenderer(canvas);
-    assert.equal(draw(r), true);
-    r.destroy();
-    detach(canvas); // same task as destroy(), as verify-controllers' container-controller does
-    await Promise.resolve();
-  }
-  await task();
-  assert.equal(liveContexts(), 0, "no live context after 100 cycles");
-});
-
-test("a canvas that stays in the document keeps its context: destroy, then create again, draws at once", async () => {
-  contexts.clear();
-  const canvas = fakeCanvas();
-  attach(canvas);
-  const first = createUnionWebGLRenderer(canvas);
-  assert.equal(draw(first), true);
-  const drawsBefore = canvas.gl.state.draws;
-  // StrictMode: cleanup and setup in one commit; the container paints on a later frame.
-  first.destroy();
-  await task();
-  await task();
-  assert.equal(canvas.gl.isContextLost(), false, "the context of a canvas still in the document is kept");
-  const second = createUnionWebGLRenderer(canvas);
-  assert.ok(second, "a renderer on the same canvas");
-  assert.equal(draw(second), true, "the re-created renderer draws on its first frame");
-  assert.equal(canvas.gl.state.draws, drawsBefore + 1);
-  assert.equal(liveContexts(), 1);
-  // Unmount for real.
-  detach(canvas);
-  second.destroy();
-  await task();
-  assert.equal(liveContexts(), 0);
-});
-
-test("a kept context is released once its canvas leaves the document, at the next renderer created", async () => {
-  contexts.clear();
-  const kept = fakeCanvas();
-  attach(kept);
-  const r = createUnionWebGLRenderer(kept);
-  r.destroy(); // still in the document: kept for a re-create
-  await task();
-  detach(kept); // the host drops it later, with no destroy() left to call
-  const other = fakeCanvas();
-  attach(other);
-  const r2 = createUnionWebGLRenderer(other);
-  assert.equal(kept.gl.isContextLost(), true, "the dropped canvas's context is lost");
-  detach(other);
-  r2.destroy();
-  await task();
-  assert.equal(liveContexts(), 0);
-});
-
-test("no loss is ever cancelled (WebKit counts a cancelled lost context as active)", async () => {
-  contexts.clear();
-  for (let i = 0; i < 20; i++) {
-    const canvas = fakeCanvas();
-    attach(canvas);
-    const r = createUnionWebGLRenderer(canvas);
-    detach(canvas);
-    r.destroy();
-    assert.equal(canvas.listenerCount(), 0, "no webglcontextlost / restored listener on the canvas");
-  }
-  await task();
-  assert.equal([...contexts].reduce((n, gl) => n + gl.state.cancelled, 0), 0, "no cancelled loss");
-  assert.equal(liveContexts(), 0);
-});
-
-test("a released canvas that comes back is reported, and no renderer is made on its dead context", async () => {
-  contexts.clear();
-  const canvas = fakeCanvas();
-  attach(canvas);
-  const first = createUnionWebGLRenderer(canvas);
-  assert.equal(isReleasedUnionCanvas(canvas), false);
-  assert.equal(draw(first), true);
-  detach(canvas);
-  first.destroy();
-  await task();
-  assert.equal(canvas.gl.isContextLost(), true, "released while out of the document");
-  attach(canvas); // the same element goes back in
-  assert.equal(isReleasedUnionCanvas(canvas), true, "the owner is told to draw elsewhere");
-  assert.equal(createUnionWebGLRenderer(canvas), null, "a lost context can't draw");
-  // A fresh canvas (the container's twin) draws, and is released like any other.
-  const twin = fakeCanvas();
-  attach(twin);
-  const r = createUnionWebGLRenderer(twin);
+test("each frame reaches the container canvas unchanged: same size, copy, no smoothing", () => {
+  const host = fakeCanvas();
+  const r = createUnionWebGLRenderer(host);
   assert.equal(draw(r), true);
-  detach(twin);
+  const [p] = host.ctx.presents;
+  assert.equal(host.ctx.presents.length, 1);
+  assert.equal(p.src, glContexts.at(-1).canvas, "drawn from the shared context's canvas");
+  assert.deepEqual(p.args, [0, 0, 528, 144, 0, 0, 528, 144], "the frame's own rect, 1:1");
+  assert.deepEqual([p.op, p.smoothing], ["copy", false]);
+  assert.equal(p.dstSize, SIZE, "the container canvas is sized to the frame before the copy");
   r.destroy();
-  await task();
-  assert.equal(liveContexts(), 0);
 });
 
-test("a kept canvas is never reported released", async () => {
-  contexts.clear();
-  const canvas = fakeCanvas();
-  attach(canvas);
-  createUnionWebGLRenderer(canvas).destroy();
-  for (let i = 0; i < 3; i++) await task();
-  assert.equal(isReleasedUnionCanvas(canvas), false);
-  assert.equal(canvas.gl.isContextLost(), false);
-  detach(canvas);
-  createUnionWebGLRenderer(attachFresh()).destroy(); // any later renderer sweeps it
-  assert.equal(isReleasedUnionCanvas(canvas), true);
+test("containers of different sizes don't resize the shared drawing buffer every frame", () => {
+  const small = fakeCanvas();
+  const large = fakeCanvas();
+  const a = createUnionWebGLRenderer(small);
+  const b = createUnionWebGLRenderer(large);
+  const shared = glContexts.at(-1).canvas;
+  for (let f = 0; f < 10; f++) {
+    assert.equal(a.renderCapsules(240, 48, CAPS, 22, PARAMS), true);
+    assert.equal(b.renderCapsules(320, 64, CAPS, 22, PARAMS), true);
+  }
+  const before = shared.resizes;
+  for (let f = 0; f < 10; f++) {
+    a.renderCapsules(240, 48, CAPS, 22, PARAMS);
+    b.renderCapsules(320, 64, CAPS, 22, PARAMS);
+  }
+  assert.equal(shared.resizes - before, 0, "no resize once the buffer fits both");
+  // (320 + 24) * 2 = 688, (64 + 24) * 2 = 176
+  assert.deepEqual(small.ctx.presents.at(-1).args, [0, 0, 528, 144, 0, 0, 528, 144]);
+  assert.deepEqual(large.ctx.presents.at(-1).args, [0, 0, 688, 176, 0, 0, 688, 176]);
+  a.destroy();
+  b.destroy();
 });
 
-function attachFresh() {
-  const c = fakeCanvas();
-  attach(c);
-  return c;
-}
+test("a container made again on the same canvas draws on its first frame (StrictMode, effect re-run)", () => {
+  const host = fakeCanvas();
+  const first = createUnionWebGLRenderer(host);
+  assert.equal(draw(first), true);
+  first.destroy();
+  const second = createUnionWebGLRenderer(host);
+  assert.ok(second, "a renderer on the same canvas");
+  assert.equal(draw(second), true);
+  assert.equal(host.ctx.presents.length, 2);
+  second.destroy();
+});
+
+test("a destroyed renderer draws nothing more", () => {
+  const host = fakeCanvas();
+  const r = createUnionWebGLRenderer(host);
+  r.destroy();
+  assert.equal(draw(r), false);
+  assert.equal(host.ctx.presents.length, 0);
+});
+
+test("with no renderer left the shared drawing buffer shrinks to 1x1, and the context stays", () => {
+  const host = fakeCanvas();
+  const r = createUnionWebGLRenderer(host);
+  draw(r);
+  const gl = glContexts.at(-1);
+  assert.equal(`${gl.canvas.width}x${gl.canvas.height}`, SIZE);
+  r.destroy();
+  assert.equal(`${gl.canvas.width}x${gl.canvas.height}`, "1x1");
+  assert.equal(gl.isContextLost(), false);
+  const again = createUnionWebGLRenderer(fakeCanvas());
+  assert.equal(draw(again), true);
+  assert.equal(glContexts.at(-1), gl, "the same context serves the next mount");
+  again.destroy();
+});
+
+test("a shared context lost to the GPU is replaced on the next frame", () => {
+  const host = fakeCanvas();
+  const r = createUnionWebGLRenderer(host);
+  assert.equal(draw(r), true);
+  const old = glContexts.at(-1);
+  old.state.lost = true;
+  assert.equal(draw(r), true, "the same renderer draws again");
+  const next = glContexts.at(-1);
+  assert.notEqual(next, old, "on a new shared context");
+  assert.equal(host.ctx.presents.at(-1).src, next.canvas);
+  r.destroy();
+});
+
+test("without WebGL2 there is no renderer (the container uses its CPU path), and no retry per frame", () => {
+  glContexts.at(-1).state.lost = true;
+  webgl2Available = false;
+  let made = 0;
+  const create = globalThis.document.createElement;
+  globalThis.document.createElement = (tag) => {
+    made++;
+    return create(tag);
+  };
+  assert.equal(createUnionWebGLRenderer(fakeCanvas()), null);
+  assert.equal(createUnionWebGLRenderer(fakeCanvas()), null);
+  assert.equal(made, 1, "one attempt, then the CPU path for good");
+  globalThis.document.createElement = create;
+  webgl2Available = true;
+});
+
+test("only Gecko presents directly: Chrome, Safari and Firefox on iOS (WebKit) share one context", () => {
+  assert.equal(unionPresentsDirect(UA.firefox), true);
+  assert.equal(unionPresentsDirect(UA.chrome), false);
+  assert.equal(unionPresentsDirect(UA.safari), false);
+  assert.equal(unionPresentsDirect(UA.iosFirefox), false);
+  assert.equal(unionPresentsDirect(""), false);
+});
+
+test("Gecko: the container canvas has its own WebGL2 context, as before, and a re-create reuses it", () => {
+  setUserAgent(UA.firefox);
+  try {
+    const before = glContexts.length;
+    const host = fakeCanvas();
+    const first = createUnionWebGLRenderer(host);
+    assert.equal(draw(first), true);
+    assert.equal(host.kind, "webgl2");
+    assert.equal(`${host.width}x${host.height}`, SIZE, "the canvas is the frame");
+    assert.equal(host.ctx.state.draws, 1);
+    first.destroy();
+    assert.equal(draw(first), false, "a destroyed renderer draws nothing");
+    const second = createUnionWebGLRenderer(host);
+    assert.equal(draw(second), true);
+    assert.equal(host.ctx.state.draws, 2);
+    assert.equal(glContexts.length - before, 1, "one context for the canvas's life");
+    second.destroy();
+  } finally {
+    setUserAgent(UA.safari);
+  }
+});
