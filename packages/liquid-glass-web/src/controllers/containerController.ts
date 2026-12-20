@@ -25,7 +25,11 @@ import {
 } from "../engines/backdropMirror.ts";
 import { detectChromiumSvgBackdrop } from "../engines/capabilities.ts";
 import { onProMotionMidpoint } from "../engines/proMotion.ts";
-import { createUnionWebGLRenderer, type UnionWebGLRenderer } from "../engines/unionWebgl.ts";
+import {
+  createUnionWebGLRenderer,
+  isReleasedUnionCanvas,
+  type UnionWebGLRenderer,
+} from "../engines/unionWebgl.ts";
 import { readNode, type GlassController, type GlassNodeSource } from "./contract.ts";
 import { commitEffects, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
 import type { StageController } from "./stageController.ts";
@@ -199,6 +203,38 @@ export function createContainerController(
 
   const webglRef: { current: UnionWebGLRenderer | null } = { current: null };
   const webglInitTriedRef = { current: false };
+  // The host's union canvas had its context given back (it left the document on an earlier
+  // teardown) and came back: no context can draw on it again, so the union draws on a twin
+  // (same tag, attributes, classes) right after it, and the host's canvas is hidden until destroy.
+  // The host is hidden and shown again through its `style` attribute only, never the CSSOM: Blink
+  // and WebKit write a CSSOM change back to the attribute lazily, and removeAttribute("style") after
+  // `style.display = "none"` left `style=""` behind in Chrome 159 and WebKit 27.2 (not Firefox). So
+  // after destroy the host's canvas serialises byte for byte as it did before the twin.
+  const unionTwinRef: {
+    current: { host: HTMLCanvasElement; twin: HTMLCanvasElement; style: string | null } | null;
+  } = { current: null };
+  const dropUnionTwin = () => {
+    const t = unionTwinRef.current;
+    if (!t) return;
+    unionTwinRef.current = null;
+    t.twin.remove();
+    if (t.style === null) t.host.removeAttribute("style");
+    else t.host.setAttribute("style", t.style);
+  };
+  const unionCanvas = (): HTMLCanvasElement | null => {
+    const host = surfaceCanvasRef.current;
+    if (!host) return null;
+    const t = unionTwinRef.current;
+    if (t && t.host === host) return t.twin;
+    if (!isReleasedUnionCanvas(host) || !host.parentNode) return host;
+    dropUnionTwin();
+    const twin = host.cloneNode(false) as HTMLCanvasElement;
+    host.after(twin);
+    const style = host.getAttribute("style");
+    unionTwinRef.current = { host, twin, style };
+    host.setAttribute("style", `${style ? `${style}; ` : ""}display: none !important`);
+    return twin;
+  };
 
   const elementsRef: { current: Map<string, HTMLElement> } = { current: new Map() };
   const settleTimerRef: { current: number | null } = { current: null };
@@ -464,7 +500,7 @@ export function createContainerController(
       paintUnionSurfaceMemo,
       [buildOpticsSpec, safeMergeRadius],
       () => (w: number, h: number, caps: readonly UnionCapsule[]) => {
-        const canvas = surfaceCanvasRef.current;
+        const canvas = unionCanvas();
         if (!canvas || caps.length === 0) return;
         const { config: c, effectiveFg, legibility } = stageLiveRef.current;
         const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
@@ -505,12 +541,7 @@ export function createContainerController(
 
         if (!webglInitTriedRef.current) {
           webglInitTriedRef.current = true;
-          // A canvas that left the document and came back gets its context restored a task
-          // later: paint the last frame again then.
-          webglRef.current = createUnionWebGLRenderer(canvas, () => {
-            const snap = lastRenderedRef.current;
-            if (snap) paintUnionSurfaceMemo.value?.(snap.w, snap.h, snap.caps);
-          });
+          webglRef.current = createUnionWebGLRenderer(canvas);
         }
 
         if (webglRef.current && webglRef.current.renderCapsules(w, h, caps, safeMergeRadius, params)) {
@@ -1125,6 +1156,8 @@ export function createContainerController(
               detachUnionBackdropSurface(unionSurfaceId, true);
               unionMirrorAttachedRef.current = false;
             }
+            // The twin leaves first, so its context is given back at once.
+            dropUnionTwin();
             webglRef.current?.destroy();
             webglRef.current = null;
             webglInitTriedRef.current = false;

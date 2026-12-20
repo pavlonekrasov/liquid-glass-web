@@ -239,8 +239,13 @@ export interface UnionWebGLRenderer {
    (the mount is really gone). A canvas still in the document (StrictMode's cleanup + setup, an
    effect re-run, a hidden <Activity>) keeps its context "parked" for the next renderer on it; a
    parked canvas that leaves the document later is released at the next microtask check or the
-   next renderer created. A canvas that comes back after its context was lost (a host that caches
-   DOM) gets it restored, and the renderer asks its owner to paint again.
+   next renderer created.
+   The loss is never cancelled, so it can't be restored: WebKit keeps a lost context whose
+   webglcontextlost event was cancelled counted against its 16 active contexts (40 canvases, lose
+   + cancel: 24 "too many active WebGL contexts" errors; lose alone: 0), and restoreContext() works
+   only after a cancelled loss (Chrome, WebKit and Firefox alike). A released canvas that comes
+   back (a host that caches DOM) is reported by `isReleasedUnionCanvas`, and its owner draws on a
+   fresh canvas instead.
    Without this every mount kept a context until GC: WebKit warns past 16 live contexts and
    starts losing the oldest, which belong to other glass on the page.
    --------------------------------------------------------------------------- */
@@ -249,38 +254,20 @@ interface CanvasContext {
   gl: WebGL2RenderingContext;
   /** Taken while the context is live: after loss getExtension() returns null. */
   ext: WEBGL_lose_context | null;
-  /** Lost by `releaseNow`; restorable because our webglcontextlost listener cancels it. */
-  lostByUs: boolean;
-  /** restoreContext() was called and webglcontextrestored has not fired yet. */
-  restoring: boolean;
-  /** The renderer drawing on this canvas, if any. */
-  owner: { restored: () => void } | null;
+  /** Lost by `releaseNow`, for good. */
+  released: boolean;
+  /** A renderer draws on this canvas. */
+  owned: boolean;
 }
 
 const canvasContexts = new WeakMap<HTMLCanvasElement, CanvasContext>();
 const parkedCanvases = new Set<HTMLCanvasElement>();
 
-function onContextLost(event: Event) {
-  // Only contexts we lose ourselves get this listener: cancelling lets restoreContext() work.
-  event.preventDefault();
-}
-
-function onContextRestored(event: Event) {
-  const canvas = event.currentTarget as HTMLCanvasElement;
-  const entry = canvasContexts.get(canvas);
-  if (!entry) return;
-  entry.restoring = false;
-  entry.lostByUs = false;
-  if (entry.owner) entry.owner.restored();
-  else releaseContext(canvas); // destroyed while restoring
-}
-
 function releaseNow(canvas: HTMLCanvasElement) {
   parkedCanvases.delete(canvas);
   const entry = canvasContexts.get(canvas);
-  if (!entry || entry.owner || entry.restoring || entry.gl.isContextLost()) return;
-  if (!entry.ext) return;
-  entry.lostByUs = true;
+  if (!entry || entry.owned || entry.released || !entry.ext || entry.gl.isContextLost()) return;
+  entry.released = true;
   entry.ext.loseContext();
 }
 
@@ -303,13 +290,15 @@ function sweepParked() {
   }
 }
 
-export function createUnionWebGLRenderer(
-  canvas: HTMLCanvasElement,
-  /** Called when a context lost on release comes back: paint again. */
-  onRestored?: () => void,
-): UnionWebGLRenderer | null {
+/** True when this canvas's union context was given back: no renderer can draw on it again. */
+export function isReleasedUnionCanvas(canvas: HTMLCanvasElement): boolean {
+  return canvasContexts.get(canvas)?.released === true;
+}
+
+export function createUnionWebGLRenderer(canvas: HTMLCanvasElement): UnionWebGLRenderer | null {
   sweepParked();
   parkedCanvases.delete(canvas);
+  if (isReleasedUnionCanvas(canvas)) return null;
 
   const gl = canvas.getContext("webgl2", {
     alpha: true,
@@ -320,27 +309,18 @@ export function createUnionWebGLRenderer(
     preserveDrawingBuffer: true,
     powerPreference: "high-performance",
   });
-  if (!gl) return null;
+  if (!gl || gl.isContextLost()) return null;
 
   let entry = canvasContexts.get(canvas);
   if (!entry || entry.gl !== gl) {
-    entry = {
-      gl,
-      ext: gl.isContextLost() ? null : gl.getExtension("WEBGL_lose_context"),
-      lostByUs: false,
-      restoring: false,
-      owner: null,
-    };
+    entry = { gl, ext: gl.getExtension("WEBGL_lose_context"), released: false, owned: false };
     canvasContexts.set(canvas, entry);
-    canvas.addEventListener("webglcontextlost", onContextLost);
-    canvas.addEventListener("webglcontextrestored", onContextRestored);
   }
   const ctx = entry;
 
   let prog: WebGLProgramHandle | null = null;
   let vao: WebGLVertexArrayObject | null = null;
   let lutTex: WebGLTexture | null = null;
-  let uploadedLutKey = "";
 
   const freeResources = () => {
     if (lutTex) gl.deleteTexture(lutTex);
@@ -351,47 +331,23 @@ export function createUnionWebGLRenderer(
     prog = null;
   };
 
-  const initResources = (): boolean => {
-    uploadedLutKey = "";
-    try {
-      prog = createProgram(gl, VERT_FULL, FRAG_UNION_OPTICS);
-      vao = gl.createVertexArray();
-      lutTex = gl.createTexture();
-      if (!vao || !lutTex) throw new Error("Failed to allocate WebGL2 union resources");
-      gl.bindTexture(gl.TEXTURE_2D, lutTex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      return true;
-    } catch {
-      freeResources();
-      return false;
-    }
-  };
-
-  let destroyed = false;
-  if (gl.isContextLost()) {
-    // Lost by an earlier renderer's release (the canvas left the document and came back):
-    // restore it, and paint once it is back. A context lost by the browser stays as it was.
-    if (!ctx.lostByUs || !ctx.ext) return null;
-    if (!ctx.restoring) {
-      ctx.restoring = true;
-      ctx.ext.restoreContext();
-    }
-  } else if (!ctx.ext) {
-    ctx.ext = gl.getExtension("WEBGL_lose_context");
+  try {
+    prog = createProgram(gl, VERT_FULL, FRAG_UNION_OPTICS);
+    vao = gl.createVertexArray();
+    lutTex = gl.createTexture();
+    if (!vao || !lutTex) throw new Error("Failed to allocate WebGL2 union resources");
+    gl.bindTexture(gl.TEXTURE_2D, lutTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  } catch {
+    freeResources();
+    return null;
   }
-  if (!ctx.restoring && !initResources()) return null;
-
-  const owner = {
-    restored() {
-      if (destroyed || !initResources()) return;
-      onRestored?.();
-    },
-  };
-  ctx.owner = owner;
-
+  ctx.owned = true;
+  let destroyed = false;
+  let uploadedLutKey = "";
   let lutRgba: Uint8Array | null = null;
   const capsBuf = new Float32Array(MAX_UNION_CAPSULES * 4);
   const radiiBuf = new Float32Array(MAX_UNION_CAPSULES);
@@ -527,7 +483,7 @@ export function createUnionWebGLRenderer(
       if (destroyed) return;
       destroyed = true;
       freeResources();
-      if (ctx.owner === owner) ctx.owner = null;
+      ctx.owned = false;
       releaseContext(canvas);
     },
   };

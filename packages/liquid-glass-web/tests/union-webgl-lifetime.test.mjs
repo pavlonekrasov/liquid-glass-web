@@ -5,22 +5,23 @@
 //  - A canvas that stays in the document (StrictMode's cleanup + setup, a React effect re-run, an
 //    <Activity> hide) keeps its context, so a renderer created on it again draws on the next frame:
 //    after loseContext(), getContext("webgl2") hands back the same lost context, which draws nothing.
-//  - A canvas that left the document and comes back (a host that caches DOM, Vue's KeepAlive)
-//    gets its context restored, and the renderer tells its owner to paint again.
+//  - The loss is never cancelled: WebKit keeps a lost context whose webglcontextlost event was
+//    cancelled counted against its 16 active contexts. So a released canvas can't be restored;
+//    it is reported (isReleasedUnionCanvas) and its owner draws on a fresh canvas instead.
 // The fake context below behaves as the WebGL spec says: getContext returns one context per
 // canvas for life, loseContext/restoreContext fire their events in a later task, and a lost
 // context restores only if its webglcontextlost event was cancelled.
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createUnionWebGLRenderer } from "../src/engines/unionWebgl.ts";
+import { createUnionWebGLRenderer, isReleasedUnionCanvas } from "../src/engines/unionWebgl.ts";
 
 const contexts = new Set();
 const liveContexts = () => [...contexts].filter((gl) => !gl.isContextLost()).length;
 const task = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function fakeGl(canvas) {
-  const state = { lost: false, canRestore: false, draws: 0 };
+  const state = { lost: false, canRestore: false, cancelled: 0, draws: 0 };
   const fire = (type) => {
     const event = {
       type,
@@ -40,6 +41,7 @@ function fakeGl(canvas) {
       state.lost = true;
       setTimeout(() => {
         state.canRestore = fire("webglcontextlost").defaultPrevented;
+        if (state.canRestore) state.cancelled++;
       }, 0);
     },
     restoreContext() {
@@ -224,51 +226,61 @@ test("a kept context is released once its canvas leaves the document, at the nex
   assert.equal(liveContexts(), 0);
 });
 
-test("a canvas that comes back after its context was lost gets it restored and asks for a repaint", async () => {
+test("no loss is ever cancelled (WebKit counts a cancelled lost context as active)", async () => {
+  contexts.clear();
+  for (let i = 0; i < 20; i++) {
+    const canvas = fakeCanvas();
+    attach(canvas);
+    const r = createUnionWebGLRenderer(canvas);
+    detach(canvas);
+    r.destroy();
+    assert.equal(canvas.listenerCount(), 0, "no webglcontextlost / restored listener on the canvas");
+  }
+  await task();
+  assert.equal([...contexts].reduce((n, gl) => n + gl.state.cancelled, 0), 0, "no cancelled loss");
+  assert.equal(liveContexts(), 0);
+});
+
+test("a released canvas that comes back is reported, and no renderer is made on its dead context", async () => {
   contexts.clear();
   const canvas = fakeCanvas();
   attach(canvas);
   const first = createUnionWebGLRenderer(canvas);
+  assert.equal(isReleasedUnionCanvas(canvas), false);
   assert.equal(draw(first), true);
   detach(canvas);
   first.destroy();
   await task();
   assert.equal(canvas.gl.isContextLost(), true, "released while out of the document");
-
   attach(canvas); // the same element goes back in
-  let repaints = 0;
-  const second = createUnionWebGLRenderer(canvas, () => {
-    repaints++;
-    assert.equal(draw(second), true, "draws once restored");
-  });
-  assert.ok(second, "a renderer even while the context restores");
-  assert.equal(draw(second), false, "nothing to draw with until the context is back");
-  await task();
-  await task();
-  assert.equal(canvas.gl.isContextLost(), false, "restored");
-  assert.equal(repaints, 1, "the owner is asked to paint once");
-  assert.equal(draw(second), true);
-
-  detach(canvas);
-  second.destroy();
+  assert.equal(isReleasedUnionCanvas(canvas), true, "the owner is told to draw elsewhere");
+  assert.equal(createUnionWebGLRenderer(canvas), null, "a lost context can't draw");
+  // A fresh canvas (the container's twin) draws, and is released like any other.
+  const twin = fakeCanvas();
+  attach(twin);
+  const r = createUnionWebGLRenderer(twin);
+  assert.equal(draw(r), true);
+  detach(twin);
+  r.destroy();
   await task();
   assert.equal(liveContexts(), 0);
 });
 
-test("destroy while a restore is pending still leaves no live context", async () => {
+test("a kept canvas is never reported released", async () => {
   contexts.clear();
   const canvas = fakeCanvas();
   attach(canvas);
   createUnionWebGLRenderer(canvas).destroy();
+  for (let i = 0; i < 3; i++) await task();
+  assert.equal(isReleasedUnionCanvas(canvas), false);
+  assert.equal(canvas.gl.isContextLost(), false);
   detach(canvas);
-  await task();
-  await task();
-  attach(canvas);
-  let repaints = 0;
-  const r = createUnionWebGLRenderer(canvas, () => repaints++);
-  detach(canvas);
-  r.destroy(); // before the restore lands
-  for (let i = 0; i < 4; i++) await task();
-  assert.equal(repaints, 0, "a destroyed renderer asks for nothing");
-  assert.equal(liveContexts(), 0, "the restored context is given back again");
+  createUnionWebGLRenderer(attachFresh()).destroy(); // any later renderer sweeps it
+  assert.equal(isReleasedUnionCanvas(canvas), true);
 });
+
+function attachFresh() {
+  const c = fakeCanvas();
+  attach(c);
+  return c;
+}
