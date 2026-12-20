@@ -106,7 +106,8 @@ try {
 
         const r2Ok =
           !before.defined &&
-          before.display === "inline-flex" &&
+          // CSS Display L3 blockifies `inline-flex` flex items inside `lg-container` to `flex`.
+          (before.display === "flex" || before.display === "inline-flex") &&
           before.width === 240 &&
           before.height === 56 &&
           before.backdropFilter.includes("blur(") &&
