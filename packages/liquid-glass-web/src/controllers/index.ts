@@ -100,3 +100,13 @@ export {
   type ScrollEdgeNodes,
   type ScrollEdgeSnapshot,
 } from "./scrollEdgeController.ts";
+export {
+  createButtonController,
+  type ButtonController,
+  type ButtonControllerHooks,
+  type ButtonControllerOptions,
+  type ButtonDiagnostics,
+  type ButtonNodes,
+  type ButtonPoint,
+  type ButtonSnapshot,
+} from "./buttonController.ts";

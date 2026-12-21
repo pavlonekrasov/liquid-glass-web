@@ -4,7 +4,6 @@ import {
   useCallback,
   useEffect,
   useId,
-  useMemo,
   useRef,
   useState,
   type ButtonHTMLAttributes,
@@ -12,12 +11,14 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { animate, type AnimationPlaybackControls } from "motion/react";
-import { gelatinousPull, glassDeformationForSize } from "../core/motion.ts";
-import { resolveGlassConfig, type GlassMaterialProps } from "../core/presets.ts";
-import { paintTouchGlow } from "../engines/touchGlow.ts";
-import { useLiquidGlass } from "../engines/useLiquidGlass.ts";
+import {
+  createButtonController,
+  type ButtonControllerOptions,
+} from "../controllers/buttonController.ts";
+import type { GlassMaterialProps } from "../core/presets.ts";
 import { useGlassContainer, useGlassStage } from "../primitives/context.tsx";
+import { useContainerController } from "../primitives/containerControllerContext.ts";
+import { useStageController } from "../primitives/stageControllerContext.ts";
 import { hasIcon, iconSlotContent, type GlassAccessibleName, type GlassIconInput } from "./iconSlot.ts";
 
 export type GlassButtonSize = "sm" | "md" | "lg";
@@ -39,7 +40,12 @@ export interface GlassButtonProps
  */
 export type GlassIconOnlyButtonProps = GlassButtonProps & { readonly iconOnly: true } & GlassAccessibleName;
 
-/** Capsule button with a 44px minimum touch target and press feedback. */
+/**
+ * Capsule button with a 44px minimum touch target and press feedback.
+ * A React caller of `createButtonController` (`./controllers`): the controller lives as long as the
+ * component, resolves the config while rendering, and runs the bake, press springs, pull, union and
+ * Tier 0 work where this component's effects and handlers ran them.
+ */
 export function GlassButton(props: GlassIconOnlyButtonProps): ReactElement;
 export function GlassButton(props: GlassButtonProps & { readonly iconOnly?: false }): ReactElement;
 export function GlassButton({
@@ -69,297 +75,56 @@ export function GlassButton({
 }: GlassButtonProps & { readonly iconOnly?: boolean }): ReactElement {
   const stage = useGlassStage();
   const container = useGlassContainer();
+  const stageController = useStageController();
+  const containerController = useContainerController();
+  // Two ids, in the order GlassButton and then its glass hook called useId before, so both keep
+  // their values: the bridge/union key (and icon ids) and the filter id seed.
   const btnId = useId();
+  const glassId = useId();
   const btnRef = useRef<HTMLButtonElement>(null);
   const glowRef = useRef<HTMLSpanElement>(null);
   const localSvgRef = useRef<SVGSVGElement>(null);
-  const [pressed, setPressed] = useState(false);
+  const [, setFlushRequests] = useState(0);
+  const requestFlush = useCallback(() => setFlushRequests((n) => n + 1), []);
 
   const { hasStageSvg } = stage;
-  const svgRef = hasStageSvg ? stage.svgHostRef : localSvgRef;
 
-  const config = useMemo(
-    () =>
-      resolveGlassConfig(
-        {
-          variant,
-          shapeProfile,
-          refraction,
-          dispersion,
-          frost,
-          interactive,
-          adaptiveContrast,
-          engine,
-          motion,
-          optics,
-        },
-        stage.config,
-      ),
-    [
-      variant,
-      shapeProfile,
-      refraction,
-      dispersion,
-      frost,
-      interactive,
-      adaptiveContrast,
-      engine,
-      motion,
-      optics,
-      stage.config,
-    ],
-  );
+  // Every option, every render: one the caller leaves out means its default, not the last value.
+  const input: ButtonControllerOptions = {
+    variant,
+    shapeProfile,
+    refraction,
+    dispersion,
+    frost,
+    interactive,
+    adaptiveContrast,
+    engine,
+    motion,
+    optics,
+    stageView: stage,
+    containerView: container,
+  };
 
-  const useHic = Boolean(stage.hicBridge);
-  const frostOnly = stage.tier === "frost" || config.engine === "frost";
-
-  useLiquidGlass(btnRef, svgRef, config, {
-    role: "surface",
-    enabled: !useHic,
-    frostOnly,
-  });
-
-  const live = useRef({
-    scale: 1,
-    pullX: 0,
-    pullY: 0,
-    pullSx: 1,
-    pullSy: 1,
-    startX: 0,
-    startY: 0,
-    pressed: false,
-    touchX: 0,
-    touchY: 0,
-    touchGlow: 0,
-  });
-  const scaleAnimRef = useRef<AnimationPlaybackControls | null>(null);
-  const pullAnimsRef = useRef<AnimationPlaybackControls[]>([]);
-  const glowAnimRef = useRef<AnimationPlaybackControls | null>(null);
-  const releaseCleanupRef = useRef<(() => void) | null>(null);
-
-  const { registerUnionElement, notifyUnionMove } = container;
-
-  const paintBtn = useCallback(
-    (syncChrome = false) => {
-      const btn = btnRef.current;
-      const { scale, pullX, pullY, pullSx, pullSy, touchX, touchY, touchGlow } = live.current;
-      if (btn) {
-        const sx = scale * pullSx;
-        const sy = scale * pullSy;
-        btn.style.transform = `translate3d(${pullX.toFixed(2)}px, ${pullY.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
-      }
-      if (!stage.hicBridge) {
-        if (btn) {
-          const deform = glassDeformationForSize(
-            btn.offsetWidth || 120,
-            btn.offsetHeight || 46,
-            config.pressCompression,
-          );
-          paintTouchGlow(
-            glowRef.current,
-            btn,
-            touchX,
-            touchY,
-            deform.touchGlowRadius,
-            config.interactive ? touchGlow : 0,
-          );
-        }
-        if (syncChrome) notifyUnionMove();
-        return;
-      }
-      if (!btn) return;
-      const r = btn.getBoundingClientRect();
-      if (r.width <= 4 || r.height <= 4) {
-        stage.hicBridge.removeSurface(`btn-${btnId}`);
-        return;
-      }
-      const deform = glassDeformationForSize(r.width, r.height, config.pressCompression);
-      const cx = r.left + r.width / 2;
-      const cy = r.top + r.height / 2;
-      stage.hicBridge.upsertSurface(`btn-${btnId}`, {
-        kind: "glass",
-        morphGroup: container.morphGroup,
-        mergeK: container.mergeRadius,
-        applyScrim: true,
-        cx,
-        cy,
-        w: r.width,
-        h: r.height,
-        radius: Math.min(r.width, r.height) / 2,
-        touchX: touchX || cx,
-        touchY: touchY || cy,
-        touchGlow: config.interactive ? touchGlow : 0,
-        touchRadius: deform.touchGlowRadius,
-      });
-      if (syncChrome) stage.hicBridge.requestPaint();
-    },
-    [
-      btnId,
-      config.interactive,
-      config.pressCompression,
-      container.mergeRadius,
-      container.morphGroup,
-      notifyUnionMove,
-      stage.hicBridge,
-    ],
-  );
-
-  const stopPullAnims = useCallback(() => {
-    for (const c of pullAnimsRef.current) c.stop();
-    pullAnimsRef.current = [];
-  }, []);
-
-  const animateGlow = useCallback(
-    (target: number) => {
-      if (!config.interactive) return;
-      glowAnimRef.current?.stop();
-      if (stage.reducedMotion) {
-        live.current.touchGlow = target > 0.5 ? 0.55 : 0;
-        paintBtn(false);
-        return;
-      }
-      glowAnimRef.current = animate(live.current.touchGlow, target, {
-        ...config.motion.springs.micro,
-        onUpdate: (v) => {
-          live.current.touchGlow = v;
-          paintBtn(false);
-        },
-      });
-    },
-    [config.interactive, config.motion.springs.micro, paintBtn, stage.reducedMotion],
-  );
-
-  const springPullToRest = useCallback(() => {
-    stopPullAnims();
-    const l = live.current;
-    if (
-      Math.abs(l.pullX) < 0.01 &&
-      Math.abs(l.pullY) < 0.01 &&
-      Math.abs(l.pullSx - 1) < 0.0005 &&
-      Math.abs(l.pullSy - 1) < 0.0005
-    ) {
-      return;
-    }
-    if (stage.reducedMotion) {
-      l.pullX = 0;
-      l.pullY = 0;
-      l.pullSx = 1;
-      l.pullSy = 1;
-      paintBtn(true);
-      return;
-    }
-    const sp = config.motion.springs.interactive;
-    pullAnimsRef.current = [
-      animate(l.pullX, 0, {
-        ...sp,
-        onUpdate: (v) => {
-          l.pullX = v;
-          paintBtn(true);
-        },
-      }),
-      animate(l.pullY, 0, {
-        ...sp,
-        onUpdate: (v) => {
-          l.pullY = v;
-          paintBtn(true);
-        },
-      }),
-      animate(l.pullSx, 1, {
-        ...sp,
-        onUpdate: (v) => {
-          l.pullSx = v;
-          paintBtn(true);
-        },
-      }),
-      animate(l.pullSy, 1, {
-        ...sp,
-        onUpdate: (v) => {
-          l.pullSy = v;
-          paintBtn(true);
-        },
-      }),
-    ];
-  }, [config.motion.springs.interactive, paintBtn, stage.reducedMotion, stopPullAnims]);
-
-  useEffect(() => {
-    scaleAnimRef.current?.stop();
-    const btn = btnRef.current;
-    const deform = glassDeformationForSize(
-      btn?.offsetWidth || 120,
-      btn?.offsetHeight || 46,
-      config.pressCompression,
-    );
-    const target = pressed && config.interactive && config.pressCompression ? deform.pressScale : 1;
-    if (stage.reducedMotion) {
-      live.current.scale = target;
-      paintBtn(true);
-      return;
-    }
-    scaleAnimRef.current = animate(live.current.scale, target, {
-      ...config.motion.springs.micro,
-      onUpdate: (v) => {
-        live.current.scale = v;
-        paintBtn(true);
+  const [button] = useState(() =>
+    createButtonController(
+      {
+        root: () => btnRef.current,
+        glow: () => glowRef.current,
+        localSvg: () => localSvgRef.current,
       },
-    });
-  }, [
-    pressed,
-    config.interactive,
-    config.pressCompression,
-    config.motion.springs.micro,
-    stage.reducedMotion,
-    paintBtn,
-  ]);
-
-  const releasePress = useCallback(() => {
-    if (!live.current.pressed) return;
-    live.current.pressed = false;
-    releaseCleanupRef.current?.();
-    releaseCleanupRef.current = null;
-    setPressed(false);
-    animateGlow(0);
-    springPullToRest();
-  }, [animateGlow, springPullToRest]);
-
-  useEffect(() => {
-    if (useHic || frostOnly || container.mergeRadius <= 0) return;
-    const key = `btn-${btnId}`;
-    registerUnionElement(key, btnRef.current);
-    const raf = requestAnimationFrame(() => notifyUnionMove());
-    return () => {
-      cancelAnimationFrame(raf);
-      registerUnionElement(key, null);
-    };
-  }, [useHic, frostOnly, container.mergeRadius, btnId, registerUnionElement, notifyUnionMove]);
-
-  useEffect(() => {
-    const bridge = stage.hicBridge;
-    if (!bridge) return;
-    const onResize = () => paintBtn(false);
-    window.addEventListener("resize", onResize);
-    return () => {
-      window.removeEventListener("resize", onResize);
-      bridge.removeSurface(`btn-${btnId}`);
-    };
-  }, [stage.hicBridge, btnId, paintBtn]);
-
-  useEffect(() => {
-    if (!stage.hicBridge) return;
-    paintBtn(false);
-    const raf = requestAnimationFrame(() => paintBtn(false));
-    return () => cancelAnimationFrame(raf);
-  }, [stage.hicBridge, stage.layoutVersion, paintBtn]);
-
-  useEffect(
-    () => () => {
-      releaseCleanupRef.current?.();
-      releaseCleanupRef.current = null;
-      scaleAnimRef.current?.stop();
-      stopPullAnims();
-      glowAnimRef.current?.stop();
-    },
-    [stopPullAnims],
+      stageController,
+      containerController,
+      input,
+      { instanceId: btnId, idBase: glassId, hostRenders: true, requestFlush },
+    ),
   );
+  const { config } = button.render(input);
+
+  // StrictMode's extra unmount cleans the effects up; the next update() runs them again.
+  useEffect(() => () => button.disconnect(), [button]);
+  useEffect(() => {
+    button.update(input);
+  });
 
   const scrimStyle: CSSProperties =
     config.adaptiveContrast && stage.legibility
@@ -381,56 +146,23 @@ export function GlassButton({
       className={`lgw-glass-surface lgw-button lgw-button--${size}${iconClasses}${className ? ` ${className}` : ""}`}
       style={style}
       onPointerDown={(e) => {
-        live.current.pressed = true;
-        live.current.startX = e.clientX;
-        live.current.startY = e.clientY;
-        live.current.touchX = e.clientX;
-        live.current.touchY = e.clientY;
-        stopPullAnims();
-        setPressed(true);
-        animateGlow(1);
-        releaseCleanupRef.current?.();
-        const onUp = () => releasePress();
-        window.addEventListener("pointerup", onUp, { once: true });
-        window.addEventListener("pointercancel", onUp, { once: true });
-        releaseCleanupRef.current = () => {
-          window.removeEventListener("pointerup", onUp);
-          window.removeEventListener("pointercancel", onUp);
-        };
+        button.pointerDown(e);
         onPointerDown?.(e);
       }}
       onPointerMove={(e) => {
-        if (live.current.pressed) {
-          live.current.touchX = e.clientX;
-          live.current.touchY = e.clientY;
-          if (config.interactive && !stage.reducedMotion && config.motion.elasticity > 0) {
-            const btn = btnRef.current;
-            const pull = gelatinousPull(
-              e.clientX - live.current.startX,
-              e.clientY - live.current.startY,
-              btn?.offsetWidth || 120,
-              btn?.offsetHeight || 46,
-              config.motion.elasticity,
-            );
-            live.current.pullX = pull.tx;
-            live.current.pullY = pull.ty;
-            live.current.pullSx = pull.sx;
-            live.current.pullSy = pull.sy;
-          }
-          paintBtn(true);
-        }
+        button.pointerMove(e);
         onPointerMove?.(e);
       }}
       onPointerUp={(e) => {
-        releasePress();
+        button.release();
         onPointerUp?.(e);
       }}
       onPointerLeave={(e) => {
-        releasePress();
+        button.release();
         onPointerLeave?.(e);
       }}
       onPointerCancel={(e) => {
-        releasePress();
+        button.release();
         onPointerCancel?.(e);
       }}
       {...rest}

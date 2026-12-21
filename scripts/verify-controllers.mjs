@@ -360,6 +360,27 @@ async function runMode({ mode, engine, cycles }) {
     await frames(2);
   };
 
+  // F-1.7: a press, a pull and a release on a button (the micro press spring, the gelatinous pull
+  // and its interactive spring back), then a second press left held, so the unmount lands with the
+  // window release listeners on and the springs running.
+  const pressButton = async (target) => {
+    const r = target.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const ev = (type, x, y) =>
+      target.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, isPrimary: true, clientX: x, clientY: y }),
+      );
+    ev("pointerdown", cx, cy);
+    await frames(2);
+    ev("pointermove", cx + 24, cy + 6);
+    await frames(1);
+    ev("pointerup", cx + 24, cy + 6);
+    await frames(2);
+    ev("pointerdown", cx, cy);
+    await frames(1);
+  };
+
   let mounted = null;
   // `idle`: hold the React mount, let it settle for 500 ms, then count the glass subtree's commits
   // over the next 700 ms into `idle.commits`. A settled page commits nothing.
@@ -955,6 +976,96 @@ async function runMode({ mode, engine, cycles }) {
       stageEl.remove();
       return;
     }
+    if (mode === "button-controller") {
+      // F-1.7: the vanilla stage (GlassStage's Tier 0 markup), a container, and GlassButton's markup
+      // twice in it, driven by createContainerController and createButtonController.
+      const svgNs = "http://www.w3.org/2000/svg";
+      const stageEl = document.createElement("div");
+      stageEl.className = "lgw-stage";
+      const svg = document.createElementNS(svgNs, "svg");
+      svg.setAttribute("class", "lgw-svg-host");
+      svg.setAttribute("aria-hidden", "true");
+      const canvas = document.createElement("canvas");
+      canvas.className = "lgw-hic-canvas";
+      canvas.setAttribute("layoutsubtree", "");
+      const scene = document.createElement("div");
+      scene.className = "lgw-hic-scene";
+      scene.textContent = "Scene";
+      const chrome = document.createElement("div");
+      chrome.className = "lgw-hic-chrome";
+      canvas.append(scene, chrome);
+      stageEl.append(svg, canvas);
+      host.append(stageEl);
+      const s = controllers.createStageController(
+        stageEl,
+        { engine, fullscreen: false },
+        { svgHost: svg, hic: { canvas, scene, chrome } },
+      );
+      if (s.getDiagnostics().tier !== "html-in-canvas") stageEl.append(chrome);
+      const containerEl = document.createElement("div");
+      containerEl.className = "lgw-container";
+      containerEl.style.cssText = "display:flex;gap:8px;width:240px";
+      const maskSvg = document.createElementNS(svgNs, "svg");
+      maskSvg.setAttribute("class", "lgw-svg-host");
+      const mask = document.createElementNS(svgNs, "mask");
+      const maskPath = document.createElementNS(svgNs, "path");
+      maskPath.setAttribute("fill", "#fff");
+      mask.append(maskPath);
+      maskSvg.append(mask);
+      const unionWrap = document.createElement("div");
+      unionWrap.className = "lgw-container__union";
+      unionWrap.style.display = "none";
+      const unionBackdrop = document.createElement("div");
+      unionBackdrop.className = "lgw-container__union-backdrop";
+      const unionMirror = document.createElement("canvas");
+      unionMirror.className = "lgw-container__union-mirror";
+      unionMirror.hidden = true;
+      const surfaceCanvas = document.createElement("canvas");
+      surfaceCanvas.className = "lgw-container__union-surface lgw-container__union-optics";
+      unionWrap.append(unionBackdrop, unionMirror, surfaceCanvas);
+      containerEl.append(maskSvg, unionWrap);
+      chrome.append(containerEl);
+      const c = controllers.createContainerController(
+        { container: containerEl, maskSvg, mask, maskPath, unionWrap, unionBackdrop, unionMirror, surfaceCanvas },
+        s,
+        { id: "actions" },
+      );
+      const buttons = ["A", "B"].map((label) => {
+        const root = document.createElement("button");
+        root.type = "button";
+        root.className = "lgw-glass-surface lgw-button lgw-button--md";
+        const scrim = document.createElement("span");
+        scrim.className = "lgw-scrim";
+        scrim.style.opacity = "0";
+        scrim.setAttribute("aria-hidden", "true");
+        const glow = document.createElement("span");
+        glow.className = "lgw-touch-glow";
+        glow.setAttribute("aria-hidden", "true");
+        root.append(scrim, glow, label);
+        containerEl.append(root);
+        const b = controllers.createButtonController({ root, glow }, s, c, {});
+        root.addEventListener("pointerdown", (e) => b.pointerDown(e));
+        root.addEventListener("pointermove", (e) => b.pointerMove(e));
+        for (const type of ["pointerup", "pointerleave", "pointercancel"]) root.addEventListener(type, () => b.release());
+        return { root, b };
+      });
+      await frames(3);
+      if (s.getDiagnostics().tier !== "html-in-canvas" && chrome.parentNode === canvas) stageEl.append(chrome);
+      // No stage subscription yet (F-2): a vanilla host passes the stage's settled tier down.
+      c.update({});
+      for (const { b } of buttons) b.update({});
+      await frames(3);
+      mounted ??= {
+        snapshot: window.__lgwLeaks(),
+        diag: { tier: s.getDiagnostics().tier, fused: c.getDiagnostics().fused },
+      };
+      await pressButton(buttons[0].root);
+      for (const { b } of buttons) b.destroy();
+      c.destroy();
+      s.destroy();
+      stageEl.remove();
+      return;
+    }
     if (mode === "container-controller" || mode === "surface-controller") {
       // The vanilla stage (with GlassStage's Tier 0 markup), then a container with two surfaces, or
       // one surface alone, in its chrome layer: the markup GlassContainer and GlassSurface render.
@@ -1064,6 +1175,11 @@ async function runMode({ mode, engine, cycles }) {
             const [checked, setChecked] = React.useState(false);
             return h(lgw.GlassSwitch, { checked, onCheckedChange: setChecked, "aria-label": "Switch" });
           })
+        : mode === "react-button"
+        ? h(lgw.GlassContainer, { id: "actions", style: { display: "flex", gap: 8, width: 240 } }, [
+            h(lgw.GlassButton, { key: "a" }, "A"),
+            h(lgw.GlassButton, { key: "b" }, "B"),
+          ])
         : mode === "react-tabbar"
         ? h(lgw.GlassTabBar, {
             items: [
@@ -1097,6 +1213,7 @@ async function runMode({ mode, engine, cycles }) {
     mounted ??= { snapshot: window.__lgwLeaks(), diag: null };
     if (mode === "react-switch") await dragSwitch(container.querySelector(".lgw-switch"));
     if (mode === "react-tabbar") await dragTabBar(container.querySelector(".lgw-tabbar__track"));
+    if (mode === "react-button") await pressButton(container.querySelector(".lgw-button"));
     if (idle) {
       await new Promise((r) => setTimeout(r, 500));
       const before = commits;
@@ -1162,6 +1279,14 @@ const modes = [
   ...(hasControllers &&
   readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createTabBarController")
     ? STAGE_ENGINES.map((engine) => ({ mode: "tabbar-controller", engine }))
+    : []),
+  // Button (F-1.7): GlassStage + GlassContainer with two GlassButtons, and the vanilla stage +
+  // container + createButtonController, per tier. Each cycle presses, pulls and releases, then
+  // unmounts during a second, held press.
+  ...STAGE_ENGINES.map((engine) => ({ mode: "react-button", engine })),
+  ...(hasControllers &&
+  readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createButtonController")
+    ? STAGE_ENGINES.map((engine) => ({ mode: "button-controller", engine }))
     : []),
   // Stage only (F-1.2): GlassStage with no glass in it, per tier. On Chrome, auto and
   // html-in-canvas are Tier 0 (HicStage); WebKit and Firefox resolve them to Tier 2.
@@ -1255,6 +1380,14 @@ for (const engineName of engines) {
       );
       creationOk = newWorkers === 0 && newGl % cycles === 0 && r.mounted.diag?.scrollHost === true;
       parity = `, contexts per cycle ${newGl / cycles} (React react-scrolledge in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}, edges track the scene ${r.mounted.diag?.scrollHost}, opacity top/bottom ${r.mounted.diag?.opacity}, scroll host listeners while mounted ${r.mounted.snapshot.scrollHostListeners}`;
+    } else if (m.mode === "button-controller") {
+      // As the container controllers: contexts per cycle may differ from React's on a Tier 0
+      // fallback, but must not pile up; no Worker.
+      const react = report.results.find(
+        (x) => x.engine === engineName && x.mode === "react-button" && x.engineOption === m.engine,
+      );
+      creationOk = newWorkers === 0 && newGl % cycles === 0;
+      parity = `, contexts per cycle ${newGl / cycles} (React react-button in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}, fused ${r.mounted.diag?.fused}`;
     } else if (m.mode === "container-controller" || m.mode === "surface-controller") {
       // The vanilla stage never remounts its children when Tier 0 falls back (React does), so its
       // WebGL requests per cycle can differ from React's. They must be the same every cycle (no
