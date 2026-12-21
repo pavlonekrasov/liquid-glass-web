@@ -11,7 +11,8 @@
 //  - Containers of different sizes don't resize the shared drawing buffer every frame (a resize
 //    reallocates it: two such containers cost ~8 ms a frame in Chrome 159). It only grows, and
 //    each frame draws in its top-left corner.
-//  - A shared context lost to the GPU is replaced on the next frame.
+//  - A lost shared context is kept restorable (as the lens context); meanwhile the container paints
+//    with its CPU path, and on restore every live container is redrawn.
 // The fake below counts contexts per canvas and records each 2D present.
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -88,6 +89,15 @@ function fakeCanvas() {
     },
     kind: null,
     ctx: null,
+    listeners: {},
+    addEventListener(type, fn) {
+      (canvas.listeners[type] ??= []).push(fn);
+    },
+    dispatch(type) {
+      const ev = { type, defaultPrevented: false, preventDefault: () => (ev.defaultPrevented = true) };
+      for (const fn of canvas.listeners[type] ?? []) fn(ev);
+      return ev;
+    },
     getContext(type) {
       if (this.kind && this.kind !== type) return null; // one context type per canvas, as in browsers
       if (type === "webgl2") {
@@ -236,21 +246,43 @@ test("with no renderer left the shared drawing buffer shrinks to 1x1, and the co
   again.destroy();
 });
 
-test("a shared context lost to the GPU is replaced on the next frame", () => {
-  const host = fakeCanvas();
-  const r = createUnionWebGLRenderer(host);
-  assert.equal(draw(r), true);
-  const old = glContexts.at(-1);
-  old.state.lost = true;
-  assert.equal(draw(r), true, "the same renderer draws again");
-  const next = glContexts.at(-1);
-  assert.notEqual(next, old, "on a new shared context");
-  assert.equal(host.ctx.presents.at(-1).src, next.canvas);
-  r.destroy();
+test("a lost shared context is kept restorable; on restore every live container is redrawn", () => {
+  const a = fakeCanvas();
+  const b = fakeCanvas();
+  const gone = fakeCanvas();
+  const ra = createUnionWebGLRenderer(a);
+  const rb = createUnionWebGLRenderer(b);
+  const rGone = createUnionWebGLRenderer(gone);
+  assert.equal(draw(ra), true);
+  assert.equal(rb.renderCapsules(320, 64, CAPS, 22, PARAMS), true);
+  assert.equal(draw(rGone), true);
+  rGone.destroy();
+  const gl = glContexts.at(-1);
+  const contexts = glContexts.length;
+  gl.state.lost = true;
+  const lostEv = gl.canvas.dispatch("webglcontextlost");
+  assert.equal(lostEv.defaultPrevented, true, "the loss is cancelled, so the context can come back");
+  assert.equal(draw(ra), false, "no GPU frame while lost: the container paints with its CPU path");
+  const late = fakeCanvas();
+  const rLate = createUnionWebGLRenderer(late);
+  assert.ok(rLate, "a container mounted while the context is lost still gets a renderer");
+  assert.equal(draw(rLate), false);
+  const before = [a, b, gone, late].map((c) => c.ctx.presents.length);
+  gl.state.lost = false;
+  gl.canvas.dispatch("webglcontextrestored");
+  const after = [a, b, gone, late].map((c) => c.ctx.presents.length);
+  assert.deepEqual(
+    after.map((n, i) => n - before[i]),
+    [1, 1, 0, 1],
+    "every live container is redrawn once, a destroyed one isn't",
+  );
+  assert.deepEqual(b.ctx.presents.at(-1).args, [0, 0, 688, 176, 0, 0, 688, 176], "with its last frame");
+  assert.equal(glContexts.length, contexts, "the same context, restored: no new one");
+  assert.equal(draw(ra), true);
+  for (const r of [ra, rb, rLate]) r.destroy();
 });
 
-test("without WebGL2 there is no renderer (the container uses its CPU path), and no retry per frame", () => {
-  glContexts.at(-1).state.lost = true;
+test("without WebGL2 there is no renderer (the container uses its CPU path), and no retry per frame", async () => {
   webgl2Available = false;
   let made = 0;
   const create = globalThis.document.createElement;
@@ -258,11 +290,16 @@ test("without WebGL2 there is no renderer (the container uses its CPU path), and
     made++;
     return create(tag);
   };
-  assert.equal(createUnionWebGLRenderer(fakeCanvas()), null);
-  assert.equal(createUnionWebGLRenderer(fakeCanvas()), null);
-  assert.equal(made, 1, "one attempt, then the CPU path for good");
-  globalThis.document.createElement = create;
-  webgl2Available = true;
+  try {
+    // A fresh copy of the module: no shared context made yet.
+    const fresh = await import("../src/engines/unionWebgl.ts?no-webgl2");
+    assert.equal(fresh.createUnionWebGLRenderer(fakeCanvas()), null);
+    assert.equal(fresh.createUnionWebGLRenderer(fakeCanvas()), null);
+    assert.equal(made, 1, "one attempt, then the CPU path for good");
+  } finally {
+    globalThis.document.createElement = create;
+    webgl2Available = true;
+  }
 });
 
 test("only Gecko presents directly: Chrome, Safari and Firefox on iOS (WebKit) share one context", () => {

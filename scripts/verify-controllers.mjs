@@ -22,6 +22,7 @@
 //   MODES=react-container,container-controller node scripts/verify-controllers.mjs   # some modes
 //   MODES=react-orb,orb-controller node scripts/verify-controllers.mjs                # the orb (F-1.6)
 //   MODES=container-recreate node scripts/verify-controllers.mjs   # union canvas re-create only
+//   MODES=container-many node scripts/verify-controllers.mjs       # 40 fused unions + a busy context
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -1021,6 +1022,135 @@ async function runRecreate({ engine }) {
   };
 }
 
+// Runs in the page: `count` fused containers stay mounted while another WebGL2 context (a stand-in
+// for the lens context) draws every frame. WebKit allows 16 active contexts and frees a slot only
+// on GC; Chrome recycles the oldest context, live or not. No context may be lost, no "too many
+// active WebGL contexts" may be logged, and every union must stay painted.
+async function runMany({ engine, count }) {
+  const { controllers } = window.__harness;
+  const host = document.getElementById("host");
+  const frames = (n) =>
+    new Promise((resolve) => {
+      let left = n;
+      const f = () => (--left <= 0 ? resolve() : requestAnimationFrame(f));
+      requestAnimationFrame(f);
+    });
+  const stageEl = document.createElement("div");
+  stageEl.className = "lgw-stage";
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "lgw-svg-host");
+  svg.setAttribute("aria-hidden", "true");
+  const chrome = document.createElement("div");
+  chrome.className = "lgw-hic-chrome";
+  chrome.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;width:880px";
+  stageEl.append(svg, chrome);
+  host.append(stageEl);
+  const s = controllers.createStageController(stageEl, { engine, fullscreen: false }, { svgHost: svg });
+
+  // The busy context: in the document, drawing every frame.
+  const busyCanvas = document.createElement("canvas");
+  busyCanvas.width = 64;
+  busyCanvas.height = 64;
+  host.append(busyCanvas);
+  const busy = busyCanvas.getContext("webgl2");
+  let busyLostEvents = 0;
+  busyCanvas.addEventListener("webglcontextlost", () => busyLostEvents++);
+  let spinning = true;
+  const spin = (t) => {
+    if (!spinning) return;
+    if (!busy.isContextLost()) {
+      busy.clearColor((t % 1000) / 1000, 0.5, 0.5, 1);
+      busy.clear(busy.COLOR_BUFFER_BIT);
+    }
+    requestAnimationFrame(spin);
+  };
+  requestAnimationFrame(spin);
+
+  const mounted = [];
+  for (let i = 0; i < count; i++) {
+    const containerEl = document.createElement("div");
+    containerEl.className = "lgw-container";
+    containerEl.style.cssText = "display:flex;gap:4px;width:128px";
+    const maskSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    maskSvg.setAttribute("class", "lgw-svg-host");
+    const mask = document.createElementNS("http://www.w3.org/2000/svg", "mask");
+    const maskPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    maskPath.setAttribute("fill", "#fff");
+    mask.append(maskPath);
+    maskSvg.append(mask);
+    const unionWrap = document.createElement("div");
+    unionWrap.className = "lgw-container__union";
+    unionWrap.style.display = "none";
+    const unionBackdrop = document.createElement("div");
+    unionBackdrop.className = "lgw-container__union-backdrop";
+    const unionMirror = document.createElement("canvas");
+    unionMirror.className = "lgw-container__union-mirror";
+    unionMirror.hidden = true;
+    const surfaceCanvas = document.createElement("canvas");
+    surfaceCanvas.className = "lgw-container__union-surface lgw-container__union-optics";
+    unionWrap.append(unionBackdrop, unionMirror, surfaceCanvas);
+    containerEl.append(maskSvg, unionWrap);
+    const surfaces = ["A", "B"].map((label) => {
+      const el = document.createElement("div");
+      el.className = "lgw-glass-surface";
+      el.style.cssText = "width:60px;height:28px";
+      const glow = document.createElement("span");
+      glow.className = "lgw-touch-glow";
+      glow.setAttribute("aria-hidden", "true");
+      el.append(glow, label);
+      containerEl.append(el);
+      return { el, glow };
+    });
+    chrome.append(containerEl);
+    const nodes = { container: containerEl, maskSvg, mask, maskPath, unionWrap, unionBackdrop, unionMirror, surfaceCanvas };
+    const c = controllers.createContainerController(nodes, s, { id: `dock-${i}` });
+    const glasses = surfaces.map(({ el, glow }) => controllers.createSurfaceController(el, s, c, {}, { glow }));
+    mounted.push({ c, glasses, surfaceCanvas });
+  }
+  await frames(3);
+  for (const m of mounted) {
+    m.c.update({});
+    for (const g of m.glasses) g.update({});
+  }
+  await frames(120); // ~2 s with the busy context drawing every frame
+  await new Promise((r) => setTimeout(r, 300));
+  await frames(4);
+  const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  let fused = 0;
+  let blank = 0;
+  for (const m of mounted) {
+    if (!m.c.getDiagnostics().fused) continue;
+    fused++;
+    const { width: w, height: h } = m.surfaceCanvas;
+    probe.canvas.width = w;
+    probe.canvas.height = h;
+    probe.clearRect(0, 0, w, h);
+    probe.drawImage(m.surfaceCanvas, 0, 0);
+    const d = probe.getImageData(0, 0, w, h).data;
+    let covered = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 0) covered++;
+    if (covered === 0) blank++;
+  }
+  const result = {
+    count,
+    fused,
+    blank,
+    busyLost: busy.isContextLost(),
+    busyLostEvents,
+    glCreated: window.__lgwGlCreated(),
+    glLive: window.__lgwLiveContexts(),
+  };
+  spinning = false;
+  for (const m of mounted) {
+    for (const g of m.glasses) g.destroy();
+    m.c.destroy();
+  }
+  s.destroy();
+  stageEl.remove();
+  busyCanvas.remove();
+  return result;
+}
+
 const STAGE_ENGINES = ["auto", "html-in-canvas", "svg-backdrop", "svg-content", "gpu-scene"];
 const modes = [
   ...(hasControllers
@@ -1230,6 +1360,39 @@ for (const engineName of engines) {
       report.results.push({ engine: engineName, version, mode: "container-recreate", engineOption: engine, ok, errors, ...r });
       await page.close();
     }
+  }
+  // Many fused containers at once beside a busy context (see runMany).
+  if (hasContainerController && (!onlyModes || onlyModes.includes("container-many"))) {
+    const page = await browser.newPage({ viewport: { width: 900, height: 600 }, deviceScaleFactor: 2 });
+    const errors = [];
+    const tooMany = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    page.on("console", (msg) => {
+      if (/too many active webgl contexts/i.test(msg.text())) tooMany.push(msg.text());
+      else if (msg.type() === "error") errors.push(msg.text());
+    });
+    await page.addInitScript(instrument);
+    await page.goto(base);
+    await page.waitForFunction(() => Boolean(window.__harness));
+    const r = await page.evaluate(runMany, { engine: "svg-content", count: 40 });
+    const label = `[${engineName} ${version}] container-many engine=svg-content`;
+    const ok =
+      r.fused === r.count &&
+      r.blank === 0 &&
+      !r.busyLost &&
+      r.busyLostEvents === 0 &&
+      tooMany.length === 0 &&
+      errors.length === 0;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} ${label}: ${r.count} containers, ${r.fused} fused, ${r.blank} blank; ` +
+        `busy context lost ${r.busyLost} (${r.busyLostEvents} loss events); "too many active WebGL contexts" ${tooMany.length}; ` +
+        `WebGL contexts created ${r.glCreated}, live ${r.glLive}; page errors ${errors.length}`,
+    );
+    if (errors.length) console.log("  errors", errors.slice(0, 5));
+    if (tooMany.length) console.log("  too many", tooMany.slice(0, 2));
+    report.results.push({ engine: engineName, version, mode: "container-many", engineOption: "svg-content", ok, errors, tooMany: tooMany.length, ...r });
+    await page.close();
   }
   await browser.close();
 }

@@ -484,26 +484,26 @@ function createDirectRenderer(canvas: HTMLCanvasElement): UnionWebGLRenderer | n
 }
 
 /* Shared: one context for every container canvas. */
-interface SharedUnionGl extends UnionGl {
+interface SharedUnionGl {
   readonly canvas: HTMLCanvasElement;
+  readonly gl: WebGL2RenderingContext;
+  /** The program and buffers; null while the context is lost. */
+  u: UnionGl | null;
 }
 
 let shared: SharedUnionGl | null = null;
 /** WebGL2 (or this shader) is not available here: every container uses the CPU path. */
 let sharedUnavailable = false;
-/** Renderers alive: with none, the shared drawing buffer shrinks to 1x1 (the context stays). */
-let sharedUsers = 0;
+/** Live renderers, each able to redraw its last frame. With none, the shared drawing buffer
+ *  shrinks to 1x1 (the context stays). */
+const liveRenderers = new Set<() => void>();
 
-function createShared(): SharedUnionGl | null {
-  const canvas = document.createElement("canvas");
-  canvas.width = 1;
-  canvas.height = 1;
-  const gl = canvas.getContext("webgl2", CONTEXT_ATTRS);
-  if (!gl) return null;
+/** The program and buffers, warmed (AGENTS.md W8: no dithering, and one draw now, as WebKit
+ *  stalls ~50 ms on a program's first draw). Every frame clears its corner first, so this draw
+ *  never shows. */
+function initSharedGl(gl: WebGL2RenderingContext): UnionGl | null {
   const u = createUnionGl(gl);
   if (!u) return null;
-  // AGENTS.md W8: no dithering, and one draw now (WebKit stalls ~50 ms on a program's first
-  // draw). Every frame clears its corner first, so this draw never shows.
   gl.disable(gl.DITHER);
   gl.enable(gl.SCISSOR_TEST);
   gl.viewport(0, 0, 1, 1);
@@ -511,14 +511,35 @@ function createShared(): SharedUnionGl | null {
   gl.useProgram(u.prog.p);
   gl.bindVertexArray(u.vao);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
-  return { ...u, canvas };
+  return u;
 }
 
-/** The live shared context; a lost one (GPU reset) is replaced by a new canvas and context. */
-function sharedGl(): SharedUnionGl | null {
-  if (shared && !shared.gl.isContextLost()) return shared;
-  shared = null;
-  if (sharedUnavailable || typeof document === "undefined") return null;
+function createShared(): SharedUnionGl | null {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1;
+  canvas.height = 1;
+  const gl = canvas.getContext("webgl2", CONTEXT_ATTRS);
+  if (!gl) return null;
+  const u = initSharedGl(gl);
+  if (!u) return null;
+  const s: SharedUnionGl = { canvas, gl, u };
+  // As the lens context (lensWebgl.ts): keep the lost context restorable (one context, so no
+  // WebKit slot is at stake), and on restore rebuild and redraw every live container. Meanwhile
+  // renders return false and the container paints with its CPU path into the same 2D canvas.
+  canvas.addEventListener("webglcontextlost", (ev) => {
+    ev.preventDefault();
+    s.u = null;
+  });
+  canvas.addEventListener("webglcontextrestored", () => {
+    s.u = initSharedGl(gl);
+    if (s.u) for (const redraw of [...liveRenderers]) redraw();
+  });
+  return s;
+}
+
+/** The shared context, made on first use; null where WebGL2 (or this shader) isn't available. */
+function ensureShared(): SharedUnionGl | null {
+  if (shared || sharedUnavailable || typeof document === "undefined") return shared;
   shared = createShared();
   if (!shared) sharedUnavailable = true;
   return shared;
@@ -535,23 +556,25 @@ function fitShared(s: SharedUnionGl, pw: number, ph: number): number {
 }
 
 function createSharedRenderer(canvas: HTMLCanvasElement): UnionWebGLRenderer | null {
-  if (!sharedGl()) return null;
+  if (!ensureShared()) return null;
   const out = canvas.getContext("2d");
   if (!out) return null;
   let destroyed = false;
-  sharedUsers++;
   const scratch = newScratch();
-  return {
+  let last: Parameters<UnionWebGLRenderer["renderCapsules"]> | null = null;
+  const renderer: UnionWebGLRenderer = {
     render(widthCss, heightCss, a, b, k, params) {
       return this.renderCapsules(widthCss, heightCss, [a, b], k, params);
     },
     renderCapsules(widthCss, heightCss, capsules, k, params) {
       const capCount = Math.min(MAX_UNION_CAPSULES, capsules.length);
       if (destroyed || capCount === 0) return false;
-      const s = sharedGl();
-      if (!s) return false;
+      last = [widthCss, heightCss, capsules, k, params];
+      const s = shared;
+      const u = s?.u;
+      if (!s || !u || s.gl.isContextLost()) return false;
       const { pw, ph } = drawUnion(
-        s,
+        u,
         scratch,
         widthCss,
         heightCss,
@@ -575,14 +598,19 @@ function createSharedRenderer(canvas: HTMLCanvasElement): UnionWebGLRenderer | n
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      sharedUsers--;
-      if (sharedUsers === 0 && shared && !shared.gl.isContextLost()) {
+      liveRenderers.delete(redraw);
+      if (liveRenderers.size === 0 && shared?.u && !shared.gl.isContextLost()) {
         // Nothing shows the union now: give the drawing buffer's memory back, keep the context.
         shared.canvas.width = 1;
         shared.canvas.height = 1;
       }
     },
   };
+  const redraw = () => {
+    if (last) renderer.renderCapsules(...last);
+  };
+  liveRenderers.add(redraw);
+  return renderer;
 }
 
 export function createUnionWebGLRenderer(canvas: HTMLCanvasElement): UnionWebGLRenderer | null {
