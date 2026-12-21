@@ -21,6 +21,10 @@
 //   CYCLES=100 ENGINES=chrome,webkit,firefox node scripts/verify-controllers.mjs
 //   MODES=react-container,container-controller node scripts/verify-controllers.mjs   # some modes
 //   MODES=react-orb,orb-controller node scripts/verify-controllers.mjs                # the orb (F-1.6)
+//   MODES=container-recreate node scripts/verify-controllers.mjs   # union canvas re-create only
+//   MODES=react-tabbar-fused node scripts/verify-controllers.mjs   # tab bar dragged in a fused union
+//   MODES=container-many node scripts/verify-controllers.mjs       # 40 fused unions + a busy context
+//   MANY_COUNT=100 FIREFOX_PATH="C:/Program Files/Mozilla Firefox/firefox.exe" ...  # more, a given Firefox
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -123,6 +127,9 @@ function instrument() {
     listeners: [],
   };
   const seenContexts = new WeakSet();
+  // Weak, so counting them keeps none alive: a context is live until it is lost or collected.
+  const contextRefs = [];
+  let glLostEvents = 0;
   const wrapGetContext = (C) => {
     if (!C) return;
     const orig = C.prototype.getContext;
@@ -131,10 +138,23 @@ function instrument() {
       if (ctx && /webgl/i.test(String(kind)) && !seenContexts.has(ctx)) {
         seenContexts.add(ctx);
         live.glCreated++;
+        contextRefs.push(new WeakRef(ctx));
+        // Every context the engine drops (a slot limit, a GPU reset) fires webglcontextlost.
+        this.addEventListener?.("webglcontextlost", () => glLostEvents++);
       }
       return ctx;
     };
   };
+  window.__lgwLiveContexts = () => {
+    let n = 0;
+    for (const ref of contextRefs) {
+      const ctx = ref.deref();
+      if (ctx && !ctx.isContextLost()) n++;
+    }
+    return n;
+  };
+  window.__lgwGlCreated = () => live.glCreated;
+  window.__lgwGlLostEvents = () => glLostEvents;
   wrapGetContext(window.HTMLCanvasElement);
   wrapGetContext(window.OffscreenCanvas);
 
@@ -274,6 +294,7 @@ function instrument() {
     for (const o of live.roObservers) roTargets += o.__targets.size;
     return {
       glCreated: live.glCreated,
+      glLive: window.__lgwLiveContexts(),
       workersCreated: live.workersCreated,
       workersAlive: live.workersCreated - live.workersTerminated,
       workerSurfaces: live.workerSurfaces,
@@ -359,7 +380,7 @@ async function runMode({ mode, engine, cycles }) {
   // `idle`: hold the React mount, let it settle for 500 ms, then count the glass subtree's commits
   // over the next 700 ms into `idle.commits`. A settled page commits nothing.
   const once = async (idle = null) => {
-    if (mode === "react-orb" || mode === "orb-controller") {
+    if (mode === "react-orb" || mode === "orb-controller" || mode === "react-tabbar-fused") {
       // Orb (F-1.6): the orb beside a tab bar in one container, so it joins the union and fuses.
       // Each cycle presses, pulls and releases the orb, then clicks it, which toggles `merged`, and
       // unmounts while the merge spring runs.
@@ -379,9 +400,12 @@ async function runMode({ mode, engine, cycles }) {
         target.click();
         await frames(2);
       };
-      if (mode === "react-orb") {
+      // react-tabbar-fused: the same dock with the orb merged from the start, so the tab bar and the
+      // orb are one fused union, and each cycle drags the tab bar from the first tab onto the second
+      // (createTabBarController moves the union under it), then unmounts mid-spring.
+      if (mode === "react-orb" || mode === "react-tabbar-fused") {
         const OrbDock = function OrbDock() {
-          const [merged, setMerged] = React.useState(false);
+          const [merged, setMerged] = React.useState(mode === "react-tabbar-fused");
           return h(lgw.GlassContainer, { id: "dock", style: { display: "flex", alignItems: "center", gap: 8, width: 380 } }, [
             h(lgw.GlassTabBar, {
               key: "bar",
@@ -413,8 +437,16 @@ async function runMode({ mode, engine, cycles }) {
           ),
         );
         await frames(3);
-        mounted ??= { snapshot: window.__lgwLeaks(), diag: null };
-        await pressOrb(container.querySelector(".lgw-orb"));
+        if (mode === "react-tabbar-fused") {
+          // The union count the container reports while fused (absent on Tier 0, which draws no
+          // union canvas), read before the drag: its capsules, 2 for the tab bar and the orb.
+          const unionCount = container.querySelector(".lgw-container")?.getAttribute("data-lgw-union-count") ?? null;
+          mounted ??= { snapshot: window.__lgwLeaks(), diag: { fused: unionCount } };
+          await dragTabBar(container.querySelector(".lgw-tabbar__track"));
+        } else {
+          mounted ??= { snapshot: window.__lgwLeaks(), diag: null };
+          await pressOrb(container.querySelector(".lgw-orb"));
+        }
         rootApi.unmount();
         container.remove();
         return;
@@ -979,6 +1011,324 @@ async function runMode({ mode, engine, cycles }) {
   return { baseline, after, mounted, ms, commitsPerMount, idleCommits };
 }
 
+// Runs in the page: the union surface canvas must paint the same union when a container is created
+// again on it. `same-canvas`: the canvas stays in the document (StrictMode's cleanup + setup, an
+// effect re-run). `reinserted`: the canvas leaves the document and the same element comes back (a
+// host that caches DOM, e.g. a router or a tab panel). Each is compared with a fresh mount. The union
+// renders in one shared WebGL2 context and the canvas shows it through 2D, so no re-create may make
+// a WebGL context, and the canvas must end its life as it began, but for its size.
+async function runRecreate({ engine }) {
+  const { controllers } = window.__harness;
+  const host = document.getElementById("host");
+  const frames = (n) =>
+    new Promise((resolve) => {
+      let left = n;
+      const f = () => (--left <= 0 ? resolve() : requestAnimationFrame(f));
+      requestAnimationFrame(f);
+    });
+  const settle = async () => {
+    await frames(4);
+    await new Promise((r) => setTimeout(r, 300));
+    await frames(4);
+  };
+  const stageEl = document.createElement("div");
+  stageEl.className = "lgw-stage";
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "lgw-svg-host");
+  svg.setAttribute("aria-hidden", "true");
+  const chrome = document.createElement("div");
+  chrome.className = "lgw-hic-chrome";
+  stageEl.append(svg, chrome);
+  host.append(stageEl);
+  const s = controllers.createStageController(stageEl, { engine, fullscreen: false }, { svgHost: svg });
+
+  const containerEl = document.createElement("div");
+  containerEl.className = "lgw-container";
+  containerEl.style.cssText = "display:flex;gap:8px;width:240px";
+  const maskSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  maskSvg.setAttribute("class", "lgw-svg-host");
+  const mask = document.createElementNS("http://www.w3.org/2000/svg", "mask");
+  const maskPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  maskPath.setAttribute("fill", "#fff");
+  mask.append(maskPath);
+  maskSvg.append(mask);
+  const unionWrap = document.createElement("div");
+  unionWrap.className = "lgw-container__union";
+  unionWrap.style.display = "none";
+  const unionBackdrop = document.createElement("div");
+  unionBackdrop.className = "lgw-container__union-backdrop";
+  const unionMirror = document.createElement("canvas");
+  unionMirror.className = "lgw-container__union-mirror";
+  unionMirror.hidden = true;
+  const surfaceCanvas = document.createElement("canvas");
+  surfaceCanvas.className = "lgw-container__union-surface lgw-container__union-optics";
+  unionWrap.append(unionBackdrop, unionMirror, surfaceCanvas);
+  containerEl.append(maskSvg, unionWrap);
+  const surfaces = ["A", "B"].map((label) => {
+    const el = document.createElement("div");
+    el.className = "lgw-glass-surface";
+    el.style.cssText = "width:110px;height:48px";
+    const glow = document.createElement("span");
+    glow.className = "lgw-touch-glow";
+    glow.setAttribute("aria-hidden", "true");
+    el.append(glow, label);
+    containerEl.append(el);
+    return { el, glow };
+  });
+  chrome.append(containerEl);
+  const nodes = { container: containerEl, maskSvg, mask, maskPath, unionWrap, unionBackdrop, unionMirror, surfaceCanvas };
+
+  let c = null;
+  let glasses = [];
+  const mount = async () => {
+    c = controllers.createContainerController(nodes, s, { id: "dock" });
+    glasses = surfaces.map(({ el, glow }) => controllers.createSurfaceController(el, s, c, {}, { glow }));
+    await frames(3);
+    c.update({});
+    for (const g of glasses) g.update({});
+    await settle();
+  };
+  const unmount = () => {
+    for (const g of glasses) g.destroy();
+    c.destroy();
+  };
+  // The union canvas's pixels (a 2D canvas keeps its last frame).
+  const unionCanvases = () => [...unionWrap.querySelectorAll("canvas.lgw-container__union-surface")];
+  const capture = () => {
+    const target = surfaceCanvas;
+    const w = target.width;
+    const h = target.height;
+    const probe = document.createElement("canvas");
+    probe.width = w;
+    probe.height = h;
+    const ctx = probe.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(target, 0, 0);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    let covered = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i] > 0) covered++;
+    return {
+      w,
+      h,
+      data,
+      covered,
+      union: c.getDiagnostics().fused,
+      shown: unionCanvases().filter((el) => getComputedStyle(el).display !== "none").length,
+      glCreated: window.__lgwGlCreated(),
+    };
+  };
+  const compare = (a, b) => {
+    if (a.w !== b.w || a.h !== b.h) return { sameSize: false, maxDelta: 255, diffPixels: a.w * a.h };
+    let maxDelta = 0;
+    let diffPixels = 0;
+    for (let i = 0; i < a.data.length; i += 4) {
+      let d = 0;
+      for (let k = 0; k < 4; k++) d = Math.max(d, Math.abs(a.data[i + k] - b.data[i + k]));
+      if (d) diffPixels++;
+      maxDelta = Math.max(maxDelta, d);
+    }
+    return { sameSize: true, maxDelta, diffPixels };
+  };
+  const summary = (x) => ({
+    size: `${x.w}x${x.h}`,
+    covered: x.covered,
+    fused: x.union,
+    shown: x.shown,
+    glCreated: x.glCreated,
+  });
+
+  // Serialised DOM: the host's canvas, and every union-surface canvas in the wrap.
+  const serialise = () => ({
+    host: surfaceCanvas.outerHTML,
+    surfaces: unionCanvases()
+      .map((el) => el.outerHTML)
+      .join(""),
+  });
+  // Attribute names whose values differ between two serialised canvases.
+  const attrDiff = (a, b) => {
+    const attrs = (html) => {
+      const t = document.createElement("template");
+      t.innerHTML = html;
+      return Object.fromEntries([...t.content.firstElementChild.attributes].map((x) => [x.name, x.value]));
+    };
+    const x = attrs(a);
+    const y = attrs(b);
+    return [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => x[k] !== y[k]).sort();
+  };
+  const pristine = serialise();
+  const glBefore = window.__lgwGlCreated();
+  await mount();
+  const fresh = capture();
+  unmount();
+  await settle(); // the container paints on a later frame than its effects: keep the gap real
+  await mount();
+  const sameCanvas = capture();
+  unmount();
+  containerEl.remove();
+  await settle();
+  chrome.append(containerEl);
+  const beforeReinsertMount = serialise();
+  await mount();
+  const reinserted = capture();
+  unmount();
+  await settle();
+  const afterReinsert = serialise();
+  const afterReinsertUnmount = {
+    canvases: unionCanvases().length,
+    hostDisplay: surfaceCanvas.style.display,
+    // The re-created container leaves the host canvas and the wrap byte for byte as it found them.
+    hostSame: afterReinsert.host === beforeReinsertMount.host,
+    surfacesSame: afterReinsert.surfaces === beforeReinsertMount.surfaces,
+    hostBefore: beforeReinsertMount.host,
+    hostAfter: afterReinsert.host,
+  };
+  s.destroy();
+  stageEl.remove();
+  await settle();
+  return {
+    afterReinsertUnmount,
+    // Whole life (before the first mount, after the last unmount): only the canvas's own drawing-
+    // buffer size (width / height, set by every paint, on main too) may differ.
+    lifecycleAttrDiff: attrDiff(pristine.host, surfaceCanvas.outerHTML),
+    // WebGL contexts made by the first mount, and by the two re-creates after it.
+    glByFirstMount: fresh.glCreated - glBefore,
+    glByRecreates: reinserted.glCreated - fresh.glCreated,
+    fresh: summary(fresh),
+    sameCanvas: { ...summary(sameCanvas), ...compare(fresh, sameCanvas) },
+    reinserted: { ...summary(reinserted), ...compare(fresh, reinserted) },
+    liveAtEnd: window.__lgwLiveContexts(),
+  };
+}
+
+// Runs in the page: `count` fused containers stay mounted while another WebGL2 context (a stand-in
+// for the lens context) draws every frame. WebKit allows 16 active contexts and frees a slot only
+// on GC; Chrome recycles the oldest context, live or not. No context may be lost, no "too many
+// active WebGL contexts" may be logged, and every union must stay painted.
+async function runMany({ engine, count }) {
+  const { controllers } = window.__harness;
+  const host = document.getElementById("host");
+  const frames = (n) =>
+    new Promise((resolve) => {
+      let left = n;
+      const f = () => (--left <= 0 ? resolve() : requestAnimationFrame(f));
+      requestAnimationFrame(f);
+    });
+  const stageEl = document.createElement("div");
+  stageEl.className = "lgw-stage";
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "lgw-svg-host");
+  svg.setAttribute("aria-hidden", "true");
+  const chrome = document.createElement("div");
+  chrome.className = "lgw-hic-chrome";
+  chrome.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;width:880px";
+  stageEl.append(svg, chrome);
+  host.append(stageEl);
+  const s = controllers.createStageController(stageEl, { engine, fullscreen: false }, { svgHost: svg });
+
+  // The busy context: in the document, drawing every frame.
+  const busyCanvas = document.createElement("canvas");
+  busyCanvas.width = 64;
+  busyCanvas.height = 64;
+  host.append(busyCanvas);
+  const busy = busyCanvas.getContext("webgl2");
+  let busyLostEvents = 0;
+  busyCanvas.addEventListener("webglcontextlost", () => busyLostEvents++);
+  let spinning = true;
+  const spin = (t) => {
+    if (!spinning) return;
+    if (!busy.isContextLost()) {
+      busy.clearColor((t % 1000) / 1000, 0.5, 0.5, 1);
+      busy.clear(busy.COLOR_BUFFER_BIT);
+    }
+    requestAnimationFrame(spin);
+  };
+  requestAnimationFrame(spin);
+
+  const mounted = [];
+  for (let i = 0; i < count; i++) {
+    const containerEl = document.createElement("div");
+    containerEl.className = "lgw-container";
+    containerEl.style.cssText = "display:flex;gap:4px;width:128px";
+    const maskSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    maskSvg.setAttribute("class", "lgw-svg-host");
+    const mask = document.createElementNS("http://www.w3.org/2000/svg", "mask");
+    const maskPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    maskPath.setAttribute("fill", "#fff");
+    mask.append(maskPath);
+    maskSvg.append(mask);
+    const unionWrap = document.createElement("div");
+    unionWrap.className = "lgw-container__union";
+    unionWrap.style.display = "none";
+    const unionBackdrop = document.createElement("div");
+    unionBackdrop.className = "lgw-container__union-backdrop";
+    const unionMirror = document.createElement("canvas");
+    unionMirror.className = "lgw-container__union-mirror";
+    unionMirror.hidden = true;
+    const surfaceCanvas = document.createElement("canvas");
+    surfaceCanvas.className = "lgw-container__union-surface lgw-container__union-optics";
+    unionWrap.append(unionBackdrop, unionMirror, surfaceCanvas);
+    containerEl.append(maskSvg, unionWrap);
+    const surfaces = ["A", "B"].map((label) => {
+      const el = document.createElement("div");
+      el.className = "lgw-glass-surface";
+      el.style.cssText = "width:60px;height:28px";
+      const glow = document.createElement("span");
+      glow.className = "lgw-touch-glow";
+      glow.setAttribute("aria-hidden", "true");
+      el.append(glow, label);
+      containerEl.append(el);
+      return { el, glow };
+    });
+    chrome.append(containerEl);
+    const nodes = { container: containerEl, maskSvg, mask, maskPath, unionWrap, unionBackdrop, unionMirror, surfaceCanvas };
+    const c = controllers.createContainerController(nodes, s, { id: `dock-${i}` });
+    const glasses = surfaces.map(({ el, glow }) => controllers.createSurfaceController(el, s, c, {}, { glow }));
+    mounted.push({ c, glasses, surfaceCanvas });
+  }
+  await frames(3);
+  for (const m of mounted) {
+    m.c.update({});
+    for (const g of m.glasses) g.update({});
+  }
+  await frames(120); // ~2 s with the busy context drawing every frame
+  await new Promise((r) => setTimeout(r, 300));
+  await frames(4);
+  const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  let fused = 0;
+  let blank = 0;
+  for (const m of mounted) {
+    if (!m.c.getDiagnostics().fused) continue;
+    fused++;
+    const { width: w, height: h } = m.surfaceCanvas;
+    probe.canvas.width = w;
+    probe.canvas.height = h;
+    probe.clearRect(0, 0, w, h);
+    probe.drawImage(m.surfaceCanvas, 0, 0);
+    const d = probe.getImageData(0, 0, w, h).data;
+    let covered = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 0) covered++;
+    if (covered === 0) blank++;
+  }
+  const result = {
+    count,
+    fused,
+    blank,
+    busyLost: busy.isContextLost(),
+    busyLostEvents,
+    lostEvents: window.__lgwGlLostEvents(),
+    glCreated: window.__lgwGlCreated(),
+    glLive: window.__lgwLiveContexts(),
+  };
+  spinning = false;
+  for (const m of mounted) {
+    for (const g of m.glasses) g.destroy();
+    m.c.destroy();
+  }
+  s.destroy();
+  stageEl.remove();
+  busyCanvas.remove();
+  return result;
+}
+
 const STAGE_ENGINES = ["auto", "html-in-canvas", "svg-backdrop", "svg-content", "gpu-scene"];
 const modes = [
   ...(hasControllers
@@ -1023,16 +1373,28 @@ const modes = [
   // clicks the orb (toggling merged), then unmounts mid-spring.
   ...STAGE_ENGINES.map((engine) => ({ mode: "react-orb", engine })),
   ...(hasOrbController ? STAGE_ENGINES.map((engine) => ({ mode: "orb-controller", engine })) : []),
+  // Fused tab bar (union leak fix): react-orb's dock with the orb merged, each cycle drags the tab
+  // bar onto its second tab, per tier; the union count while fused is shown beside it.
+  ...STAGE_ENGINES.map((engine) => ({ mode: "react-tabbar-fused", engine })),
 ];
 
 const launchers = {
   chrome: () => chromium.launch({ channel: process.env.CHANNEL || "chrome", headless: true }),
   webkit: () => webkit.launch(webkitPath ? { executablePath: webkitPath } : {}),
-  firefox: () => firefox.launch({ channel: process.env.FIREFOX_CHANNEL ?? "moz-firefox" }),
+  // FIREFOX_PATH: an exact Firefox build, e.g. the installed one verify-firefox.mjs drives.
+  firefox: () =>
+    firefox.launch({
+      channel: process.env.FIREFOX_CHANNEL ?? "moz-firefox",
+      ...(process.env.FIREFOX_PATH ? { executablePath: process.env.FIREFOX_PATH } : {}),
+    }),
 };
 
 // What must come back: everything but the running totals of contexts and Workers created.
-const steady = (s) => Object.fromEntries(Object.entries(s).filter(([k]) => k !== "glCreated" && k !== "workersCreated"));
+// Live contexts are checked on their own below (GC can drop a leaked one at any time).
+const steady = (s) =>
+  Object.fromEntries(
+    Object.entries(s).filter(([k]) => k !== "glCreated" && k !== "workersCreated" && k !== "glLive"),
+  );
 
 let failures = 0;
 const report = { package: path.relative(root, pkgRoot) || ".", cycles, results: [] };
@@ -1054,6 +1416,7 @@ for (const engineName of engines) {
     const label = `[${engineName} ${version}] ${m.mode} engine=${m.engine}`;
     const same = JSON.stringify(steady(r.after)) === JSON.stringify(steady(r.baseline));
     const newGl = r.after.glCreated - r.baseline.glCreated;
+    const liveGl = r.after.glLive - r.baseline.glLive;
     const newWorkers = r.after.workersCreated - r.baseline.workersCreated;
     const ref = baselineReport?.results.find(
       (x) => x.engine === engineName && x.mode === m.mode && x.engineOption === m.engine,
@@ -1103,6 +1466,9 @@ for (const engineName of engines) {
       );
       creationOk = newWorkers === 0 && newGl % cycles === 0;
       parity = `, contexts per cycle ${newGl / cycles} (React ${reactMode} in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}, fused ${r.mounted.diag?.fused}`;
+    } else if (m.mode === "react-tabbar-fused" && !ref) {
+      creationOk = newWorkers === 0;
+      parity = `, union count while fused ${r.mounted.diag?.fused}`;
     } else if (ref) {
       const mountedSame =
         JSON.stringify(steady(ref.mounted.snapshot)) === JSON.stringify(steady(r.mounted.snapshot));
@@ -1130,7 +1496,7 @@ for (const engineName of engines) {
     const ok = same && creationOk && settled && unknown.length === 0;
     if (!ok) failures++;
     console.log(
-      `${ok ? "PASS" : "FAIL"} ${label}: ${cycles} cycles in ${Math.round(r.ms)} ms, ${r.commitsPerMount} React commits per mount, back to baseline ${same}, new WebGL contexts ${newGl}, new Workers ${newWorkers}, page errors ${unknown.length}${parity}`,
+      `${ok ? "PASS" : "FAIL"} ${label}: ${cycles} cycles in ${Math.round(r.ms)} ms, ${r.commitsPerMount} React commits per mount, back to baseline ${same}, new WebGL contexts ${newGl} (still live ${liveGl}), new Workers ${newWorkers}, page errors ${unknown.length}${parity}`,
     );
     if (!same) {
       console.log("  baseline", JSON.stringify(steady(r.baseline)));
@@ -1148,10 +1514,92 @@ for (const engineName of engines) {
       engineOption: m.engine,
       ok,
       newGl,
+      liveGl,
       newWorkers,
       errors,
       ...r,
     });
+    await page.close();
+  }
+  // Re-creating a container on the same union canvas paints the same union (see runRecreate).
+  if (hasContainerController && (!onlyModes || onlyModes.includes("container-recreate"))) {
+    for (const engine of ["svg-backdrop", "svg-content"]) {
+      const page = await browser.newPage({ viewport: { width: 900, height: 600 }, deviceScaleFactor: 2 });
+      const errors = [];
+      page.on("pageerror", (e) => errors.push(String(e)));
+      page.on("console", (msg) => {
+        if (msg.type() === "error") errors.push(msg.text());
+      });
+      await page.addInitScript(instrument);
+      await page.goto(base);
+      await page.waitForFunction(() => Boolean(window.__harness));
+      const r = await page.evaluate(runRecreate, { engine });
+      const label = `[${engineName} ${version}] container-recreate engine=${engine}`;
+      const drew = r.fresh.covered > 0;
+      const ok =
+        drew &&
+        [r.sameCanvas, r.reinserted].every((x) => x.sameSize && x.maxDelta === 0 && x.covered > 0) &&
+        // A container made again (same canvas or reinserted) makes no WebGL context.
+        r.glByRecreates === 0 &&
+        [r.fresh, r.sameCanvas, r.reinserted].every((x) => x.shown === 1) &&
+        r.afterReinsertUnmount.canvases === 1 &&
+        r.afterReinsertUnmount.hostDisplay === "" &&
+        r.afterReinsertUnmount.hostSame &&
+        r.afterReinsertUnmount.surfacesSame &&
+        r.lifecycleAttrDiff.every((k) => k === "width" || k === "height") &&
+        errors.length === 0;
+      if (!ok) failures++;
+      console.log(
+        `${ok ? "PASS" : "FAIL"} ${label}: fresh mount ${r.fresh.size} covered ${r.fresh.covered} px (fused ${r.fresh.fused}); ` +
+          `same canvas maxDelta ${r.sameCanvas.maxDelta} (${r.sameCanvas.diffPixels} px differ, covered ${r.sameCanvas.covered}); ` +
+          `reinserted maxDelta ${r.reinserted.maxDelta} (${r.reinserted.diffPixels} px differ, covered ${r.reinserted.covered}); ` +
+          `after its unmount ${r.afterReinsertUnmount.canvases} union canvas, host outerHTML same ${r.afterReinsertUnmount.hostSame}, ` +
+          `wrap surfaces same ${r.afterReinsertUnmount.surfacesSame}; whole-life host attrs differing [${r.lifecycleAttrDiff.join(",")}]; ` +
+          `new WebGL contexts: first mount ${r.glByFirstMount}, re-creates ${r.glByRecreates}; still live at end ${r.liveAtEnd}; page errors ${errors.length}`,
+      );
+      if (!r.afterReinsertUnmount.hostSame) {
+        console.log("  host before", r.afterReinsertUnmount.hostBefore);
+        console.log("  host after ", r.afterReinsertUnmount.hostAfter);
+      }
+      if (errors.length) console.log("  errors", errors.slice(0, 5));
+      report.results.push({ engine: engineName, version, mode: "container-recreate", engineOption: engine, ok, errors, ...r });
+      await page.close();
+    }
+  }
+  // Many fused containers at once beside a busy context (see runMany).
+  if (hasContainerController && (!onlyModes || onlyModes.includes("container-many"))) {
+    const page = await browser.newPage({ viewport: { width: 900, height: 600 }, deviceScaleFactor: 2 });
+    const errors = [];
+    const tooMany = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    page.on("console", (msg) => {
+      // Chrome / WebKit: "too many active WebGL contexts"; Firefox: "Exceeded N live WebGL contexts".
+      if (/too many active webgl contexts|live webgl contexts/i.test(msg.text())) tooMany.push(msg.text());
+      else if (msg.type() === "error") errors.push(msg.text());
+    });
+    await page.addInitScript(instrument);
+    await page.goto(base);
+    await page.waitForFunction(() => Boolean(window.__harness));
+    const r = await page.evaluate(runMany, { engine: "svg-content", count: Number(process.env.MANY_COUNT ?? 40) });
+    const label = `[${engineName} ${version}] container-many engine=svg-content`;
+    const ok =
+      r.fused === r.count &&
+      r.blank === 0 &&
+      !r.busyLost &&
+      r.busyLostEvents === 0 &&
+      r.lostEvents === 0 &&
+      tooMany.length === 0 &&
+      errors.length === 0;
+    if (!ok) failures++;
+    console.log(
+      `${ok ? "PASS" : "FAIL"} ${label}: ${r.count} containers, ${r.fused} fused, ${r.blank} blank; ` +
+        `busy context lost ${r.busyLost} (${r.busyLostEvents} loss events); contexts lost on the page ${r.lostEvents}; ` +
+        `"too many" / "exceeded live WebGL contexts" messages ${tooMany.length}; ` +
+        `WebGL contexts created ${r.glCreated}, live ${r.glLive}; page errors ${errors.length}`,
+    );
+    if (errors.length) console.log("  errors", errors.slice(0, 5));
+    if (tooMany.length) console.log("  too many", tooMany.slice(0, 2));
+    report.results.push({ engine: engineName, version, mode: "container-many", engineOption: "svg-content", ok, errors, tooMany: tooMany.length, ...r });
     await page.close();
   }
   await browser.close();

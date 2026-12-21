@@ -232,22 +232,52 @@ export interface UnionWebGLRenderer {
   destroy: () => void;
 }
 
-export function createUnionWebGLRenderer(canvas: HTMLCanvasElement): UnionWebGLRenderer | null {
-  const gl = canvas.getContext("webgl2", {
-    alpha: true,
-    antialias: false,
-    depth: false,
-    stencil: false,
-    premultipliedAlpha: true,
-    preserveDrawingBuffer: true,
-    powerPreference: "high-performance",
-  });
-  if (!gl) return null;
 
+const CONTEXT_ATTRS: WebGLContextAttributes = {
+  alpha: true,
+  antialias: false,
+  depth: false,
+  stencil: false,
+  premultipliedAlpha: true,
+  preserveDrawingBuffer: true,
+  powerPreference: "high-performance",
+};
+
+/* ---------------------------------------------------------------------------
+   Two ways to put the union on a container's canvas.
+   Shared (WebKit, Chromium): the union renders in one WebGL2 context the module owns, on a
+   canvas that is never in the document, and each container's canvas shows the frame through its
+   own 2D context (`copy` at the same size: no resampling, no blending). No mount makes a WebGL
+   context, so mounting and unmounting glass can't pile contexts up. WebKit frees a slot of its
+   16 active contexts only when a context is garbage-collected (WEBGL_lose_context doesn't free
+   it): with 40 canvases kept reachable and one busy "lens" context, WebKit 27.2 logged 25 "too
+   many active WebGL contexts" errors whether the contexts were kept, lost or shrunk to 0x0, and
+   0 with one shared context drawn into 2D canvases. Chrome 159, keeping them, lost the busy lens
+   context (it recycles the oldest, live or not); shared, 0 warnings. The copy is GPU to GPU in
+   both: +0.1 to 0.3 ms a frame (the lens path made the same trade, see renderHost.ts).
+   Direct (Gecko): the container's canvas has its own WebGL2 context, as before. Firefox 161
+   kept 41 contexts with no warning, and every frame that leaves a context there (drawImage or
+   transferToImageBitmap) waits on the GPU process: 2.5 to 7 ms a frame against 0.1.
+   --------------------------------------------------------------------------- */
+
+/** Gecko keeps one WebGL2 context per container canvas (see above); WebKit and Chromium share one. */
+export function unionPresentsDirect(userAgent: string): boolean {
+  return /Gecko\/\d/i.test(userAgent) && !/AppleWebKit|Chrome|Chromium/i.test(userAgent);
+}
+
+/** A WebGL2 context's union program and buffers. */
+interface UnionGl {
+  readonly gl: WebGL2RenderingContext;
+  readonly prog: WebGLProgramHandle;
+  readonly vao: WebGLVertexArrayObject;
+  readonly lutTex: WebGLTexture;
+  uploadedLutKey: string;
+}
+
+function createUnionGl(gl: WebGL2RenderingContext): UnionGl | null {
   let prog: WebGLProgramHandle | null = null;
   let vao: WebGLVertexArrayObject | null = null;
   let lutTex: WebGLTexture | null = null;
-
   try {
     prog = createProgram(gl, VERT_FULL, FRAG_UNION_OPTICS);
     vao = gl.createVertexArray();
@@ -264,146 +294,326 @@ export function createUnionWebGLRenderer(canvas: HTMLCanvasElement): UnionWebGLR
     if (prog) gl.deleteProgram(prog.p);
     return null;
   }
+  return { gl, prog, vao, lutTex, uploadedLutKey: "" };
+}
 
-  let uploadedLutKey = "";
-  let lutRgba: Uint8Array | null = null;
-  const capsBuf = new Float32Array(MAX_UNION_CAPSULES * 4);
-  const radiiBuf = new Float32Array(MAX_UNION_CAPSULES);
+function deleteUnionGl(u: UnionGl): void {
+  u.gl.deleteTexture(u.lutTex);
+  u.gl.deleteVertexArray(u.vao);
+  u.gl.deleteProgram(u.prog.p);
+}
 
+/** One renderer's scratch buffers. */
+interface UnionScratch {
+  lutRgba: Uint8Array | null;
+  readonly capsBuf: Float32Array;
+  readonly radiiBuf: Float32Array;
+}
+
+const newScratch = (): UnionScratch => ({
+  lutRgba: null,
+  capsBuf: new Float32Array(MAX_UNION_CAPSULES * 4),
+  radiiBuf: new Float32Array(MAX_UNION_CAPSULES),
+});
+
+/**
+ * Draws the union in the top-left pw x ph corner of the context's drawing buffer, where
+ * pw x ph is the frame's size in device px. `fit(pw, ph)` sizes the drawing buffer and returns
+ * its height. With `scissor`, only that corner is cleared. Returns the frame's size.
+ */
+function drawUnion(
+  u: UnionGl,
+  scratch: UnionScratch,
+  widthCss: number,
+  heightCss: number,
+  capsules: readonly UnionCapsule[],
+  capCount: number,
+  k: number,
+  params: PolySminOpticsParams,
+  fit: (pw: number, ph: number) => number,
+  scissor: boolean,
+): { pw: number; ph: number } {
+  const { gl, prog, vao, lutTex } = u;
+  const { capsBuf, radiiBuf } = scratch;
+
+  const pad = Math.max(0, params.padCss ?? 0);
+  const totalW = widthCss + pad * 2;
+  const totalH = heightCss + pad * 2;
+  const pw = Math.max(2, Math.round(totalW * params.scale));
+  const ph = Math.max(2, Math.round(totalH * params.scale));
+  const effScale = pw / totalW;
+
+  const bufH = fit(pw, ph);
+
+  let rMin = Infinity;
+  for (let i = 0; i < capCount; i++) {
+    const c = capsules[i];
+    const r = Math.min(c.r, c.hw, c.hh);
+    rMin = Math.min(rMin, r);
+    const o = i * 4;
+    capsBuf[o] = c.cx;
+    capsBuf[o + 1] = c.cy;
+    capsBuf[o + 2] = c.hw;
+    capsBuf[o + 3] = c.hh;
+    radiiBuf[i] = r;
+  }
+  const effBezel = Math.max(2, Math.min(params.optics.bezel, rMin));
+  const effOptics = { ...params.optics, bezel: effBezel };
+  const pixel = 1 / effScale;
+
+  const lut = getRimLut(effOptics, params.lighting, pixel);
+  if (u.uploadedLutKey !== lut.key) {
+    const size = lut.bins + 1;
+    const count = size * size;
+    if (!scratch.lutRgba || scratch.lutRgba.length !== count * 4) {
+      scratch.lutRgba = new Uint8Array(count * 4);
+    }
+    const lutRgba = scratch.lutRgba;
+    for (let i = 0; i < count; i++) {
+      const o = i * 4;
+      lutRgba[o] = Math.round(255 * Math.min(1, Math.max(0, lut.hA[i])));
+      lutRgba[o + 1] = Math.round(255 * Math.min(1, Math.max(0, lut.sA[i])));
+      lutRgba[o + 2] = 0;
+      lutRgba[o + 3] = 255;
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, lutTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, lutRgba);
+    u.uploadedLutKey = lut.key;
+  }
+
+  const sigma = absorptionFor(params.bodyAlpha, effOptics.thickness);
+  const rimFloor = Math.min(params.rimAlphaMin, params.bodyAlpha);
+  const profileId =
+    effOptics.profile === "circle" ? 0 : effOptics.profile === "c2squircle" ? 1 : 2;
+
+  // GL rows count from the bottom: the top-left corner starts at row bufH - ph.
+  gl.viewport(0, bufH - ph, pw, ph);
+  if (scissor) gl.scissor(0, bufH - ph, pw, ph);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+
+  gl.useProgram(prog.p);
+  gl.bindVertexArray(vao);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, lutTex);
+  gl.uniform1i(prog.u("uRimLut"), 0);
+
+  // The shader's y is uCanvasPx.y - gl_FragCoord.y: with the buffer's height, the same values as
+  // a buffer of exactly pw x ph.
+  gl.uniform2f(prog.u("uCanvasPx"), pw, bufH);
+  gl.uniform1f(prog.u("uScale"), effScale);
+  gl.uniform1f(prog.u("uPad"), pad);
+  gl.uniform1i(prog.u("uCapCount"), capCount);
+  gl.uniform4fv(prog.u("uCaps"), capsBuf);
+  gl.uniform1fv(prog.u("uCapRadii"), radiiBuf);
+  gl.uniform4f(prog.u("uGeom"), 0, 0, k, effBezel);
+  gl.uniform4f(prog.u("uProfileCfg"), profileId, effOptics.thickness, sigma, rimFloor);
+  gl.uniform4f(
+    prog.u("uBody"),
+    params.bodyRgb.r / 255,
+    params.bodyRgb.g / 255,
+    params.bodyRgb.b / 255,
+    params.borderWidth,
+  );
+  gl.uniform4f(
+    prog.u("uScrim"),
+    params.scrimRgb.r / 255,
+    params.scrimRgb.g / 255,
+    params.scrimRgb.b / 255,
+    params.scrimAlpha,
+  );
+  gl.uniform4f(
+    prog.u("uHiColor"),
+    params.lighting.highlight.r / 255,
+    params.lighting.highlight.g / 255,
+    params.lighting.highlight.b / 255,
+    0,
+  );
+  gl.uniform4f(
+    prog.u("uShColor"),
+    params.lighting.shade.r / 255,
+    params.lighting.shade.g / 255,
+    params.lighting.shade.b / 255,
+    0,
+  );
+  gl.uniform4f(
+    prog.u("uEdge"),
+    params.edgeRgb.r / 255,
+    params.edgeRgb.g / 255,
+    params.edgeRgb.b / 255,
+    params.edgeAlpha,
+  );
+  gl.uniform4f(prog.u("uLutMeta"), lut.cosA, lut.sinA, lut.bins, params.shadowAlpha ?? 0);
+
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  return { pw, ph };
+}
+
+/* Direct: the container canvas's own context, as before. */
+function createDirectRenderer(canvas: HTMLCanvasElement): UnionWebGLRenderer | null {
+  const gl = canvas.getContext("webgl2", CONTEXT_ATTRS);
+  if (!gl) return null;
+  let u = createUnionGl(gl);
+  if (!u) return null;
+  const scratch = newScratch();
+  const fit = (pw: number, ph: number) => {
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    return ph;
+  };
   return {
     render(widthCss, heightCss, a, b, k, params) {
       return this.renderCapsules(widthCss, heightCss, [a, b], k, params);
     },
     renderCapsules(widthCss, heightCss, capsules, k, params) {
       const capCount = Math.min(MAX_UNION_CAPSULES, capsules.length);
-      if (!prog || !vao || !lutTex || gl.isContextLost() || capCount === 0) return false;
+      if (!u || gl.isContextLost() || capCount === 0) return false;
+      drawUnion(u, scratch, widthCss, heightCss, capsules, capCount, k, params, fit, false);
+      return true;
+    },
+    destroy() {
+      if (u) deleteUnionGl(u);
+      u = null;
+    },
+  };
+}
 
-      const pad = Math.max(0, params.padCss ?? 0);
-      const totalW = widthCss + pad * 2;
-      const totalH = heightCss + pad * 2;
-      const pw = Math.max(2, Math.round(totalW * params.scale));
-      const ph = Math.max(2, Math.round(totalH * params.scale));
-      const effScale = pw / totalW;
+/* Shared: one context for every container canvas. */
+interface SharedUnionGl {
+  readonly canvas: HTMLCanvasElement;
+  readonly gl: WebGL2RenderingContext;
+  /** The program and buffers; null while the context is lost. */
+  u: UnionGl | null;
+}
 
+let shared: SharedUnionGl | null = null;
+/** WebGL2 (or this shader) is not available here: every container uses the CPU path. */
+let sharedUnavailable = false;
+/** Live renderers, each able to redraw its last frame. With none, the shared drawing buffer
+ *  shrinks to 1x1 (the context stays). */
+const liveRenderers = new Set<() => void>();
+
+/** The program and buffers, warmed (AGENTS.md W8: no dithering, and one draw now, as WebKit
+ *  stalls ~50 ms on a program's first draw). Every frame clears its corner first, so this draw
+ *  never shows. */
+function initSharedGl(gl: WebGL2RenderingContext): UnionGl | null {
+  const u = createUnionGl(gl);
+  if (!u) return null;
+  gl.disable(gl.DITHER);
+  gl.enable(gl.SCISSOR_TEST);
+  gl.viewport(0, 0, 1, 1);
+  gl.scissor(0, 0, 1, 1);
+  gl.useProgram(u.prog.p);
+  gl.bindVertexArray(u.vao);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  return u;
+}
+
+function createShared(): SharedUnionGl | null {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1;
+  canvas.height = 1;
+  const gl = canvas.getContext("webgl2", CONTEXT_ATTRS);
+  if (!gl) return null;
+  const u = initSharedGl(gl);
+  if (!u) return null;
+  const s: SharedUnionGl = { canvas, gl, u };
+  // As the lens context (lensWebgl.ts): keep the lost context restorable (one context, so no
+  // WebKit slot is at stake), and on restore rebuild and redraw every live container. Meanwhile
+  // renders return false and the container paints with its CPU path into the same 2D canvas.
+  canvas.addEventListener("webglcontextlost", (ev) => {
+    ev.preventDefault();
+    s.u = null;
+  });
+  canvas.addEventListener("webglcontextrestored", () => {
+    s.u = initSharedGl(gl);
+    if (s.u) for (const redraw of [...liveRenderers]) redraw();
+  });
+  return s;
+}
+
+/** The shared context, made on first use; null where WebGL2 (or this shader) isn't available. */
+function ensureShared(): SharedUnionGl | null {
+  if (shared || sharedUnavailable || typeof document === "undefined") return shared;
+  shared = createShared();
+  if (!shared) sharedUnavailable = true;
+  return shared;
+}
+
+/** The shared drawing buffer only grows (a resize reallocates it, and containers of other sizes
+ *  take turns in it every frame); each frame draws in its top-left corner. */
+function fitShared(s: SharedUnionGl, pw: number, ph: number): number {
+  if (s.canvas.width < pw || s.canvas.height < ph) {
+    s.canvas.width = Math.max(s.canvas.width, pw);
+    s.canvas.height = Math.max(s.canvas.height, ph);
+  }
+  return s.canvas.height;
+}
+
+function createSharedRenderer(canvas: HTMLCanvasElement): UnionWebGLRenderer | null {
+  if (!ensureShared()) return null;
+  const out = canvas.getContext("2d");
+  if (!out) return null;
+  let destroyed = false;
+  const scratch = newScratch();
+  let last: Parameters<UnionWebGLRenderer["renderCapsules"]> | null = null;
+  const renderer: UnionWebGLRenderer = {
+    render(widthCss, heightCss, a, b, k, params) {
+      return this.renderCapsules(widthCss, heightCss, [a, b], k, params);
+    },
+    renderCapsules(widthCss, heightCss, capsules, k, params) {
+      const capCount = Math.min(MAX_UNION_CAPSULES, capsules.length);
+      if (destroyed || capCount === 0) return false;
+      last = [widthCss, heightCss, capsules, k, params];
+      const s = shared;
+      const u = s?.u;
+      if (!s || !u || s.gl.isContextLost()) return false;
+      const { pw, ph } = drawUnion(
+        u,
+        scratch,
+        widthCss,
+        heightCss,
+        capsules,
+        capCount,
+        k,
+        params,
+        (w, h) => fitShared(s, w, h),
+        true,
+      );
+      // Show the frame on the container's canvas: the same pixels, replaced, not blended.
       if (canvas.width !== pw || canvas.height !== ph) {
         canvas.width = pw;
         canvas.height = ph;
       }
-
-      let rMin = Infinity;
-      for (let i = 0; i < capCount; i++) {
-        const c = capsules[i];
-        const r = Math.min(c.r, c.hw, c.hh);
-        rMin = Math.min(rMin, r);
-        const o = i * 4;
-        capsBuf[o] = c.cx;
-        capsBuf[o + 1] = c.cy;
-        capsBuf[o + 2] = c.hw;
-        capsBuf[o + 3] = c.hh;
-        radiiBuf[i] = r;
-      }
-      const effBezel = Math.max(2, Math.min(params.optics.bezel, rMin));
-      const effOptics = { ...params.optics, bezel: effBezel };
-      const pixel = 1 / effScale;
-
-      const lut = getRimLut(effOptics, params.lighting, pixel);
-      if (uploadedLutKey !== lut.key) {
-        const size = lut.bins + 1;
-        const count = size * size;
-        if (!lutRgba || lutRgba.length !== count * 4) {
-          lutRgba = new Uint8Array(count * 4);
-        }
-        for (let i = 0; i < count; i++) {
-          const o = i * 4;
-          lutRgba[o] = Math.round(255 * Math.min(1, Math.max(0, lut.hA[i])));
-          lutRgba[o + 1] = Math.round(255 * Math.min(1, Math.max(0, lut.sA[i])));
-          lutRgba[o + 2] = 0;
-          lutRgba[o + 3] = 255;
-        }
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, lutTex);
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, lutRgba);
-        uploadedLutKey = lut.key;
-      }
-
-      const sigma = absorptionFor(params.bodyAlpha, effOptics.thickness);
-      const rimFloor = Math.min(params.rimAlphaMin, params.bodyAlpha);
-      const profileId =
-        effOptics.profile === "circle" ? 0 : effOptics.profile === "c2squircle" ? 1 : 2;
-
-      gl.viewport(0, 0, pw, ph);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-
-      gl.useProgram(prog.p);
-      gl.bindVertexArray(vao);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, lutTex);
-      gl.uniform1i(prog.u("uRimLut"), 0);
-
-      gl.uniform2f(prog.u("uCanvasPx"), pw, ph);
-      gl.uniform1f(prog.u("uScale"), effScale);
-      gl.uniform1f(prog.u("uPad"), pad);
-      gl.uniform1i(prog.u("uCapCount"), capCount);
-      gl.uniform4fv(prog.u("uCaps"), capsBuf);
-      gl.uniform1fv(prog.u("uCapRadii"), radiiBuf);
-      gl.uniform4f(prog.u("uGeom"), 0, 0, k, effBezel);
-      gl.uniform4f(prog.u("uProfileCfg"), profileId, effOptics.thickness, sigma, rimFloor);
-      gl.uniform4f(
-        prog.u("uBody"),
-        params.bodyRgb.r / 255,
-        params.bodyRgb.g / 255,
-        params.bodyRgb.b / 255,
-        params.borderWidth,
-      );
-      gl.uniform4f(
-        prog.u("uScrim"),
-        params.scrimRgb.r / 255,
-        params.scrimRgb.g / 255,
-        params.scrimRgb.b / 255,
-        params.scrimAlpha,
-      );
-      gl.uniform4f(
-        prog.u("uHiColor"),
-        params.lighting.highlight.r / 255,
-        params.lighting.highlight.g / 255,
-        params.lighting.highlight.b / 255,
-        0,
-      );
-      gl.uniform4f(
-        prog.u("uShColor"),
-        params.lighting.shade.r / 255,
-        params.lighting.shade.g / 255,
-        params.lighting.shade.b / 255,
-        0,
-      );
-      gl.uniform4f(
-        prog.u("uEdge"),
-        params.edgeRgb.r / 255,
-        params.edgeRgb.g / 255,
-        params.edgeRgb.b / 255,
-        params.edgeAlpha,
-      );
-      gl.uniform4f(
-        prog.u("uLutMeta"),
-        lut.cosA,
-        lut.sinA,
-        lut.bins,
-        params.shadowAlpha ?? 0,
-      );
-
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      out.globalCompositeOperation = "copy";
+      out.imageSmoothingEnabled = false;
+      out.drawImage(s.canvas, 0, 0, pw, ph, 0, 0, pw, ph);
       return true;
     },
     destroy() {
-      if (lutTex) gl.deleteTexture(lutTex);
-      if (vao) gl.deleteVertexArray(vao);
-      if (prog) gl.deleteProgram(prog.p);
-      lutTex = null;
-      vao = null;
-      prog = null;
+      if (destroyed) return;
+      destroyed = true;
+      liveRenderers.delete(redraw);
+      if (liveRenderers.size === 0 && shared?.u && !shared.gl.isContextLost()) {
+        // Nothing shows the union now: give the drawing buffer's memory back, keep the context.
+        shared.canvas.width = 1;
+        shared.canvas.height = 1;
+      }
     },
   };
+  const redraw = () => {
+    if (last) renderer.renderCapsules(...last);
+  };
+  liveRenderers.add(redraw);
+  return renderer;
+}
+
+export function createUnionWebGLRenderer(canvas: HTMLCanvasElement): UnionWebGLRenderer | null {
+  const ua = typeof navigator !== "undefined" ? (navigator.userAgent ?? "") : "";
+  return unionPresentsDirect(ua) ? createDirectRenderer(canvas) : createSharedRenderer(canvas);
 }
