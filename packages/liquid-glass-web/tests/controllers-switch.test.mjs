@@ -13,6 +13,8 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import React from "react";
+import { renderToString } from "react-dom/server";
 
 import { installFakeDom } from "./helpers/fake-dom.mjs";
 
@@ -28,6 +30,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const dom = installFakeDom({ userAgent: CHROME_UA, chromium: true });
 const load = async (rel) => import(pathToFileURL(path.join(pkgRoot, rel)).href);
 const controllers = distBuilt ? await load("dist/controllers/index.js") : null;
+const lgw = distBuilt ? await load("dist/index.js") : null;
 const hasSwitch = typeof controllers?.createSwitchController === "function";
 
 const skipUnlessBuilt = (t) => {
@@ -462,3 +465,49 @@ for (const mode of MODES) {
     else await run();
   });
 }
+
+test("GlassSwitch React form ergonomics: name/value sibling hidden input, uncontrolled defaultChecked, id and aria-labelledby", (t) => {
+  if (skipUnlessBuilt(t)) return;
+  const h = React.createElement;
+  const { GlassSwitch } = lgw;
+
+  // Without `name`, zero extra nodes (byte-identical to bare <button>).
+  const bare = renderToString(h(GlassSwitch, { checked: true, onCheckedChange: () => {} }));
+  assert.ok(bare.startsWith("<button ") && bare.endsWith("</button>"), "bare switch renders single button");
+  assert.equal(bare.includes("<input"), false, "no hidden input when name omitted");
+
+  // With `name`, checked + enabled renders sibling hidden <input> after </button> (valid HTML).
+  const namedOn = renderToString(
+    h(GlassSwitch, { checked: true, onCheckedChange: () => {}, name: "wifi", value: "yes" }),
+  );
+  assert.match(
+    namedOn,
+    /<\/button><input type="hidden" name="wifi" value="yes"\/>$/,
+    "hidden input sits outside button as a sibling",
+  );
+
+  // Unchecked or disabled omits the hidden input (matches native checkbox FormData).
+  const namedOff = renderToString(
+    h(GlassSwitch, { checked: false, onCheckedChange: () => {}, name: "wifi", value: "yes" }),
+  );
+  assert.equal(namedOff.includes("<input"), false, "unchecked switch omits hidden input");
+
+  const namedDisabled = renderToString(
+    h(GlassSwitch, { checked: true, disabled: true, onCheckedChange: () => {}, name: "wifi", value: "yes" }),
+  );
+  assert.equal(namedDisabled.includes("<input"), false, "disabled switch omits hidden input");
+
+  // Uncontrolled defaultChecked works without `checked` or `onCheckedChange`.
+  const uncontrolled = renderToString(h(GlassSwitch, { defaultChecked: true, name: "airplane" }));
+  assert.match(uncontrolled, /aria-checked="true"/, "defaultChecked sets initial aria-checked");
+  assert.match(uncontrolled, /<input type="hidden" name="airplane" value="on"\/>$/, "default value is 'on'");
+
+  // Forwarding id + aria-labelledby omits the default aria-label fallback so <label> / heading wins.
+  const labelled = renderToString(
+    h(GlassSwitch, { checked: false, onCheckedChange: () => {}, id: "wifi-toggle", "aria-labelledby": "wifi-label", "aria-describedby": "wifi-hint" }),
+  );
+  assert.match(labelled, /id="wifi-toggle"/);
+  assert.match(labelled, /aria-labelledby="wifi-label"/);
+  assert.match(labelled, /aria-describedby="wifi-hint"/);
+  assert.equal(labelled.includes('aria-label="Toggle switch"'), false, "aria-labelledby suppresses default fallback label");
+});
