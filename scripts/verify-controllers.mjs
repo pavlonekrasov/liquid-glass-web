@@ -23,6 +23,7 @@
 //   MODES=react-orb,orb-controller node scripts/verify-controllers.mjs                # the orb (F-1.6)
 //   MODES=container-recreate node scripts/verify-controllers.mjs   # union canvas re-create only
 //   MODES=container-many node scripts/verify-controllers.mjs       # 40 fused unions + a busy context
+//   MANY_COUNT=100 FIREFOX_PATH="C:/Program Files/Mozilla Firefox/firefox.exe" ...  # more, a given Firefox
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -127,6 +128,7 @@ function instrument() {
   const seenContexts = new WeakSet();
   // Weak, so counting them keeps none alive: a context is live until it is lost or collected.
   const contextRefs = [];
+  let glLostEvents = 0;
   const wrapGetContext = (C) => {
     if (!C) return;
     const orig = C.prototype.getContext;
@@ -136,6 +138,8 @@ function instrument() {
         seenContexts.add(ctx);
         live.glCreated++;
         contextRefs.push(new WeakRef(ctx));
+        // Every context the engine drops (a slot limit, a GPU reset) fires webglcontextlost.
+        this.addEventListener?.("webglcontextlost", () => glLostEvents++);
       }
       return ctx;
     };
@@ -149,6 +153,7 @@ function instrument() {
     return n;
   };
   window.__lgwGlCreated = () => live.glCreated;
+  window.__lgwGlLostEvents = () => glLostEvents;
   wrapGetContext(window.HTMLCanvasElement);
   wrapGetContext(window.OffscreenCanvas);
 
@@ -1137,6 +1142,7 @@ async function runMany({ engine, count }) {
     blank,
     busyLost: busy.isContextLost(),
     busyLostEvents,
+    lostEvents: window.__lgwGlLostEvents(),
     glCreated: window.__lgwGlCreated(),
     glLive: window.__lgwLiveContexts(),
   };
@@ -1192,7 +1198,12 @@ const modes = [
 const launchers = {
   chrome: () => chromium.launch({ channel: process.env.CHANNEL || "chrome", headless: true }),
   webkit: () => webkit.launch(webkitPath ? { executablePath: webkitPath } : {}),
-  firefox: () => firefox.launch({ channel: process.env.FIREFOX_CHANNEL ?? "moz-firefox" }),
+  // FIREFOX_PATH: an exact Firefox build, e.g. the installed one verify-firefox.mjs drives.
+  firefox: () =>
+    firefox.launch({
+      channel: process.env.FIREFOX_CHANNEL ?? "moz-firefox",
+      ...(process.env.FIREFOX_PATH ? { executablePath: process.env.FIREFOX_PATH } : {}),
+    }),
 };
 
 // What must come back: everything but the running totals of contexts and Workers created.
@@ -1368,25 +1379,28 @@ for (const engineName of engines) {
     const tooMany = [];
     page.on("pageerror", (e) => errors.push(String(e)));
     page.on("console", (msg) => {
-      if (/too many active webgl contexts/i.test(msg.text())) tooMany.push(msg.text());
+      // Chrome / WebKit: "too many active WebGL contexts"; Firefox: "Exceeded N live WebGL contexts".
+      if (/too many active webgl contexts|live webgl contexts/i.test(msg.text())) tooMany.push(msg.text());
       else if (msg.type() === "error") errors.push(msg.text());
     });
     await page.addInitScript(instrument);
     await page.goto(base);
     await page.waitForFunction(() => Boolean(window.__harness));
-    const r = await page.evaluate(runMany, { engine: "svg-content", count: 40 });
+    const r = await page.evaluate(runMany, { engine: "svg-content", count: Number(process.env.MANY_COUNT ?? 40) });
     const label = `[${engineName} ${version}] container-many engine=svg-content`;
     const ok =
       r.fused === r.count &&
       r.blank === 0 &&
       !r.busyLost &&
       r.busyLostEvents === 0 &&
+      r.lostEvents === 0 &&
       tooMany.length === 0 &&
       errors.length === 0;
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"} ${label}: ${r.count} containers, ${r.fused} fused, ${r.blank} blank; ` +
-        `busy context lost ${r.busyLost} (${r.busyLostEvents} loss events); "too many active WebGL contexts" ${tooMany.length}; ` +
+        `busy context lost ${r.busyLost} (${r.busyLostEvents} loss events); contexts lost on the page ${r.lostEvents}; ` +
+        `"too many" / "exceeded live WebGL contexts" messages ${tooMany.length}; ` +
         `WebGL contexts created ${r.glCreated}, live ${r.glLive}; page errors ${errors.length}`,
     );
     if (errors.length) console.log("  errors", errors.slice(0, 5));
