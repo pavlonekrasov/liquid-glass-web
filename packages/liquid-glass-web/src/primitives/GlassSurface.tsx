@@ -31,12 +31,7 @@ export interface GlassSurfaceProps
   onDiagnostics?: (diag: LiquidGlassDiagnostics | null) => void;
 }
 
-/**
- * Glass surface primitive. Works on every tier and merges inside GlassContainer.
- * A React caller of `createSurfaceController` (`./controllers`): the controller lives as long as the
- * component, resolves the config while rendering, and runs the bake, union, Tier 0 and press work
- * where this component's effects and handlers ran it.
- */
+/** Glass surface primitive across all optical tiers; merges inside `<GlassContainer>`. */
 export function GlassSurface({
   children,
   variant,
@@ -65,8 +60,7 @@ export function GlassSurface({
   const container = useGlassContainer();
   const stageController = useStageController();
   const containerController = useContainerController();
-  // Two ids, in the order GlassSurface and then its glass hook called useId before, so both keep
-  // their values: the bridge key and the filter id seed.
+  // Preserve useId order so bridge keys and filter seeds stay hydration-stable.
   const surfaceId = useId();
   const glassId = useId();
   const elRef = useRef<HTMLDivElement>(null);
@@ -77,7 +71,6 @@ export function GlassSurface({
 
   const { hasStageSvg } = stage;
 
-  // Every option, every render: one the caller leaves out means its default, not the last value.
   const input: SurfaceControllerOptions = {
     variant,
     shapeProfile,
@@ -113,7 +106,6 @@ export function GlassSurface({
   );
   const { config } = surface.render(input);
 
-  // StrictMode's extra unmount cleans the effects up; the next update() runs them again.
   useEffect(() => () => surface.disconnect(), [surface]);
   useEffect(() => {
     surface.update(input);

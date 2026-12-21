@@ -1,20 +1,7 @@
 /**
- * Which render host the Tier 2 mirrors use, and the one that runs all Tier 2 GPU work
- * (lens pass, multi-shape union pass, and Phase 2 GPU scene atlas + instanced painter) in an
- * inline Web Worker.
- *
- * `WorkerRenderHost` starts the render worker from a Blob URL (its code is built into this bundle,
- * see `tsup.config.ts`), transfers each mirror canvas to it (`transferControlToOffscreen`), sends
- * GPU-scene uploads and Canvas 2D backdrops as zero-copy `ImageBitmap`s, and keeps at most
- * `MAX_IN_FLIGHT` frames unanswered. It counts as started only once the worker has made its
- * WebGL2 context, compiled the lens program and drawn with it (`ready`).
- *
- * `SwitchingHost` is what the mirrors hold. It falls back to the main-thread `LocalRenderHost`
- * when the worker can't start (no `transferControlToOffscreen`, no WebGL2 in a worker — e.g.
- * iOS 16 WebKit Bug 254071, a CSP that blocks blob workers, no sign of life within
- * `BOOT_TIMEOUT_MS`, or no `ready` within `READY_TIMEOUT_MS` of that) or fails later: transferred
- * canvases can't be drawn from the main thread again, so it swaps in fresh ones and asks for a
- * repaint.
+ * Inline Web Worker render host (`WorkerRenderHost`) and fallback switcher (`SwitchingHost`)
+ * for Tier 2 GPU lens, union, and scene passes. Falls back to `LocalRenderHost` if workers,
+ * OffscreenCanvas, or worker WebGL2 are unavailable or fail (`BOOT_TIMEOUT_MS` / `READY_TIMEOUT_MS`).
  */
 
 import { getGlassTelemetry } from "../core/telemetry.ts";
@@ -755,7 +742,7 @@ class SwitchingHost implements RenderHost {
 }
 
 /** Whether this browser can draw from a worker into a page canvas. */
-export function workerCapable(): boolean {
+function workerCapable(): boolean {
   return (
     typeof Worker !== "undefined" &&
     typeof OffscreenCanvas !== "undefined" &&

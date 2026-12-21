@@ -1,8 +1,4 @@
-/**
- * Pure helpers for the Tier 2 GPU scene capture (`engines/sceneCapture.ts`): reading computed
- * box shadows and corner radii, the floor color, and how large backgrounds are cut into atlas
- * bitmaps. No DOM, so they are unit-tested in Node.
- */
+/** Pure-JS box-shadow, corner-radius, floor-color, and background-chunk helpers for `sceneCapture.ts`. */
 
 import { splitCssTopLevel } from "./backdrop.ts";
 import { type ParsedCssColor, parseCssColor } from "./cssColor.ts";
@@ -42,11 +38,7 @@ function radiusLength(token: string, base: number): number {
   return Number.parseFloat(token) || 0;
 }
 
-/**
- * Circular corner radii from computed `border-*-radius` values (top-left, top-right,
- * bottom-right, bottom-left) for a `width` x `height` box. Elliptical corners use their smaller
- * radius. Radii that overlap are scaled down together, as CSS does.
- */
+/** Circular corner radii `[tl, tr, br, bl]` scaled down on overlap per CSS Backgrounds L3. */
 export function cornerRadii(values: readonly string[], width: number, height: number): Radii {
   const r = values.map((value) => {
     const [h = "0", v = h] = value.trim().split(/\s+/);
@@ -71,10 +63,7 @@ export function cornerRadii(values: readonly string[], width: number, height: nu
   return [(tl * side) / sum, (tr * side) / sum, (br * side) / sum, (bl * side) / sum];
 }
 
-/**
- * The page's floor: `<html>`, `<body>` and the stage backgrounds painted over each other,
- * premultiplied, as the scene painter fills them before anything else.
- */
+/** Premultiplied page floor composited from `<html>`, `<body>`, and stage backgrounds. */
 export function composeFloor(layers: readonly (ParsedCssColor | null)[]): Rgba {
   let r = 0;
   let g = 0;
@@ -91,11 +80,7 @@ export function composeFloor(layers: readonly (ParsedCssColor | null)[]): Rgba {
   return [r, g, b, a];
 }
 
-/**
- * Chunks of `chunk` CSS px (element-local rects) that cover the part of an element's border box
- * inside `window`, so a page-sized background is rasterised at full resolution as several
- * bitmaps instead of one scaled-down one.
- */
+/** Element-local `chunk`-px tiles covering `box ∩ window` so large backgrounds stay crisp in the atlas. */
 export function backgroundChunks(box: Rect, window: Rect, chunk: number): Rect[] {
   const x0 = Math.max(box.x, window.x) - box.x;
   const y0 = Math.max(box.y, window.y) - box.y;

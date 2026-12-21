@@ -76,48 +76,6 @@ test("createGlassController skips the bake until it has measured, then bakes onc
   assert.equal(diags.length, 1, "a destroyed controller never bakes again");
 });
 
-test("createGlassController strips Tier 1 attrs and --lgw-* vars when enabled flips true -> false (Tier 1 -> Tier 0)", async (t) => {
-  if (skipUnlessBuilt(t)) return;
-  chromium();
-  const { el, svg, controller } = mountGlass();
-  await dom.settle();
-  assert.equal(el.getAttribute("data-lgw-lit"), "");
-  assert.equal(el.getAttribute("data-lgw-lens"), "");
-  assert.ok(el.style.getPropertyValue("--lgw-backdrop"));
-  assert.ok(el.style.getPropertyValue("--lgw-light-mask"));
-  assert.ok(el.style.getPropertyValue("--lgw-body-mask"));
-  assert.equal(svg.children.length, 1);
-
-  controller.update({ enabled: false });
-  assert.equal(svg.children.length, 0, "filter removed when disabled");
-  assert.equal(el.hasAttribute("data-lgw-lit"), false, "data-lgw-lit stripped");
-  assert.equal(el.hasAttribute("data-lgw-lens"), false, "data-lgw-lens stripped");
-  for (const prop of [
-    "--lgw-light-mask",
-    "--lgw-light-color",
-    "--lgw-light-inset",
-    "--lgw-body-mask",
-    "--lgw-body-color",
-    "--lgw-body-inset",
-    "--lgw-lens-url",
-    "--lgw-content-filter",
-    "--lgw-backdrop",
-    "--lgw-mirror-filter",
-    "--lgw-border-width",
-    "--lgw-edge-color",
-    "--lgw-shadow",
-  ]) {
-    assert.equal(el.style.getPropertyValue(prop), "", `${prop} stripped when disabled`);
-  }
-
-  // Re-enabling re-bakes cleanly.
-  controller.update({ enabled: true });
-  await dom.settle();
-  assert.equal(svg.children.length, 1, "re-enabling restores filter");
-  assert.equal(el.getAttribute("data-lgw-lit"), "");
-  controller.destroy();
-});
-
 test("update() keeps the deps-array no-op guarantees: equal values bake 0 times, a real change bakes once", async (t) => {
   if (skipUnlessBuilt(t)) return;
   chromium();
@@ -192,11 +150,31 @@ test("enabled=false releases observers, listeners and the filter; enabled=true r
   assert.equal(svg.children.length, 0, "disabled glass has no filter");
   assert.equal(dom.resources().resizeTargets, before.resizeTargets, "and no ResizeObserver");
   assert.deepEqual(dom.resources().windowListeners, before.windowListeners, "and no resize listener");
-  assert.equal(el.style.getPropertyValue("--lgw-lens-url").length > 0, true, "baked styles stay, as before");
+  assert.equal(el.hasAttribute("data-lgw-lit"), false, "data-lgw-lit stripped on disable");
+  assert.equal(el.hasAttribute("data-lgw-lens"), false, "data-lgw-lens stripped on disable");
+  for (const prop of [
+    "--lgw-light-mask",
+    "--lgw-light-color",
+    "--lgw-light-inset",
+    "--lgw-body-mask",
+    "--lgw-body-color",
+    "--lgw-body-inset",
+    "--lgw-lens-url",
+    "--lgw-content-filter",
+    "--lgw-backdrop",
+    "--lgw-mirror-filter",
+    "--lgw-border-width",
+    "--lgw-edge-color",
+    "--lgw-shadow",
+  ]) {
+    assert.equal(el.style.getPropertyValue(prop), "", `${prop} stripped on disable`);
+  }
 
   controller.update({ enabled: true });
   assert.equal(diags.length, 2, "re-enabling bakes at once with the size it already knows");
   assert.equal(svg.children.length, 1);
+  assert.equal(el.getAttribute("data-lgw-lit"), "");
+  assert.ok(el.style.getPropertyValue("--lgw-lens-url").length > 0);
   controller.destroy();
   assert.deepEqual(dom.resources(), before);
 });

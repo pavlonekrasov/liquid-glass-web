@@ -7,7 +7,6 @@ import {
   useRef,
   useState,
   type ButtonHTMLAttributes,
-  type CSSProperties,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -16,7 +15,13 @@ import type { GlassMaterialProps } from "../core/presets.ts";
 import { useGlassContainer, useGlassStage } from "../primitives/context.tsx";
 import { useContainerController } from "../primitives/containerControllerContext.ts";
 import { useStageController } from "../primitives/stageControllerContext.ts";
-import { hasIcon, iconSlotContent, type GlassAccessibleName, type GlassIconInput } from "./iconSlot.ts";
+import {
+  hasIcon,
+  iconSlotContent,
+  scrimStyleFor,
+  type GlassAccessibleName,
+  type GlassIconInput,
+} from "./iconSlot.ts";
 
 export type GlassOrbSize = "sm" | "md" | "lg";
 
@@ -38,12 +43,7 @@ export interface GlassOrbProps
  */
 export type GlassOrbIconProps = GlassOrbProps & { readonly icon: GlassIconInput } & GlassAccessibleName;
 
-/**
- * Circular action button that can merge with sibling surfaces inside <GlassContainer>.
- * A React caller of `createOrbController` (`./controllers`): the controller lives as long as the
- * component, resolves the config while rendering, and runs the bake, merge flight, press, union
- * and Tier 0 work where this component's effects and handlers ran it.
- */
+/** Circular action button that can merge with sibling surfaces inside `<GlassContainer>`. */
 export function GlassOrb(props: GlassOrbIconProps): ReactElement;
 export function GlassOrb(props: GlassOrbProps & { readonly icon?: undefined }): ReactElement;
 export function GlassOrb({
@@ -75,8 +75,7 @@ export function GlassOrb({
   const container = useGlassContainer();
   const stageController = useStageController();
   const containerController = useContainerController();
-  // Two ids, in the order GlassOrb and then its glass hook called useId before, so both keep their
-  // values: the bridge and union key (and icon ids) and the filter id seed.
+  // Preserve useId order so bridge/union keys and filter seeds stay hydration-stable.
   const orbId = useId();
   const glassId = useId();
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -87,7 +86,6 @@ export function GlassOrb({
 
   const { hasStageSvg } = stage;
 
-  // Every option, every render: one the caller leaves out means its default, not the last value.
   const input: OrbControllerOptions = {
     merged,
     mergeOffsetPx,
@@ -117,19 +115,12 @@ export function GlassOrb({
   );
   const { config } = orb.render(input);
 
-  // StrictMode's extra unmount cleans the effects up; the next update() runs them again.
   useEffect(() => () => orb.disconnect(), [orb]);
   useEffect(() => {
     orb.update(input);
   });
 
-  const scrimStyle: CSSProperties =
-    config.adaptiveContrast && stage.legibility
-      ? {
-          backgroundColor: `rgb(${stage.legibility.scrimRgb[0]} ${stage.legibility.scrimRgb[1]} ${stage.legibility.scrimRgb[2]})`,
-          opacity: stage.legibility.scrimAlpha > 0.005 ? stage.legibility.scrimAlpha : 0,
-        }
-      : { opacity: 0 };
+  const scrimStyle = scrimStyleFor(config.adaptiveContrast, stage.legibility);
 
   return (
     <button

@@ -1,16 +1,6 @@
 /**
- * When the tab bar samples what is behind it. Each sample hit-tests 10 points (1-3.8 ms in Tier 2)
- * and, in Tier 0, reads them back from the GPU, so a sample on every scroll frame is wasted work:
- * the 220 ms polarity dwell decides when the text switches anyway.
- *
- * Backdrop readings are spaced 120 ms apart, counted between the moments samples start reading,
- * plus one more sample after the last request, so the text colour settles on where a scroll
- * stopped rather than on a sample taken mid-scroll.
- *
- * A new text colour only commits once a sample at least the polarity dwell (220 ms) later agrees.
- * `confirmAt` makes sure that sample happens even when nothing else asks for one (a still
- * backdrop, a scroll that stopped), instead of waiting for the 420 ms interval. It never holds
- * back a requested sample.
+ * Rate-limits backdrop legibility sampling to 120 ms gaps + 1 trailing settle sample (matching
+ * the 220 ms polarity dwell) and schedules `confirmAt` so still/stopped scrolls commit promptly.
  */
 
 export const LEGIBILITY_SAMPLE_GAP_MS = 120;
@@ -31,12 +21,7 @@ const browserHost: LegibilityScheduleHost = {
   clearTimer: (id) => window.clearTimeout(id),
 };
 
-/**
- * `request()` samples on the next frame, but no sooner than `gapMs` after the previous sample
- * started. `sample(done, startedAt)` may finish later (the Tier 0 meter answers a frame or two on);
- * requests that arrive meanwhile get one more sample after it. `confirmAt(t)` asks for a sample no
- * sooner than `t` (and no sooner than the gap); a sample that starts before `t` doesn't count.
- */
+/** Schedules `sample(done, startedAt)` with `gapMs` spacing, trailing settle, and `confirmAt(t)`. */
 export function createLegibilitySchedule(
   sample: (done: () => void, startedAt: number) => void,
   gapMs: number = LEGIBILITY_SAMPLE_GAP_MS,

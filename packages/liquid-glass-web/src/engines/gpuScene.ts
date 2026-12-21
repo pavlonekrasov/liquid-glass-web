@@ -1,22 +1,7 @@
 /**
- * Tier 2 GPU scene (Phase 2 of the approved GPU plan): one retained display list per
- * `<GlassStage>` scene, repainted on the GPU into each mirror's backdrop texture in the shared
- * lens WebGL2 context. The lens pass then samples that texture directly: no Canvas 2D repaint
- * and no texture upload per mirror per frame.
- *
- * Per frame, a stage does at most:
- * - read each captured scroller's scroll position (no DOM walk) and upload one offsets table;
- * - refresh playing video / canvas bitmaps in place;
- * - paint each dirty mirror's crop from the retained display list (instanced quads).
- * The DOM is walked (`SceneCapture.capture`) only when the capture epoch moves (mutations,
- * resize, pointer, loads, visibility: see backdropMirror.ts), when a sticky element's scroller
- * moved, or when scrolling nears the edge of the captured window.
- *
- * A mirror uses the Canvas 2D `scenePainter` instead when this path cannot reproduce what it
- * would: explicit `data-lgw-backdrop` media, glass inside its own scene, overlays stacked
- * between the scene and the glass, `mix-blend-mode`, or cross-origin pixels. It also does while
- * the item shader compiles on first use, so the first frame that shows glass doesn't wait for it,
- * and while a stage's first capture is still being spread over the tasks between frames.
+ * Tier 2 GPU scene: maintains one retained display list per `<GlassStage>` and paints dirty mirror
+ * crops on the GPU (scroller offsets only on scroll; falls back to Canvas 2D `scenePainter` for
+ * `data-lgw-backdrop`, intervening overlays, `mix-blend-mode`, cross-origin pixels, or first-capture warm-up).
  */
 
 import type { Box } from "../core/backdrop.ts";

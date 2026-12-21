@@ -28,13 +28,7 @@ export interface GlassContainerProps {
   style?: CSSProperties;
 }
 
-/**
- * Like SwiftUI's GlassEffectContainer: up to 8 glass children inside it merge into one
- * continuous `polySmin` liquid-glass shape on Tier 0, Tier 1, and Tier 2.
- * A React caller of `createContainerController` (`./controllers`): the controller lives as long as
- * the component, derives the container context while rendering, and runs the layout effect and
- * the effects where this component ran them.
- */
+/** Fuses up to 8 glass children into one continuous `polySmin` shape on Tiers 0–2. */
 export function GlassContainer({
   id,
   mergeRadius = GLASS_PHYSICS.sminMergeRadiusPx,
@@ -56,11 +50,8 @@ export function GlassContainer({
   const maskPathRef = useRef<SVGPathElement>(null);
   const localSvgRef = useRef<SVGSVGElement>(null);
 
-  // Every option, every render. The stage values are this render's, from the stage context.
   const input: ContainerControllerOptions = { id, mergeRadius, stageView: stage };
 
-  // Children read the container context in their first render, so the container is created while
-  // rendering. It touches nothing until its effects run.
   const [container] = useState(() =>
     createContainerController(
       {
@@ -84,7 +75,6 @@ export function GlassContainer({
   useLayoutEffect(() => {
     container.layout(input);
   });
-  // StrictMode's extra unmount cleans the effects up; the next update() runs them again.
   useEffect(() => () => container.disconnect(), [container]);
   useEffect(() => {
     container.update(input);

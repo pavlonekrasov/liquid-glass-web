@@ -1,18 +1,8 @@
 /**
- * Opt-in iOS / iPadOS ProMotion 120 Hz pacer (Phase 4, default OFF).
- *
- * iOS Safari caps `requestAnimationFrame` at 60 Hz on 120 Hz ProMotion screens
- * (AGENTS.md Rule W9) unless WebKit's compositor sees an active smooth-scroll
- * gesture. When opted in via `<GlassStage proMotion120Hz>`, this module:
- * - nudges a tiny off-screen, `aria-hidden`, non-interactive scroll box ONLY while
- *   glass is actively scrolling, touched, or animating (auto-sleeps after 320 ms idle
- *   and immediately on `document.hidden` / `pagehide`, keeping 0 battery draw at rest);
- * - estimates the live rAF VSync period via `VSyncPhaseTracker` and schedules a
- *   phase-locked midpoint frame (`vsync + period / 2`, e.g. +8.33 ms) using coarse
- *   `setTimeout` + `MessageChannel` macrotask landing (zero busy-wait CPU burn,
- *   auto-skipping if rAF is already native 120 Hz or work exceeds 6.5 ms);
- * - enables `{ desynchronized: true }` on attached mirror canvases while opted in on iOS;
- * - stays strictly disabled under `prefers-reduced-motion: reduce` and off iOS WebKit.
+ * Opt-in iOS / iPadOS ProMotion 120 Hz pacer (`<GlassStage proMotion120Hz>`, default off; Rule W9).
+ * Pulses an off-screen `aria-hidden` scroller only during active interaction/scroll (auto-sleeps
+ * after 320 ms idle or `document.hidden`), schedules phase-locked midpoint frames via MessageChannel
+ * when work <= 6.5 ms, and stays off under `prefers-reduced-motion: reduce` or off iOS WebKit.
  */
 
 import {

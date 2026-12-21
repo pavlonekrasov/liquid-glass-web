@@ -148,7 +148,7 @@ const near = (a: number, b: number) => Math.abs(a - b) < 1e-3;
 const sameRect = (a: Rect, b: Rect) =>
   near(a.x, b.x) && near(a.y, b.y) && near(a.width, b.width) && near(a.height, b.height);
 
-export function itemEqual(a: SceneItem, b: SceneItem): boolean {
+function itemEqual(a: SceneItem, b: SceneItem): boolean {
   if (
     a.kind !== b.kind ||
     a.order !== b.order ||

@@ -99,7 +99,6 @@ function GlassStageRoot({
   const [, setFlushRequests] = useState(0);
   const requestFlush = useCallback(() => setFlushRequests((n) => n + 1), []);
 
-  // Every option, every render: one the caller leaves out means its default, not the last value.
   const input: StageControllerOptions = {
     variant,
     shapeProfile,
@@ -120,8 +119,6 @@ function GlassStageRoot({
     onLegibilityChange,
   };
 
-  // Children read the stage's bridge and morph groups in their first render, so the stage is
-  // created while rendering. It touches nothing until update() runs in the effect phase.
   const [stage] = useState(() =>
     createStageController(() => hostRef.current, input, {
       svgHost: () => svgHostRef.current,
@@ -147,8 +144,6 @@ function GlassStageRoot({
     handleFallbackNeeded,
   } = stage.render(input);
 
-  // The stage's effects run here, where GlassStage's own effects ran, on this render's state.
-  // StrictMode's extra unmount cleans them up and the next update() runs them again.
   useEffect(() => () => stage.disconnect(), [stage]);
   useEffect(() => {
     stage.update(input);
