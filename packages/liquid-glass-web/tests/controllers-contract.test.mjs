@@ -405,6 +405,43 @@ test("spring guard (F-1.8): the tab bar animates with vanilla motion and the res
   }
 });
 
+// F-1.9 ScrollEdge: GlassScrollEdge is a thin caller of createScrollEdgeController, which the
+// ./controllers entry exports. It has no springs (its fade is a CSS opacity transition).
+test("F-1.9: ./controllers exports createScrollEdgeController (ESM and CJS)", (t) => {
+  if (!distBuilt) {
+    t.skip("dist/ not built yet; run pnpm build:pkg first");
+    return;
+  }
+  const [esm, cjs] = importWithoutDom(CONTROLLER_DIST.map((rel) => path.join(pkgRoot, rel)));
+  assert.ok(esm.exports.includes("createScrollEdgeController"), "./controllers exports createScrollEdgeController (ESM)");
+  assert.ok(cjs.exports.includes("createScrollEdgeController"), "./controllers exports createScrollEdgeController (CJS)");
+});
+
+test("F-1.9: GlassScrollEdge is a thin React caller of the L2 scroll edge controller", () => {
+  const source = read("src/components/GlassScrollEdge.tsx");
+  assert.match(source, /createScrollEdgeController\(/, "GlassScrollEdge creates a scroll edge controller");
+  assert.match(source, /useStageController\(\)/, "GlassScrollEdge hands its stage's controller in explicitly");
+  for (const engineWork of [
+    /addEventListener/,
+    /removeEventListener/,
+    /requestAnimationFrame/,
+    /new ResizeObserver/,
+    /querySelector/,
+    /closest\(/,
+    /scrollTop/,
+    /scrollHeight/,
+    /innerHeight/,
+    /clamp01/,
+    /setTimeout/,
+    /\banimate\(/,
+    /from "motion/,
+  ]) {
+    assert.doesNotMatch(source, engineWork, `GlassScrollEdge keeps no engine work (${engineWork})`);
+  }
+  const controller = read("src/controllers/scrollEdgeController.ts");
+  assert.doesNotMatch(controller, /from ["']motion/, "the scroll edge animates nothing in JS: no spring to keep in parity");
+});
+
 // F-1.7 Button: its own block, so the parallel F-1 rows append without touching each other's lines.
 test("F-1.7: ./controllers exports createButtonController with no DOM at import time", (t) => {
   if (!distBuilt) {
