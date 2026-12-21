@@ -49,12 +49,16 @@ test("CHROMIUM_REFRACT_INIT_SCRIPT is exported from /core for zero-client-bundle
 });
 
 test("GlassScrollEdge tracks stage scroll container on Tier 0 as well as window scroll", () => {
-  const src = read(path.join(pkgRoot, "src/components/GlassScrollEdge.tsx"));
+  // F-1.9: the scroll tracking moved into createScrollEdgeController; GlassScrollEdge calls it.
+  const component = read(path.join(pkgRoot, "src/components/GlassScrollEdge.tsx"));
+  assert.match(component, /createScrollEdgeController\(/, "GlassScrollEdge delegates to its L2 controller");
+  const src = read(path.join(pkgRoot, "src/controllers/scrollEdgeController.ts"));
   assert.match(
     src,
     /data-lgw-scroll-container/,
     "GlassScrollEdge must observe [data-lgw-scroll-container] so it works inside Tier 0 html-in-canvas stages",
   );
+  assert.match(src, /window\.addEventListener\("scroll"/, "and the window scroll");
 });
 
 test("solid tab indicators use the same appearance through props and material optics", async () => {
@@ -85,7 +89,8 @@ test("scroll edge uses the page background and accepts a local tint override", a
 });
 
 test("GlassTabBar scrub release re-syncs even when activePill is tint or solid or parkedLoupe is true", () => {
-  const src = read(path.join(pkgRoot, "src/components/GlassTabBar.tsx"));
+  // GlassTabBar's effects moved into its L2 controller (F-1.8).
+  const src = read(path.join(pkgRoot, "src/controllers/tabBarController.ts"));
   assert.match(
     src,
     /\[\s*activeIdx\s*,\s*loupeLifted\s*,\s*parkedLoupe\s*,\s*scrubbing\s*,\s*syncIndicators\s*\]/,

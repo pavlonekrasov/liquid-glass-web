@@ -348,3 +348,96 @@ test("F-1.6 spring guard: the orb animates with vanilla motion on its resolved s
     assert.match(orb, new RegExp(`springs\\.${spring}\\b`), `the orb reads the resolved ${spring} spring`);
   }
 });
+
+// F-1.8: the tab bar's block (kept apart so the parallel F-1 rows merge append-only).
+test("F-1.8: built ./controllers exports createTabBarController", (t) => {
+  if (!distBuilt) {
+    t.skip("dist/ not built yet; run pnpm build:pkg first");
+    return;
+  }
+  const [esm] = importWithoutDom([path.join(pkgRoot, CONTROLLER_DIST[0])]);
+  assert.ok(esm.ok, esm.error);
+  assert.ok(esm.exports.includes("createTabBarController"), "./controllers exports createTabBarController");
+});
+
+test("GlassTabBar is a thin React caller of the L2 tab bar controller", () => {
+  const source = read("src/components/GlassTabBar.tsx");
+  assert.match(source, /createTabBarController\(/, "GlassTabBar creates a tab bar controller");
+  for (const engineWork of [
+    /addEventListener/,
+    /requestAnimationFrame/,
+    /setInterval/,
+    /setTimeout/,
+    /setPointerCapture/,
+    /getBoundingClientRect/,
+    /performance\.now/,
+    /new ResizeObserver/,
+    /resolveGlassConfig/,
+    /useLiquidGlass/,
+    /upsertSurface/,
+    /upsertLoupe/,
+    /registerUnionElement/,
+    /notifyBackdropMirrorsDirty/,
+    /loupeCutoutMaskSvg/,
+    /createLegibilitySchedule/,
+    /sampleBackdropBehind/,
+    /solveAdaptiveLegibility/,
+    /buildClampTable/,
+    /paintTouchGlow/,
+    /glassDeformationForSize/,
+    /rubberband/,
+    /projectMomentum/,
+    /\.style\./,
+    /\banimate\(/,
+    /from "motion\/react"/,
+  ]) {
+    assert.doesNotMatch(source, engineWork, `GlassTabBar keeps no engine work (${engineWork})`);
+  }
+});
+
+test("spring guard (F-1.8): the tab bar animates with vanilla motion and the resolved springs", () => {
+  const tabBarPath = "src/controllers/tabBarController.ts";
+  assert.ok(existsSync(path.join(pkgRoot, tabBarPath)), `${tabBarPath} exists`);
+  const tabBarSrc = read(tabBarPath);
+  assert.match(tabBarSrc, /import \{[^}]*\banimate\b[^}]*\} from "motion";/, "the tab bar springs come from vanilla motion");
+  for (const spring of ["micro", "loupeLift", "snappy", "interactive", "loupeSettle"]) {
+    assert.match(tabBarSrc, new RegExp(`springs\\.${spring}\\b`), `the tab bar reads the resolved ${spring} spring`);
+  }
+});
+
+// F-1.9 ScrollEdge: GlassScrollEdge is a thin caller of createScrollEdgeController, which the
+// ./controllers entry exports. It has no springs (its fade is a CSS opacity transition).
+test("F-1.9: ./controllers exports createScrollEdgeController (ESM and CJS)", (t) => {
+  if (!distBuilt) {
+    t.skip("dist/ not built yet; run pnpm build:pkg first");
+    return;
+  }
+  const [esm, cjs] = importWithoutDom(CONTROLLER_DIST.map((rel) => path.join(pkgRoot, rel)));
+  assert.ok(esm.exports.includes("createScrollEdgeController"), "./controllers exports createScrollEdgeController (ESM)");
+  assert.ok(cjs.exports.includes("createScrollEdgeController"), "./controllers exports createScrollEdgeController (CJS)");
+});
+
+test("F-1.9: GlassScrollEdge is a thin React caller of the L2 scroll edge controller", () => {
+  const source = read("src/components/GlassScrollEdge.tsx");
+  assert.match(source, /createScrollEdgeController\(/, "GlassScrollEdge creates a scroll edge controller");
+  assert.match(source, /useStageController\(\)/, "GlassScrollEdge hands its stage's controller in explicitly");
+  for (const engineWork of [
+    /addEventListener/,
+    /removeEventListener/,
+    /requestAnimationFrame/,
+    /new ResizeObserver/,
+    /querySelector/,
+    /closest\(/,
+    /scrollTop/,
+    /scrollHeight/,
+    /innerHeight/,
+    /clamp01/,
+    /setTimeout/,
+    /\banimate\(/,
+    /from "motion/,
+  ]) {
+    assert.doesNotMatch(source, engineWork, `GlassScrollEdge keeps no engine work (${engineWork})`);
+  }
+  const controller = read("src/controllers/scrollEdgeController.ts");
+  assert.doesNotMatch(controller, /from ["']motion/, "the scroll edge animates nothing in JS: no spring to keep in parity");
+});

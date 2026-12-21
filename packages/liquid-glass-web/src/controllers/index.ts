@@ -76,3 +76,27 @@ export {
   type OrbSize,
   type OrbSnapshot,
 } from "./orbController.ts";
+export {
+  createTabBarController,
+  type TabBarController,
+  type TabBarControllerHooks,
+  type TabBarControllerOptions,
+  type TabBarDiagnostics,
+  type TabBarGlassDiagnostics,
+  type TabBarItem,
+  type TabBarNodes,
+  type TabBarPointer,
+  type TabBarSize,
+  type TabBarSnapshot,
+  type TabBarStageView,
+} from "./tabBarController.ts";
+// F-1.9 ScrollEdge: GlassScrollEdge's scroll tracking, with its stage passed in explicitly.
+export {
+  createScrollEdgeController,
+  type ScrollEdgeController,
+  type ScrollEdgeControllerHooks,
+  type ScrollEdgeControllerOptions,
+  type ScrollEdgeDiagnostics,
+  type ScrollEdgeNodes,
+  type ScrollEdgeSnapshot,
+} from "./scrollEdgeController.ts";
