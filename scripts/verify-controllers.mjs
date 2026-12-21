@@ -22,6 +22,7 @@
 //   MODES=react-container,container-controller node scripts/verify-controllers.mjs   # some modes
 //   MODES=react-orb,orb-controller node scripts/verify-controllers.mjs                # the orb (F-1.6)
 //   MODES=container-recreate node scripts/verify-controllers.mjs   # union canvas re-create only
+//   MODES=react-tabbar-fused node scripts/verify-controllers.mjs   # tab bar dragged in a fused union
 //   MODES=container-many node scripts/verify-controllers.mjs       # 40 fused unions + a busy context
 //   MANY_COUNT=100 FIREFOX_PATH="C:/Program Files/Mozilla Firefox/firefox.exe" ...  # more, a given Firefox
 
@@ -379,7 +380,7 @@ async function runMode({ mode, engine, cycles }) {
   // `idle`: hold the React mount, let it settle for 500 ms, then count the glass subtree's commits
   // over the next 700 ms into `idle.commits`. A settled page commits nothing.
   const once = async (idle = null) => {
-    if (mode === "react-orb" || mode === "orb-controller") {
+    if (mode === "react-orb" || mode === "orb-controller" || mode === "react-tabbar-fused") {
       // Orb (F-1.6): the orb beside a tab bar in one container, so it joins the union and fuses.
       // Each cycle presses, pulls and releases the orb, then clicks it, which toggles `merged`, and
       // unmounts while the merge spring runs.
@@ -399,9 +400,12 @@ async function runMode({ mode, engine, cycles }) {
         target.click();
         await frames(2);
       };
-      if (mode === "react-orb") {
+      // react-tabbar-fused: the same dock with the orb merged from the start, so the tab bar and the
+      // orb are one fused union, and each cycle drags the tab bar from the first tab onto the second
+      // (createTabBarController moves the union under it), then unmounts mid-spring.
+      if (mode === "react-orb" || mode === "react-tabbar-fused") {
         const OrbDock = function OrbDock() {
-          const [merged, setMerged] = React.useState(false);
+          const [merged, setMerged] = React.useState(mode === "react-tabbar-fused");
           return h(lgw.GlassContainer, { id: "dock", style: { display: "flex", alignItems: "center", gap: 8, width: 380 } }, [
             h(lgw.GlassTabBar, {
               key: "bar",
@@ -433,8 +437,16 @@ async function runMode({ mode, engine, cycles }) {
           ),
         );
         await frames(3);
-        mounted ??= { snapshot: window.__lgwLeaks(), diag: null };
-        await pressOrb(container.querySelector(".lgw-orb"));
+        if (mode === "react-tabbar-fused") {
+          // The union count the container reports while fused (absent on Tier 0, which draws no
+          // union canvas), read before the drag: its capsules, 2 for the tab bar and the orb.
+          const unionCount = container.querySelector(".lgw-container")?.getAttribute("data-lgw-union-count") ?? null;
+          mounted ??= { snapshot: window.__lgwLeaks(), diag: { fused: unionCount } };
+          await dragTabBar(container.querySelector(".lgw-tabbar__track"));
+        } else {
+          mounted ??= { snapshot: window.__lgwLeaks(), diag: null };
+          await pressOrb(container.querySelector(".lgw-orb"));
+        }
         rootApi.unmount();
         container.remove();
         return;
@@ -1361,6 +1373,9 @@ const modes = [
   // clicks the orb (toggling merged), then unmounts mid-spring.
   ...STAGE_ENGINES.map((engine) => ({ mode: "react-orb", engine })),
   ...(hasOrbController ? STAGE_ENGINES.map((engine) => ({ mode: "orb-controller", engine })) : []),
+  // Fused tab bar (union leak fix): react-orb's dock with the orb merged, each cycle drags the tab
+  // bar onto its second tab, per tier; the union count while fused is shown beside it.
+  ...STAGE_ENGINES.map((engine) => ({ mode: "react-tabbar-fused", engine })),
 ];
 
 const launchers = {
@@ -1451,6 +1466,9 @@ for (const engineName of engines) {
       );
       creationOk = newWorkers === 0 && newGl % cycles === 0;
       parity = `, contexts per cycle ${newGl / cycles} (React ${reactMode} in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}, fused ${r.mounted.diag?.fused}`;
+    } else if (m.mode === "react-tabbar-fused" && !ref) {
+      creationOk = newWorkers === 0;
+      parity = `, union count while fused ${r.mounted.diag?.fused}`;
     } else if (ref) {
       const mountedSame =
         JSON.stringify(steady(ref.mounted.snapshot)) === JSON.stringify(steady(r.mounted.snapshot));
