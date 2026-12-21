@@ -213,7 +213,7 @@ Inside `<GlassStage>`, Safari, iOS, and Firefox automatically refract the scene 
 Always preserve real interactive HTML inside `<GlassStage.Chrome>`:
 
 - Maintain `≥ 44×44 px` touch targets on tabs, orbs, switches, sliders, and buttons.
-- Provide `aria-label` on icon-only `<GlassOrb>`, `<GlassSwitch>`, and `<GlassSlider>` controls.
+- Provide `aria-label` (or associate a `<label htmlFor>` via `id` / `aria-labelledby`) on icon-only `<GlassOrb>`, `<GlassSwitch>`, and `<GlassSlider>` controls. `<GlassSwitch>` also accepts `defaultChecked`, `name`, and `value` for native HTML `<form>` submission and `form.reset()`.
 - Keep `adaptiveContrast` enabled over scrolling or variable backgrounds so text and icons maintain `≥ 4.5:1` WCAG AA contrast; annotate gradient-only or complex media cards with `data-lgw-bg-samples="r,g,b;r,g,b"` when canvas readback is unavailable.
 - Never suppress library CSS rules for `prefers-reduced-motion: reduce`, `prefers-reduced-transparency: reduce`, `prefers-contrast: more`, and `forced-colors: active`.
 - Keep keyboard navigation crisp (`snappy-no-loupe`, critically damped $\zeta = 1.0$) rather than firing playful bounce animations on arrow keys.

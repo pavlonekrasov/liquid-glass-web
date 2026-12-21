@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type Ref,
 } from "react";
 import {
   createSwitchController,
@@ -19,33 +20,40 @@ import { useStageController } from "../primitives/stageControllerContext.ts";
 import { hasIcon, iconSlotContent, type GlassIconInput } from "./iconSlot.ts";
 
 export interface GlassSwitchProps extends GlassMaterialProps {
-  readonly checked: boolean;
-  readonly onCheckedChange: (next: boolean) => void;
+  /** Controlled state. Omit and use `defaultChecked` for uncontrolled state. */
+  readonly checked?: boolean;
+  /** Initial state when uncontrolled (default false). Restored on native `form.reset()`. */
+  readonly defaultChecked?: boolean;
+  readonly onCheckedChange?: (next: boolean) => void;
+  /** Form field name. When set, emits a sibling hidden `<input>` when checked and enabled. */
+  readonly name?: string;
+  /** Form field value submitted when checked (default "on"). */
+  readonly value?: string;
+  readonly id?: string;
   readonly "aria-label"?: string;
+  readonly "aria-labelledby"?: string;
+  readonly "aria-describedby"?: string;
   readonly disabled?: boolean;
   readonly className?: string;
   readonly style?: CSSProperties;
-  /**
-   * Glyph on the "on" side of the track, in place of the built-in bar. Off by default, as on iOS,
-   * where On/Off glyphs appear only with the On/Off Labels setting. The thumb covers whichever
-   * glyph is inactive.
-   */
+  readonly ref?: Ref<HTMLButtonElement>;
+  /** Glyph on the "on" side of the track (off by default, matching iOS On/Off Labels). */
   readonly onIcon?: GlassIconInput;
-  /** Glyph on the "off" side of the track, in place of the built-in ring. */
+  /** Glyph on the "off" side of the track. */
   readonly offIcon?: GlassIconInput;
 }
 
-/**
- * Glass switch (role="switch"). The thumb rests as a white pill and lifts into a
- * refracting droplet on press or drag.
- * A React caller of `createSwitchController` (`./controllers`): the controller lives as long as the
- * component, resolves the config while rendering, and runs the paint, springs, drag and loupe bake
- * where this component's layout effect, effects and handlers ran them.
- */
+/** Glass switch (`role="switch"`): resting white pill that lifts into a refracting droplet on press/drag. */
 export function GlassSwitch({
   checked,
+  defaultChecked = false,
   onCheckedChange,
-  "aria-label": ariaLabel = "Toggle switch",
+  name,
+  value = "on",
+  id,
+  "aria-label": ariaLabel,
+  "aria-labelledby": ariaLabelledBy,
+  "aria-describedby": ariaDescribedBy,
   disabled = false,
   variant,
   shapeProfile,
@@ -59,32 +67,57 @@ export function GlassSwitch({
   optics,
   className,
   style,
+  ref,
   onIcon,
   offIcon,
 }: GlassSwitchProps) {
   const stage = useGlassStage();
   const stageController = useStageController();
-  // Two ids, in the order GlassSwitch and then its glass hook called useId before, so both keep
-  // their values: the bridge key (and glyph ids) and the loupe's filter id seed.
+  const isControlled = checked !== undefined;
+  const [uncontrolledChecked, setUncontrolledChecked] = useState(defaultChecked);
+  const currentChecked = isControlled ? checked : uncontrolledChecked;
+
+  // Keep original useId call order so bridge keys and filter ids stay stable across hydration.
   const instanceId = useId();
   const glassId = useId();
   const wrapRef = useRef<HTMLButtonElement>(null);
   const loupeRef = useRef<HTMLDivElement>(null);
   const loupeGlowRef = useRef<HTMLSpanElement>(null);
   const thumbRef = useRef<HTMLDivElement>(null);
-  const trackFillRef = useRef<HTMLDivElement>(null);
+  const trackFillRef = useRef<HTMLSpanElement>(null);
   const ghostTrackRef = useRef<HTMLDivElement>(null);
-  const ghostFillRef = useRef<HTMLDivElement>(null);
+  const ghostFillRef = useRef<HTMLSpanElement>(null);
   const localSvgRef = useRef<SVGSVGElement>(null);
   const [, setFlushRequests] = useState(0);
   const requestFlush = useCallback(() => setFlushRequests((n) => n + 1), []);
 
+  const setButtonRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      wrapRef.current = node;
+      if (typeof ref === "function") ref(node);
+      else if (ref) (ref as { current: HTMLButtonElement | null }).current = node;
+    },
+    [ref],
+  );
+
+  const handleCheckedChange = useCallback(
+    (next: boolean) => {
+      if (!isControlled) setUncontrolledChecked(next);
+      onCheckedChange?.(next);
+    },
+    [isControlled, onCheckedChange],
+  );
+
+  const handleFormReset = useCallback(() => {
+    setUncontrolledChecked(defaultChecked);
+  }, [defaultChecked]);
+
   const { hasStageSvg } = stage;
 
-  // Every option, every render: one the caller leaves out means its default, not the last value.
   const input: SwitchControllerOptions = {
-    checked,
-    onCheckedChange,
+    checked: currentChecked,
+    onCheckedChange: handleCheckedChange,
+    onFormReset: isControlled ? undefined : handleFormReset,
     disabled,
     variant,
     shapeProfile,
@@ -121,14 +154,11 @@ export function GlassSwitch({
   useLayoutEffect(() => {
     sw.layout(input);
   });
-  // StrictMode's extra unmount cleans the effects up; the next update() runs them again.
   useEffect(() => () => sw.disconnect(), [sw]);
   useEffect(() => {
     sw.update(input);
   });
 
-  // The track's On/Off markers. A glyph replaces its built-in marker (bar or ring) and keeps the
-  // marker's show/hide rule, so the base track and the loupe ghost always draw the same thing.
   const markers = (idScope: string) => (
     <span className="lgw-switch__markers">
       {hasIcon(onIcon) ? (
@@ -144,13 +174,18 @@ export function GlassSwitch({
     </span>
   );
 
-  return (
+  const resolvedAriaLabel = ariaLabel ?? (ariaLabelledBy ? undefined : "Toggle switch");
+
+  const button = (
     <button
-      ref={wrapRef}
+      ref={setButtonRef}
+      id={id}
       type="button"
       role="switch"
-      aria-checked={checked}
-      aria-label={ariaLabel}
+      aria-checked={currentChecked}
+      aria-label={resolvedAriaLabel}
+      aria-labelledby={ariaLabelledBy}
+      aria-describedby={ariaDescribedBy}
       disabled={disabled}
       className={className ? `lgw-switch ${className}` : "lgw-switch"}
       style={style}
@@ -183,5 +218,14 @@ export function GlassSwitch({
         )}
       </div>
     </button>
+  );
+
+  if (name === undefined) return button;
+
+  return (
+    <>
+      {button}
+      {currentChecked && !disabled && <input type="hidden" name={name} value={value} />}
+    </>
   );
 }

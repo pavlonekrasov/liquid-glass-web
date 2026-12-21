@@ -83,6 +83,38 @@ const LOUPE_RING_MAX = 0.2;
 const REDUCED_MOTION_STRENGTH = 0.5;
 const FILTER_PIPELINE_VERSION = 6;
 
+const GLASS_HOST_VARS = [
+  "--lgw-light-mask",
+  "--lgw-light-color",
+  "--lgw-light-inset",
+  "--lgw-body-mask",
+  "--lgw-body-color",
+  "--lgw-body-inset",
+  "--lgw-lens-url",
+  "--lgw-content-filter",
+  "--lgw-backdrop",
+  "--lgw-mirror-filter",
+  "--lgw-border-width",
+  "--lgw-edge-color",
+  "--lgw-shadow",
+] as const;
+
+function clearGlassHostArtifacts(el: HTMLElement | null): void {
+  if (!el) return;
+  if (
+    !el.hasAttribute("data-lgw-lit") &&
+    !el.hasAttribute("data-lgw-lens") &&
+    !el.style.getPropertyValue("--lgw-backdrop")
+  ) {
+    return;
+  }
+  el.removeAttribute("data-lgw-lit");
+  el.removeAttribute("data-lgw-lens");
+  for (const prop of GLASS_HOST_VARS) {
+    el.style.removeProperty(prop);
+  }
+}
+
 const GREY_X_PARTS: readonly Exclude<LensPart, "neutral" | "top" | "bottom">[] = [
   "left",
   "right",
@@ -1404,9 +1436,12 @@ export function createGlassController(
         disableEffect,
         [enabled],
         () => {
-          if (!enabled && filterRef.current) {
-            filterRef.current.filter.remove();
-            filterRef.current = null;
+          if (!enabled) {
+            if (filterRef.current) {
+              filterRef.current.filter.remove();
+              filterRef.current = null;
+            }
+            clearGlassHostArtifacts(readNode(target));
           }
         },
       ],
