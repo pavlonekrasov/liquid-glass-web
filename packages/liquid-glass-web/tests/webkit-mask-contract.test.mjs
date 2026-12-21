@@ -20,6 +20,7 @@ test("no shipped CSS or source relies on mask-mode: luminance (Rule W1)", () => 
   const files = [
     "src/styles/styles.css",
     "src/components/GlassTabBar.tsx",
+    "src/controllers/tabBarController.ts",
     "src/components/GlassSwitch.tsx",
     "src/controllers/switchController.ts",
     "src/components/GlassSlider.tsx",
@@ -114,7 +115,8 @@ test("loupe cutout mask carries a transparent hole via SVG <mask>, not a black l
 
 test("Tier 2 loupe copies stay in normal flow so WebKit uses the clip's filter bounds (Rule W10)", () => {
   for (const rel of [
-    "src/components/GlassTabBar.tsx",
+    // GlassTabBar's paint moved into its L2 controller (F-1.8).
+    "src/controllers/tabBarController.ts",
     // GlassSwitch's paint moved into its L2 controller (F-1.4).
     "src/controllers/switchController.ts",
     "src/components/GlassSlider.tsx",

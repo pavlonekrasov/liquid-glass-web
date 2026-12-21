@@ -335,6 +335,7 @@ test("scene capture places background bitmaps on whole device pixels (no blended
 });
 
 test("the content-path tab bar loupe is frosted like the bar it sits on, as on the SVG path", () => {
-  const src = read("src/components/GlassTabBar.tsx");
+  // GlassTabBar's loupe options moved into its L2 controller (F-1.8).
+  const src = read("src/controllers/tabBarController.ts");
   assert.match(src, /blurOverride: useContentPath \? config\.blur : 0,/);
 });
