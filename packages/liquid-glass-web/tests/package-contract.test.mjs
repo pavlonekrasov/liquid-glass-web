@@ -85,7 +85,8 @@ test("scroll edge uses the page background and accepts a local tint override", a
 });
 
 test("GlassTabBar scrub release re-syncs even when activePill is tint or solid or parkedLoupe is true", () => {
-  const src = read(path.join(pkgRoot, "src/components/GlassTabBar.tsx"));
+  // GlassTabBar's effects moved into its L2 controller (F-1.8).
+  const src = read(path.join(pkgRoot, "src/controllers/tabBarController.ts"));
   assert.match(
     src,
     /\[\s*activeIdx\s*,\s*loupeLifted\s*,\s*parkedLoupe\s*,\s*scrubbing\s*,\s*syncIndicators\s*\]/,
