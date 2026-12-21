@@ -21,6 +21,7 @@
 //   CYCLES=100 ENGINES=chrome,webkit,firefox node scripts/verify-controllers.mjs
 //   MODES=react-container,container-controller node scripts/verify-controllers.mjs   # some modes
 //   MODES=react-orb,orb-controller node scripts/verify-controllers.mjs                # the orb (F-1.6)
+//   MODES=react-scrolledge,scrolledge-controller node scripts/verify-controllers.mjs  # the scroll edge (F-1.9)
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -60,6 +61,10 @@ const hasSwitchController =
 const hasOrbController =
   hasControllers &&
   readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createOrbController");
+// ScrollEdge (F-1.9): a build with createScrollEdgeController also runs the vanilla scroll edge mode.
+const hasScrollEdgeController =
+  hasControllers &&
+  readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createScrollEdgeController");
 // Run only some modes (comma-separated names), e.g. MODES=react-container,container-controller.
 const onlyModes = process.env.MODES ? process.env.MODES.split(",").map((s) => s.trim()) : null;
 if (!existsSync(path.join(pkgRoot, "dist/index.js"))) {
@@ -519,6 +524,150 @@ async function runMode({ mode, engine, cycles }) {
       orb.destroy();
       bar.destroy();
       c.destroy();
+      s.destroy();
+      stageEl.remove();
+      return;
+    }
+    if (mode === "react-scrolledge" || mode === "scrolledge-controller") {
+      // ScrollEdge (F-1.9): a top and a bottom edge over a stage whose scene scrolls (320 px of a
+      // 1200 px column). Listeners on the scroll host aren't on window or document, so this block
+      // counts them too (`scrollHostListeners` in every snapshot of this mode): a leaked one keeps
+      // its removed scene alive in the list. Each cycle scrolls the scene, fires window scroll and
+      // resize, and unmounts with a measure frame pending.
+      if (!window.__lgwScrollHostCounting) {
+        window.__lgwScrollHostCounting = true;
+        const hostListeners = [];
+        const isHost = (t) => t instanceof Element && t.getAttribute("data-lgw-scroll-container") === "true";
+        const capOf = (o) => (typeof o === "boolean" ? o : Boolean(o && o.capture));
+        const add = EventTarget.prototype.addEventListener;
+        const remove = EventTarget.prototype.removeEventListener;
+        EventTarget.prototype.addEventListener = function addEventListener(type, l, o) {
+          if (l && isHost(this)) {
+            const cap = capOf(o);
+            if (!hostListeners.some((e) => e.t === this && e.type === type && e.l === l && e.cap === cap)) {
+              hostListeners.push({ t: this, type, l, cap });
+            }
+          }
+          return add.call(this, type, l, o);
+        };
+        EventTarget.prototype.removeEventListener = function removeEventListener(type, l, o) {
+          const cap = capOf(o);
+          const i = hostListeners.findIndex((e) => e.t === this && e.type === type && e.l === l && e.cap === cap);
+          if (i >= 0) hostListeners.splice(i, 1);
+          return remove.call(this, type, l, o);
+        };
+        const leaks = window.__lgwLeaks;
+        window.__lgwLeaks = () => ({ ...leaks(), scrollHostListeners: hostListeners.length });
+        const sheet = document.createElement("style");
+        sheet.textContent = ".lgw-sx-scroll{height:320px!important;overflow-y:auto!important}";
+        document.head.append(sheet);
+      }
+      const scrollAround = async (scene) => {
+        scene.scrollTop = 300;
+        scene.dispatchEvent(new Event("scroll"));
+        window.dispatchEvent(new Event("scroll"));
+        await frames(2);
+        scene.scrollTop = scene.scrollHeight;
+        scene.dispatchEvent(new Event("scroll"));
+        window.dispatchEvent(new Event("resize"));
+      };
+      if (mode === "react-scrolledge") {
+        const container = document.createElement("div");
+        host.append(container);
+        const rootApi = createRoot(container);
+        flushSync(() =>
+          rootApi.render(
+            h(
+              React.StrictMode,
+              null,
+              h(lgw.GlassStage, { fullscreen: false, engine, sceneClassName: "lgw-sx-scroll" }, [
+                h("div", { key: "content", style: { height: 1200 } }, "Scroll"),
+                h(
+                  lgw.GlassStage.Chrome,
+                  { key: "chrome" },
+                  h(React.Profiler, { id: "glass", onRender }, [
+                    h(lgw.GlassScrollEdge, { key: "top", position: "top", height: 64 }),
+                    h(lgw.GlassScrollEdge, { key: "bottom", position: "bottom", height: 64 }),
+                  ]),
+                ),
+              ]),
+            ),
+          ),
+        );
+        await frames(3);
+        mounted ??= { snapshot: window.__lgwLeaks(), diag: null };
+        const scene = container.querySelector('[data-lgw-scroll-container="true"]');
+        await scrollAround(scene);
+        rootApi.unmount();
+        container.remove();
+        return;
+      }
+      // scrolledge-controller: the vanilla stage (GlassStage's Tier 0 markup) with a scrolling
+      // scene, and GlassScrollEdge's markup (top and bottom) in its chrome, driven by
+      // createScrollEdgeController.
+      const stageEl = document.createElement("div");
+      stageEl.className = "lgw-stage";
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "lgw-svg-host");
+      svg.setAttribute("aria-hidden", "true");
+      const canvas = document.createElement("canvas");
+      canvas.className = "lgw-hic-canvas";
+      canvas.setAttribute("layoutsubtree", "");
+      const scene = document.createElement("div");
+      scene.className = "lgw-hic-scene lgw-sx-scroll";
+      scene.setAttribute("data-lgw-scroll-container", "true");
+      const column = document.createElement("div");
+      column.style.height = "1200px";
+      column.textContent = "Scroll";
+      scene.append(column);
+      const chrome = document.createElement("div");
+      chrome.className = "lgw-hic-chrome";
+      canvas.append(scene, chrome);
+      stageEl.append(svg, canvas);
+      host.append(stageEl);
+      const s = controllers.createStageController(
+        stageEl,
+        { engine, fullscreen: false },
+        { svgHost: svg, hic: { canvas, scene, chrome } },
+      );
+      // Off Tier 0 GlassStage renders its scene (`.lgw-scene`) and chrome outside the canvas.
+      const moveOut = () => {
+        if (s.getDiagnostics().tier === "html-in-canvas" || scene.parentNode !== canvas) return;
+        scene.className = "lgw-scene lgw-sx-scroll";
+        stageEl.append(scene, chrome);
+      };
+      moveOut();
+      const edgeMarkup = (position) => {
+        const root = document.createElement("div");
+        root.className = `lgw-scroll-edge lgw-scroll-edge--${position}`;
+        root.setAttribute("data-lgw-scroll-edge", position);
+        root.setAttribute("aria-hidden", "true");
+        for (const part of ["band lgw-scroll-edge__band--far", "band lgw-scroll-edge__band--mid", "band lgw-scroll-edge__band--near", "tint"]) {
+          const span = document.createElement("span");
+          span.className = `lgw-scroll-edge__${part}`;
+          root.append(span);
+        }
+        chrome.append(root);
+        return root;
+      };
+      const edges = ["top", "bottom"].map((position) =>
+        controllers.createScrollEdgeController({ root: edgeMarkup(position) }, s, { position, height: 64 }),
+      );
+      await frames(3);
+      moveOut();
+      // No stage subscription yet (F-2): a vanilla host passes the stage's settled tier down.
+      for (const e of edges) e.update({});
+      await frames(3);
+      mounted ??= {
+        snapshot: window.__lgwLeaks(),
+        diag: {
+          tier: s.getDiagnostics().tier,
+          scrollHost: edges.every((e) => e.getDiagnostics().scrollHost === scene),
+          opacity: edges.map((e) => e.getDiagnostics().opacity).join("/"),
+        },
+      };
+      await scrollAround(scene);
+      for (const e of edges) e.destroy();
       s.destroy();
       stageEl.remove();
       return;
@@ -1023,6 +1172,11 @@ const modes = [
   // clicks the orb (toggling merged), then unmounts mid-spring.
   ...STAGE_ENGINES.map((engine) => ({ mode: "react-orb", engine })),
   ...(hasOrbController ? STAGE_ENGINES.map((engine) => ({ mode: "orb-controller", engine })) : []),
+  // ScrollEdge (F-1.9): GlassStage with a scrolling scene + a top and a bottom GlassScrollEdge, and
+  // the vanilla stage + createScrollEdgeController, per tier. Each cycle scrolls the scene, fires
+  // window scroll and resize, then unmounts with a measure frame pending.
+  ...STAGE_ENGINES.map((engine) => ({ mode: "react-scrolledge", engine })),
+  ...(hasScrollEdgeController ? STAGE_ENGINES.map((engine) => ({ mode: "scrolledge-controller", engine })) : []),
 ];
 
 const launchers = {
@@ -1093,6 +1247,14 @@ for (const engineName of engines) {
       );
       creationOk = newWorkers === 0 && newGl % cycles === 0;
       parity = `, contexts per cycle ${newGl / cycles} (React react-tabbar in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}, content path ${r.mounted.diag?.contentPath}`;
+    } else if (m.mode === "scrolledge-controller") {
+      // ScrollEdge (F-1.9): the stage's Tier 0 context per cycle must not pile up; no Worker. Both
+      // edges must track the stage's scene.
+      const react = report.results.find(
+        (x) => x.engine === engineName && x.mode === "react-scrolledge" && x.engineOption === m.engine,
+      );
+      creationOk = newWorkers === 0 && newGl % cycles === 0 && r.mounted.diag?.scrollHost === true;
+      parity = `, contexts per cycle ${newGl / cycles} (React react-scrolledge in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}, edges track the scene ${r.mounted.diag?.scrollHost}, opacity top/bottom ${r.mounted.diag?.opacity}, scroll host listeners while mounted ${r.mounted.snapshot.scrollHostListeners}`;
     } else if (m.mode === "container-controller" || m.mode === "surface-controller") {
       // The vanilla stage never remounts its children when Tier 0 falls back (React does), so its
       // WebGL requests per cycle can differ from React's. They must be the same every cycle (no
