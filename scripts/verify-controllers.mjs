@@ -20,6 +20,7 @@
 //   BASELINE=path/to/report.json node scripts/verify-controllers.mjs                   # parity
 //   CYCLES=100 ENGINES=chrome,webkit,firefox node scripts/verify-controllers.mjs
 //   MODES=react-container,container-controller node scripts/verify-controllers.mjs   # some modes
+//   MODES=react-orb,orb-controller node scripts/verify-controllers.mjs                # the orb (F-1.6)
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -55,6 +56,10 @@ const hasContainerController =
 const hasSwitchController =
   hasControllers &&
   readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createSwitchController");
+// Orb (F-1.6): a build with createOrbController also runs the vanilla orb mode.
+const hasOrbController =
+  hasControllers &&
+  readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createOrbController");
 // Run only some modes (comma-separated names), e.g. MODES=react-container,container-controller.
 const onlyModes = process.env.MODES ? process.env.MODES.split(",").map((s) => s.trim()) : null;
 if (!existsSync(path.join(pkgRoot, "dist/index.js"))) {
@@ -327,6 +332,29 @@ async function runMode({ mode, engine, cycles }) {
     await frames(2);
   };
 
+  // F-1.8: a press on the first tab (the loupe blooms), a drag past the 10 px touch slop onto the
+  // next tab (scrub, catch-up spring, drag-stretch rAF, cutout mask on Tier 2) and a release that
+  // selects it; the unmount lands while the settle springs and the legibility schedule run.
+  const dragTabBar = async (track) => {
+    const tabs = track.querySelectorAll(".lgw-tab");
+    const a = tabs[0].getBoundingClientRect();
+    const b = tabs[1].getBoundingClientRect();
+    const y = a.top + a.height / 2;
+    const ev = (type, x) =>
+      track.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, isPrimary: true, clientX: x, clientY: y }),
+      );
+    const x0 = a.left + a.width / 2;
+    ev("pointerdown", x0);
+    await frames(2);
+    ev("pointermove", x0 + 14);
+    await frames(1);
+    ev("pointermove", b.left + b.width / 2);
+    await frames(1);
+    ev("pointerup", b.left + b.width / 2);
+    await frames(2);
+  };
+
   // F-1.7: a press, a pull and a release on a button (the micro press spring, the gelatinous pull
   // and its interactive spring back), then a second press left held, so the unmount lands with the
   // window release listeners on and the springs running.
@@ -352,6 +380,170 @@ async function runMode({ mode, engine, cycles }) {
   // `idle`: hold the React mount, let it settle for 500 ms, then count the glass subtree's commits
   // over the next 700 ms into `idle.commits`. A settled page commits nothing.
   const once = async (idle = null) => {
+    if (mode === "react-orb" || mode === "orb-controller") {
+      // Orb (F-1.6): the orb beside a tab bar in one container, so it joins the union and fuses.
+      // Each cycle presses, pulls and releases the orb, then clicks it, which toggles `merged`, and
+      // unmounts while the merge spring runs.
+      const pressOrb = async (target) => {
+        const r = target.getBoundingClientRect();
+        const ev = (type, x, y) =>
+          target.dispatchEvent(
+            new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button: 0, isPrimary: true, clientX: x, clientY: y }),
+          );
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        ev("pointerdown", cx, cy);
+        await frames(2);
+        ev("pointermove", cx + 12, cy + 4);
+        await frames(1);
+        ev("pointerup", cx + 12, cy + 4);
+        target.click();
+        await frames(2);
+      };
+      if (mode === "react-orb") {
+        const OrbDock = function OrbDock() {
+          const [merged, setMerged] = React.useState(false);
+          return h(lgw.GlassContainer, { id: "dock", style: { display: "flex", alignItems: "center", gap: 8, width: 380 } }, [
+            h(lgw.GlassTabBar, {
+              key: "bar",
+              items: [
+                { id: "a", label: "Home" },
+                { id: "b", label: "Search" },
+                { id: "c", label: "Library" },
+              ],
+              value: "a",
+              onChange() {},
+            }),
+            h(lgw.GlassOrb, { key: "orb", merged, onClick: () => setMerged((m) => !m), "aria-label": "Search" }, "S"),
+          ]);
+        };
+        const container = document.createElement("div");
+        host.append(container);
+        const rootApi = createRoot(container);
+        flushSync(() =>
+          rootApi.render(
+            h(
+              React.StrictMode,
+              null,
+              h(
+                lgw.GlassStage,
+                { fullscreen: false, engine },
+                h(lgw.GlassStage.Chrome, null, h(React.Profiler, { id: "glass", onRender }, h(OrbDock))),
+              ),
+            ),
+          ),
+        );
+        await frames(3);
+        mounted ??= { snapshot: window.__lgwLeaks(), diag: null };
+        await pressOrb(container.querySelector(".lgw-orb"));
+        rootApi.unmount();
+        container.remove();
+        return;
+      }
+      // orb-controller: the vanilla stage (GlassStage's Tier 0 markup), a container, a glass surface
+      // standing in for the tab bar's pill, and GlassOrb's markup driven by createOrbController.
+      const stageEl = document.createElement("div");
+      stageEl.className = "lgw-stage";
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "lgw-svg-host");
+      svg.setAttribute("aria-hidden", "true");
+      const canvas = document.createElement("canvas");
+      canvas.className = "lgw-hic-canvas";
+      canvas.setAttribute("layoutsubtree", "");
+      const scene = document.createElement("div");
+      scene.className = "lgw-hic-scene";
+      scene.textContent = "Scene";
+      const chrome = document.createElement("div");
+      chrome.className = "lgw-hic-chrome";
+      canvas.append(scene, chrome);
+      stageEl.append(svg, canvas);
+      host.append(stageEl);
+      const s = controllers.createStageController(
+        stageEl,
+        { engine, fullscreen: false },
+        { svgHost: svg, hic: { canvas, scene, chrome } },
+      );
+      if (s.getDiagnostics().tier !== "html-in-canvas") stageEl.append(chrome);
+      const containerEl = document.createElement("div");
+      containerEl.className = "lgw-container";
+      containerEl.style.cssText = "display:flex;align-items:center;gap:8px;width:380px";
+      const maskSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      maskSvg.setAttribute("class", "lgw-svg-host");
+      const mask = document.createElementNS("http://www.w3.org/2000/svg", "mask");
+      const maskPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      maskPath.setAttribute("fill", "#fff");
+      mask.append(maskPath);
+      maskSvg.append(mask);
+      const unionWrap = document.createElement("div");
+      unionWrap.className = "lgw-container__union";
+      unionWrap.style.display = "none";
+      const unionBackdrop = document.createElement("div");
+      unionBackdrop.className = "lgw-container__union-backdrop";
+      const unionMirror = document.createElement("canvas");
+      unionMirror.className = "lgw-container__union-mirror";
+      unionMirror.hidden = true;
+      const surfaceCanvas = document.createElement("canvas");
+      surfaceCanvas.className = "lgw-container__union-surface lgw-container__union-optics";
+      unionWrap.append(unionBackdrop, unionMirror, surfaceCanvas);
+      containerEl.append(maskSvg, unionWrap);
+      chrome.append(containerEl);
+      const c = controllers.createContainerController(
+        { container: containerEl, maskSvg, mask, maskPath, unionWrap, unionBackdrop, unionMirror, surfaceCanvas },
+        s,
+        { id: "dock" },
+      );
+      const barEl = document.createElement("div");
+      barEl.className = "lgw-glass-surface";
+      barEl.style.cssText = "width:240px;height:60px";
+      const barGlow = document.createElement("span");
+      barGlow.className = "lgw-touch-glow";
+      barGlow.setAttribute("aria-hidden", "true");
+      barEl.append(barGlow, "Tabs");
+      containerEl.append(barEl);
+      const bar = controllers.createSurfaceController(barEl, s, c, {}, { glow: barGlow });
+      const root = document.createElement("button");
+      root.type = "button";
+      root.className = "lgw-glass-surface lgw-orb lgw-orb--lg";
+      root.setAttribute("aria-label", "Search");
+      root.setAttribute("aria-pressed", "false");
+      const scrim = document.createElement("span");
+      scrim.className = "lgw-scrim";
+      scrim.setAttribute("aria-hidden", "true");
+      scrim.style.opacity = "0";
+      const glow = document.createElement("span");
+      glow.className = "lgw-touch-glow";
+      glow.setAttribute("aria-hidden", "true");
+      root.append(scrim, glow, "S");
+      containerEl.append(root);
+      let merged = false;
+      const orb = controllers.createOrbController({ root, glow }, s, c, { merged });
+      root.addEventListener("pointerdown", (e) => orb.pointerDown(e));
+      root.addEventListener("pointermove", (e) => orb.pointerMove(e));
+      for (const type of ["pointerup", "pointerleave", "pointercancel"]) root.addEventListener(type, () => orb.release());
+      root.addEventListener("click", () => {
+        merged = !merged;
+        root.setAttribute("aria-pressed", String(merged));
+        orb.update({ merged });
+      });
+      await frames(3);
+      if (s.getDiagnostics().tier !== "html-in-canvas" && chrome.parentNode === canvas) stageEl.append(chrome);
+      // No stage subscription yet (F-2): a vanilla host passes the stage's settled tier down.
+      c.update({});
+      bar.update({});
+      orb.update({});
+      await frames(3);
+      mounted ??= {
+        snapshot: window.__lgwLeaks(),
+        diag: { tier: s.getDiagnostics().tier, fused: c.getDiagnostics().fused },
+      };
+      await pressOrb(root);
+      orb.destroy();
+      bar.destroy();
+      c.destroy();
+      s.destroy();
+      stageEl.remove();
+      return;
+    }
     if (mode === "controller") {
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
       svg.setAttribute("class", "lgw-svg-host");
@@ -494,6 +686,142 @@ async function runMode({ mode, engine, cycles }) {
         diag: { tier: s.getDiagnostics().tier, contentPath: c.getDiagnostics().useContentPath },
       };
       await dragSwitch(root);
+      c.destroy();
+      s.destroy();
+      stageEl.remove();
+      return;
+    }
+    if (mode === "tabbar-controller") {
+      // F-1.8: the vanilla stage (GlassStage's Tier 0 markup) and GlassTabBar's markup in its chrome
+      // layer, driven by createTabBarController: the host renders the loupe's scrim and ghost bar
+      // only on the content path, and re-renders aria-selected, tabindex and is-active on a change.
+      const stageEl = document.createElement("div");
+      stageEl.className = "lgw-stage";
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "lgw-svg-host");
+      svg.setAttribute("aria-hidden", "true");
+      const canvas = document.createElement("canvas");
+      canvas.className = "lgw-hic-canvas";
+      canvas.setAttribute("layoutsubtree", "");
+      const scene = document.createElement("div");
+      scene.className = "lgw-hic-scene";
+      scene.textContent = "Scene";
+      const chrome = document.createElement("div");
+      chrome.className = "lgw-hic-chrome";
+      canvas.append(scene, chrome);
+      stageEl.append(svg, canvas);
+      host.append(stageEl);
+      const s = controllers.createStageController(
+        stageEl,
+        { engine, fullscreen: false },
+        { svgHost: svg, hic: { canvas, scene, chrome } },
+      );
+      if (s.getDiagnostics().tier !== "html-in-canvas") stageEl.append(chrome);
+      const el = (tag, className, hidden = true) => {
+        const n = document.createElement(tag);
+        n.className = className;
+        if (hidden) n.setAttribute("aria-hidden", "true");
+        return n;
+      };
+      const items = [
+        { id: "a", label: "Home" },
+        { id: "b", label: "Search" },
+        { id: "c", label: "Library" },
+      ];
+      const wrap = el("div", "lgw-tabbar-wrap", false);
+      const bar = el("div", "lgw-glass-surface lgw-tabbar lgw-tabbar--compact", false);
+      bar.setAttribute("role", "tablist");
+      bar.setAttribute("aria-label", "Navigation tabs");
+      const scrim = el("div", "lgw-scrim");
+      scrim.style.opacity = "0";
+      const barGlow = el("span", "lgw-touch-glow");
+      const track = el("div", "lgw-tabbar__track", false);
+      const thumb = el("div", "lgw-tabbar__thumb lgw-tabbar__thumb--refracting-loupe");
+      const tabs = items.map((item) => {
+        const b = el("button", "lgw-tab", false);
+        b.type = "button";
+        b.setAttribute("role", "tab");
+        b.setAttribute("aria-label", item.label);
+        const label = el("span", "lgw-tab__label", false);
+        label.textContent = item.label;
+        b.append(label);
+        return b;
+      });
+      track.append(thumb, ...tabs);
+      bar.append(scrim, barGlow, track);
+      const loupe = el("div", "lgw-glass-surface lgw-loupe lgw-loupe--compact");
+      const loupeGlow = el("span", "lgw-touch-glow");
+      loupe.append(loupeGlow);
+      wrap.append(bar, loupe);
+      chrome.append(wrap);
+      let ghostBar = null;
+      const syncGhost = (contentPath) => {
+        if (!contentPath || ghostBar) return;
+        loupe.classList.add("is-aave-content");
+        const loupeScrim = el("div", "lgw-scrim");
+        loupeScrim.style.opacity = "0";
+        const clip = el("div", "lgw-loupe__content-clip");
+        ghostBar = el("div", "lgw-loupe__ghost-bar lgw-tabbar--compact");
+        ghostBar.inert = true;
+        const ghostTrack = el("div", "lgw-tabbar__track", false);
+        for (const item of items) {
+          const t = el("div", "lgw-tab", false);
+          const label = el("span", "lgw-tab__label", false);
+          label.textContent = item.label;
+          t.append(label);
+          ghostTrack.append(t);
+        }
+        ghostBar.append(ghostTrack);
+        clip.append(ghostBar);
+        loupe.prepend(loupeScrim);
+        loupe.append(clip);
+      };
+      let value = "a";
+      const paint = (snap) => {
+        bar.classList.toggle("is-scrubbing", snap.scrubbing);
+        loupe.classList.toggle("is-lifted", snap.loupeLifted);
+        tabs.forEach((t, i) => {
+          t.setAttribute("aria-selected", String(i === snap.activeIndex));
+          t.tabIndex = i === snap.activeIndex ? 0 : -1;
+          t.classList.toggle("is-active", i === snap.shownIndex);
+        });
+      };
+      const c = controllers.createTabBarController(
+        { root: wrap, bar, barGlow, track, thumb, tabs, loupe, loupeGlow, ghostBar: () => ghostBar },
+        s,
+        null,
+        {
+          items,
+          value,
+          onChange(next) {
+            value = next;
+            c.update({ value: next });
+            paint(c.getDiagnostics());
+          },
+        },
+      );
+      syncGhost(c.getDiagnostics().useContentPath);
+      paint(c.getDiagnostics());
+      const forward = (type, fn) => track.addEventListener(type, fn);
+      forward("pointerdown", (e) => c.pointerDown(e));
+      forward("pointermove", (e) => c.pointerMove(e));
+      forward("pointerup", (e) => c.pointerUp(e));
+      forward("pointercancel", (e) => c.pointerCancel(e));
+      forward("keydown", (e) => c.keyDown(e));
+      tabs.forEach((t, i) => t.addEventListener("click", () => c.tabClick(i)));
+      await frames(3);
+      if (s.getDiagnostics().tier !== "html-in-canvas" && chrome.parentNode === canvas) stageEl.append(chrome);
+      // No stage subscription yet (F-2): a vanilla host passes the stage's settled tier down.
+      c.update({});
+      syncGhost(c.getDiagnostics().useContentPath);
+      c.update({});
+      paint(c.getDiagnostics());
+      await frames(3);
+      mounted ??= {
+        snapshot: window.__lgwLeaks(),
+        diag: { tier: s.getDiagnostics().tier, contentPath: c.getDiagnostics().useContentPath },
+      };
+      await dragTabBar(track);
       c.destroy();
       s.destroy();
       stageEl.remove();
@@ -735,6 +1063,7 @@ async function runMode({ mode, engine, cycles }) {
     await frames(3);
     mounted ??= { snapshot: window.__lgwLeaks(), diag: null };
     if (mode === "react-switch") await dragSwitch(container.querySelector(".lgw-switch"));
+    if (mode === "react-tabbar") await dragTabBar(container.querySelector(".lgw-tabbar__track"));
     if (mode === "react-button") await pressButton(container.querySelector(".lgw-button"));
     if (idle) {
       await new Promise((r) => setTimeout(r, 500));
@@ -794,6 +1123,14 @@ const modes = [
   // tier. Each cycle presses, drags past the middle and releases, then unmounts mid-spring.
   ...STAGE_ENGINES.map((engine) => ({ mode: "react-switch", engine })),
   ...(hasSwitchController ? STAGE_ENGINES.map((engine) => ({ mode: "switch-controller", engine })) : []),
+  // Tab bar (F-1.8): GlassStage + GlassTabBar (react-tabbar above, plus the two engines it lacked),
+  // and the vanilla stage + createTabBarController, per tier. Each cycle presses the first tab,
+  // scrubs onto the second and releases, then unmounts mid-spring.
+  ...["html-in-canvas", "gpu-scene"].map((engine) => ({ mode: "react-tabbar", engine })),
+  ...(hasControllers &&
+  readFileSync(path.join(pkgRoot, "dist/controllers/index.js"), "utf8").includes("createTabBarController")
+    ? STAGE_ENGINES.map((engine) => ({ mode: "tabbar-controller", engine }))
+    : []),
   // Button (F-1.7): GlassStage + GlassContainer with two GlassButtons, and the vanilla stage +
   // container + createButtonController, per tier. Each cycle presses, pulls and releases, then
   // unmounts during a second, held press.
@@ -806,6 +1143,11 @@ const modes = [
   // html-in-canvas are Tier 0 (HicStage); WebKit and Firefox resolve them to Tier 2.
   ...STAGE_ENGINES.map((engine) => ({ mode: "react-stage", engine })),
   ...(hasStageController ? STAGE_ENGINES.map((engine) => ({ mode: "stage-controller", engine })) : []),
+  // Orb (F-1.6): GlassStage + GlassContainer with GlassTabBar and GlassOrb, and the vanilla stage +
+  // container + surface + createOrbController, per tier. Each cycle presses, pulls, releases and
+  // clicks the orb (toggling merged), then unmounts mid-spring.
+  ...STAGE_ENGINES.map((engine) => ({ mode: "react-orb", engine })),
+  ...(hasOrbController ? STAGE_ENGINES.map((engine) => ({ mode: "orb-controller", engine })) : []),
 ];
 
 const launchers = {
@@ -861,6 +1203,21 @@ for (const engineName of engines) {
       );
       creationOk = newWorkers === 0 && newGl % cycles === 0;
       parity = `, contexts per cycle ${newGl / cycles} (React react-switch in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}, content path ${r.mounted.diag?.contentPath}`;
+    } else if (m.mode === "orb-controller") {
+      // Orb (F-1.6): as the container controllers, contexts per cycle must not pile up; no Worker.
+      const react = report.results.find(
+        (x) => x.engine === engineName && x.mode === "react-orb" && x.engineOption === m.engine,
+      );
+      creationOk = newWorkers === 0 && newGl % cycles === 0;
+      parity = `, contexts per cycle ${newGl / cycles} (React react-orb in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}, fused ${r.mounted.diag?.fused}`;
+    } else if (m.mode === "tabbar-controller") {
+      // As the switch: contexts per cycle may differ from React's on a Tier 0 fallback, but must
+      // not pile up; no Worker.
+      const react = report.results.find(
+        (x) => x.engine === engineName && x.mode === "react-tabbar" && x.engineOption === m.engine,
+      );
+      creationOk = newWorkers === 0 && newGl % cycles === 0;
+      parity = `, contexts per cycle ${newGl / cycles} (React react-tabbar in this run: ${react ? react.newGl / cycles : "n/a"}), tier ${r.mounted.diag?.tier}, content path ${r.mounted.diag?.contentPath}`;
     } else if (m.mode === "button-controller") {
       // As the container controllers: contexts per cycle may differ from React's on a Tier 0
       // fallback, but must not pile up; no Worker.

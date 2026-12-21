@@ -32,6 +32,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { chromium, firefox, webkit } from "playwright";
+import { waitForMirrorMode } from "./lib/wait-for-mirror-mode.mjs";
 
 const base = (process.env.BASE_URL ?? "http://127.0.0.1:3012").replace(/\/$/, "");
 const out = path.resolve(process.env.VERIFY_OUTPUT ?? "dist/verify-cross-browser");
@@ -1346,14 +1347,15 @@ async function verifyWorkerBootDeadlines(engineName, browser, url) {
       })
       .catch(() => {});
     const settledMs = Date.now() - t0;
-    await waitFrames(page, 12);
+    // The bar's mirror mode lands with the host's first renderBatch reply, an async round trip
+    // after "ready" (Firefox: 81-432 ms idle, more under load), so wait for it, don't sample it.
+    const { mode: barMode, modeWaitMs, modesSeen } = await waitForMirrorMode(page, { timeoutMs: 5000 });
     const meta = await page.evaluate(() => ({
       kind: window.__lgwRenderHost?.kind() ?? null,
       status: window.__lgwRenderHost?.status() ?? null,
-      barMode: document.querySelector(".lgw-tabbar")?.getAttribute("data-lgw-mirror-mode"),
     }));
     await ctx.close();
-    return { ...meta, settledMs, errors };
+    return { ...meta, barMode, modeWaitMs, modesSeen, settledMs, errors };
   };
   const plain = await run();
   if (plain.status === "unsupported") {

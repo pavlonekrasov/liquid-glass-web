@@ -115,6 +115,83 @@ test("GlassSwitch springs: vanilla motion matches motion/react on every switch s
   }
 });
 
+// F-1.6: every spring GlassOrb starts, with the exact options it passes: the touch glow and the
+// press squash (micro), the release pull (interactive, back to 0 / 1), and the merge flight (morph,
+// with the mid-flight velocity it hands over above 20 px/s), over its own ranges (offset -11 <-> 0,
+// squash 1 <-> pressScale, pull back to rest, glow 0 <-> 1).
+function orbSprings() {
+  const out = [];
+  const sets = [["default", resolveGlassMotion()]];
+  for (const preset of ["snappy", "smooth", "bouncy"]) sets.push([preset, resolveGlassMotion({ preset })]);
+  for (const [name, motion] of sets) {
+    const s = motion.springs;
+    out.push([`${name}.micro (orb glow, squash)`, s.micro, [[0, 1], [1, 0], [0.4, 0], [1, 0.945], [0.945, 1]]]);
+    out.push([`${name}.interactive (orb pull release)`, s.interactive, [[6.5, 0], [-4.2, 0], [1.06, 1], [0.95, 1]]]);
+    out.push([`${name}.morph (orb merge)`, s.morph, [[0, -11], [-11, 0], [-6, -20]]]);
+    for (const velocity of [-400, -21, 21, 400]) {
+      out.push([`${name}.morph + velocity ${velocity} (orb merge handoff)`, { ...s.morph, velocity }, [[-5.5, 0], [-5.5, -11]]]);
+    }
+  }
+  return out;
+}
+
+test("GlassOrb springs: vanilla motion matches motion/react on every orb spring (60 frames, max delta 0)", async () => {
+  const springs = orbSprings();
+  assert.equal(springs.length, 4 * (3 + 4), `sampled ${springs.length} orb springs`);
+  for (const [name, spring, ranges] of springs) {
+    for (const [from, to] of ranges) {
+      const a = await sampleCurve(vanilla.animate, spring, from, to);
+      const b = await sampleCurve(react.animate, spring, from, to);
+      assert.ok(a.length >= 2, `${name} produced frames`);
+      assert.equal(a.length, b.length, `${name} ${from}->${to}: same number of frames`);
+      const maxDelta = Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+      assert.equal(maxDelta, 0, `${name} ${from}->${to}: max delta ${maxDelta}`);
+    }
+  }
+});
+
+// F-1.8: every spring GlassTabBar starts, with the exact options it passes: the five presets it reads,
+// the tap flight and the momentum release with the incoming velocity it adds, over its own ranges
+// (loupe centre between tab centres 48..300 px, tab width 72..120 px, lift 0 <-> 1, press gain
+// 1 <-> 1.12, stretch back to 1, bar lean back to 0, the drag catch-up gap to 0, glow 0 <-> 1).
+function tabBarSprings() {
+  const out = [];
+  const sets = [["default", resolveGlassMotion()]];
+  for (const preset of ["snappy", "smooth", "bouncy"]) sets.push([preset, resolveGlassMotion({ preset })]);
+  for (const [name, motion] of sets) {
+    const s = motion.springs;
+    out.push([`${name}.micro (bar touch glow)`, s.micro, [[0, 1], [1, 0], [0.4, 0]]]);
+    out.push([`${name}.loupeLift (press, scrub lift)`, s.loupeLift, [[0, 1], [0.35, 1], [1, 1.12]]]);
+    out.push([`${name}.loupeSettle (settle from lift)`, s.loupeSettle, [[1, 0], [1.12, 1], [132, 216]]]);
+    out.push([
+      `${name}.snappy (centre, width, stretch, catch-up)`,
+      s.snappy,
+      [[48, 300], [216, 132], [84, 96], [1.06, 1], [0.97, 1], [-13, 0]],
+    ]);
+    out.push([`${name}.interactive (bar lean)`, s.interactive, [[3.2, 0], [-2.4, 0]]]);
+    for (const velocity of [-900, -120, 120, 900]) {
+      out.push([`${name}.snappy + velocity ${velocity} (tap flight)`, { ...s.snappy, velocity }, [[48, 300], [216, 132]]]);
+      out.push([`${name}.interactive + velocity ${velocity} (momentum release)`, { ...s.interactive, velocity }, [[260, 216], [140, 132], [300, 48]]]);
+    }
+  }
+  return out;
+}
+
+test("GlassTabBar springs: vanilla motion matches motion/react on every tab bar spring (60 frames, max delta 0)", async () => {
+  const springs = tabBarSprings();
+  assert.equal(springs.length, 4 * (5 + 8), `sampled ${springs.length} tab bar springs`);
+  for (const [name, spring, ranges] of springs) {
+    for (const [from, to] of ranges) {
+      const a = await sampleCurve(vanilla.animate, spring, from, to);
+      const b = await sampleCurve(react.animate, spring, from, to);
+      assert.ok(a.length >= 2, `${name} produced frames`);
+      assert.equal(a.length, b.length, `${name} ${from}->${to}: same number of frames`);
+      const maxDelta = Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+      assert.equal(maxDelta, 0, `${name} ${from}->${to}: max delta ${maxDelta}`);
+    }
+  }
+});
+
 // F-1.7: every spring GlassButton starts, with the exact options it passes: the touch glow and the
 // press scale on the micro spring, and the four pull channels back to rest on the interactive
 // spring, over its own ranges (glow 0 <-> 1, scale 1 <-> the size's press scale, pull back to 0/1).
