@@ -12,7 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, firefox, webkit } from "playwright";
 import { normalizeParityHtml, unwrapTransparentHosts } from "../packages/liquid-glass-web/tests/helpers/dom-parity.mjs";
-import { applyMediaEmulation, DEFAULT_WEBKIT_PATH, diffPngBuffers } from "./lib/pixel-parity.mjs";
+import { captureCroppedPng, DEFAULT_WEBKIT_PATH, diffPngBuffers } from "./lib/pixel-parity.mjs";
 import { startReactPrimitivesOracle } from "./lib/react-primitives-oracle.mjs";
 import { createPlaygroundServer } from "./serve-playground.mjs";
 
@@ -356,23 +356,19 @@ try {
             : []),
           { name: "prefers-contrast: more", media: { contrast: "more" } },
         ];
+        const parityEngine = engineName === "chrome" ? "chrome-srgb" : engineName;
+        const shots = [];
+        for (const mc of mediaCases) {
+          const opts = { engineName: parityEngine, dpr: 2, selector: ".lab-chrome-dock", pad: 0, settleMs: 800, media: mc.media };
+          const wc = await captureCroppedPng(browser, `${playground.url}/lab?engine=auto&backdrop=grid&parked=1`, opts);
+          const react = await captureCroppedPng(browser, `${oracle.url}/lab?engine=auto&backdrop=grid&parked=1`, opts);
+          shots.push({ mc, wc: wc.png, react: react.png });
+        }
         const diffCtx = await browser.newContext({ viewport: { width: 320, height: 240 } });
         const diffPage = await diffCtx.newPage();
         try {
-          for (const mc of mediaCases) {
-            const shoot = async (url) => {
-              const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
-              const p = await ctx.newPage();
-              await applyMediaEmulation(p, engineName === "chrome" ? "chrome-srgb" : engineName, mc.media);
-              await p.goto(url, { waitUntil: "networkidle", timeout: timeoutMs });
-              await p.waitForTimeout(800);
-              const shot = await p.locator(".lab-chrome-dock").screenshot();
-              await ctx.close();
-              return shot;
-            };
-            const wcShot = await shoot(`${playground.url}/lab?engine=auto&backdrop=grid&parked=1`);
-            const reactShot = await shoot(`${oracle.url}/lab?engine=auto&backdrop=grid&parked=1`);
-            const diff = await diffPngBuffers(diffPage, wcShot, reactShot);
+          for (const { mc, wc, react } of shots) {
+            const diff = await diffPngBuffers(diffPage, wc, react);
             const ok = !diff.sizeMismatch && diff.maxDelta <= 4;
             check(
               engineName,
