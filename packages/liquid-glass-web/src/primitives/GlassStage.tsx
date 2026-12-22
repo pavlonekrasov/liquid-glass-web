@@ -99,6 +99,16 @@ function GlassStageRoot({
   const [, setFlushRequests] = useState(0);
   const requestFlush = useCallback(() => setFlushRequests((n) => n + 1), []);
 
+  const { sceneNodes, chromeNodes } = useMemo(() => {
+    const sNodes: ReactNode[] = [];
+    const cNodes: ReactNode[] = [];
+    for (const child of Children.toArray(children)) {
+      if (isChromeSlot(child)) cNodes.push(child);
+      else sNodes.push(child);
+    }
+    return { sceneNodes: sNodes, chromeNodes: cNodes };
+  }, [children]);
+
   // Every option, every render: one the caller leaves out means its default, not the last value.
   const input: StageControllerOptions = {
     variant,
@@ -115,6 +125,7 @@ function GlassStageRoot({
     sceneKey,
     layoutVersion,
     fullscreen,
+    hasScene: sceneNodes.length > 0,
     proMotion120Hz,
     onTierChange,
     onLegibilityChange,
@@ -153,16 +164,6 @@ function GlassStageRoot({
   useEffect(() => {
     stage.update(input);
   });
-
-  const { sceneNodes, chromeNodes } = useMemo(() => {
-    const sNodes: ReactNode[] = [];
-    const cNodes: ReactNode[] = [];
-    for (const child of Children.toArray(children)) {
-      if (isChromeSlot(child)) cNodes.push(child);
-      else sNodes.push(child);
-    }
-    return { sceneNodes: sNodes, chromeNodes: cNodes };
-  }, [children]);
 
   const ctxValue = useMemo<GlassStageContextValue>(
     () => ({

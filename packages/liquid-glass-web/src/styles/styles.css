@@ -1137,7 +1137,6 @@ button.lgw-slider__icon:focus-visible {
   width: 50%;
   border-radius: inherit;
   background-color: #0a84ff;
-  will-change: width;
 }
 
 .lgw-slider__thumb {

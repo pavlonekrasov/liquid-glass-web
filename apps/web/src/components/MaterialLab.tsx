@@ -12,6 +12,7 @@ import {
   type PointerEvent,
 } from "react";
 import { DialRoot, useDialKitController } from "dialkit";
+import "dialkit/styles.css";
 import {
   GLASS_MOTION_PRESETS,
   GLASS_VARIANTS,

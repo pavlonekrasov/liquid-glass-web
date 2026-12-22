@@ -4,7 +4,6 @@ import { GeistMono } from "geist/font/mono";
 import { GeistSerifRegular } from "geist/font/serif/regular";
 import { CHROMIUM_REFRACT_INIT_SCRIPT } from "@pavlonekrasov/liquid-glass-web/core";
 import "@pavlonekrasov/liquid-glass-web/styles.css";
-import "dialkit/styles.css";
 import { GITHUB_URL, NPM_URL, PACKAGE_VERSION, SITE_URL } from "@/lib/github";
 import { THEME_INIT_SCRIPT } from "@/lib/themeScript";
 import "./fonts/fallbacks.css";

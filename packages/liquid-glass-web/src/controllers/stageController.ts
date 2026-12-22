@@ -36,6 +36,8 @@ export interface StageControllerOptions extends GlassMaterialProps {
   readonly layoutVersion?: number;
   /** Fixed full-viewport stage (default true) or in-flow. */
   readonly fullscreen?: boolean;
+  /** False when the stage holds only chrome over the page (no scene children for Tier 0 to refract). */
+  readonly hasScene?: boolean;
   /**
    * Opt-in iOS / iPadOS ProMotion 120 Hz pacing while glass moves or scrolls (default false).
    * Ignored off iOS WebKit and under `prefers-reduced-motion: reduce`, and auto-sleeps at rest.
@@ -254,6 +256,7 @@ export function createStageController(
       onLegibilityChange,
     } = props;
     const engine = props.engine ?? "auto";
+    const hasScene = props.hasScene ?? true;
     const layoutVersion = props.layoutVersion ?? 0;
     const { capabilities, hicFailed, legibility, childConfigOverride, scrollLayoutTick } = state;
 
@@ -323,8 +326,11 @@ export function createStageController(
 
     const effectiveConfig = hasExplicitStageStyle ? stageConfig : (childConfigOverride ?? stageConfig);
 
-    const tier = memo(tierMemo, [engine, capabilities, hicFailed], () =>
-      resolveEngineTier(engine, capabilities, hicFailed),
+    // Chrome-only stages (no scene children) cannot refract the page through HTML-in-canvas; skip
+    // Tier 0 in auto mode so floating pills don't spin up a doomed WebGL2 context and 800 ms fallback.
+    const hicDisabled = hicFailed || (engine === "auto" && !hasScene);
+    const tier = memo(tierMemo, [engine, capabilities, hicDisabled], () =>
+      resolveEngineTier(engine, capabilities, hicDisabled),
     );
 
     const reportLegibility = memo(
