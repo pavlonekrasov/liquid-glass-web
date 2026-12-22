@@ -40,7 +40,8 @@ import {
   type GlassControllerScheduling,
   type GlassNodeSource,
 } from "./contract.ts";
-import { commitEffects, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
+import { commitEffects, createScheduler, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
+import { REDUCED_MOTION_STRENGTH, SVG_NS } from "./shared.ts";
 
 export interface LiquidGlassDiagnostics {
   readonly engine: "html-in-canvas" | "svg-backdrop" | "svg-content" | "frost";
@@ -75,12 +76,10 @@ export interface LiquidGlassOptions {
   readonly enabled?: boolean;
 }
 
-const SVG_NS = "http://www.w3.org/2000/svg";
 const LOUPE_SATURATE = 1.03;
 const LOUPE_BRIGHTNESS = 1.03;
 const LOUPE_RING_BUMP = 0.04;
 const LOUPE_RING_MAX = 0.2;
-const REDUCED_MOTION_STRENGTH = 0.5;
 const FILTER_PIPELINE_VERSION = 6;
 
 const GREY_X_PARTS: readonly Exclude<LensPart, "neutral" | "top" | "bottom">[] = [
@@ -694,9 +693,6 @@ export function createGlassController(
   const { idBase = `c${nextControllerSeq++}`, onDiagnostics, requestFlush, ...initial } = options ?? {};
   let input: GlassControllerOptions = { ...initial, config, svgHost };
   let destroyed = false;
-  let flushing = false;
-  let pending = false;
-  let microtaskQueued = false;
 
   // What the hook kept in useState. Setters bail out on Object.is, as React's do, and each commit
   // reads one snapshot of them, as a render does.
@@ -731,20 +727,11 @@ export function createGlassController(
   const disableEffect = effectSlot();
   const unmountEffect = effectSlot();
 
-  const invalidate = () => {
-    if (destroyed) return;
-    pending = true;
-    if (requestFlush) {
-      requestFlush();
-      return;
-    }
-    if (microtaskQueued) return;
-    microtaskQueued = true;
-    queueMicrotask(() => {
-      microtaskQueued = false;
-      if (pending) flush();
-    });
-  };
+  const { invalidate, flush } = createScheduler(
+    () => destroyed,
+    () => commit(),
+    requestFlush,
+  );
   const setReducedMotion = (next: boolean) => {
     if (Object.is(reducedMotionState, next)) return;
     reducedMotionState = next;
@@ -1421,21 +1408,6 @@ export function createGlassController(
         },
       ],
     ]);
-  }
-
-  function flush() {
-    if (destroyed) return;
-    if (flushing) {
-      invalidate();
-      return;
-    }
-    flushing = true;
-    pending = false;
-    try {
-      commit();
-    } finally {
-      flushing = false;
-    }
   }
 
   const controller: LiquidGlassController = {

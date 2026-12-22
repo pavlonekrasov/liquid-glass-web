@@ -13,3 +13,13 @@ export function nodeRef<T extends Element>(
     },
   };
 }
+
+/** Listens once for window `pointerup` / `pointercancel` and returns a cleanup callback. */
+export function bindPointerRelease(onRelease: () => void): () => void {
+  window.addEventListener("pointerup", onRelease, { once: true });
+  window.addEventListener("pointercancel", onRelease, { once: true });
+  return () => {
+    window.removeEventListener("pointerup", onRelease);
+    window.removeEventListener("pointercancel", onRelease);
+  };
+}

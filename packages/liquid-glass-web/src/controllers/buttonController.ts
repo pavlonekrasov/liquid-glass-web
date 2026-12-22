@@ -3,11 +3,10 @@ import { gelatinousPull, glassDeformationForSize } from "../core/motion.ts";
 import { resolveGlassConfig, type GlassMaterialProps, type ResolvedGlassConfig } from "../core/presets.ts";
 import { paintTouchGlow } from "../engines/touchGlow.ts";
 import type { ContainerController } from "./containerController.ts";
-import {
-  readNode,
-  type GlassController,
-  type GlassControllerScheduling,
-  type GlassNodeSource,
+import type {
+  GlassController,
+  GlassControllerScheduling,
+  GlassNodeSource,
 } from "./contract.ts";
 import {
   createGlassController,
@@ -15,7 +14,8 @@ import {
   type LiquidGlassController,
   type LiquidGlassDiagnostics,
 } from "./glassController.ts";
-import { commitEffects, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
+import { commitEffects, createScheduler, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
+import { bindPointerRelease, nodeRef } from "./shared.ts";
 import type { StageController } from "./stageController.ts";
 import { NO_CONTAINER_VIEW, readStageView, type ContainerView, type StageView } from "./views.ts";
 
@@ -115,18 +115,10 @@ export function createButtonController(
   const { instanceId: btnId = `lgwbtn${nextButtonSeq++}`, idBase, hostRenders = false, requestFlush } = hooks;
   let input: ButtonControllerOptions = options;
   let destroyed = false;
-  let flushing = false;
-  let pending = false;
-  let microtaskQueued = false;
 
-  const node = <T extends Element>(source: GlassNodeSource<T> | undefined) => ({
-    get current() {
-      return source === undefined ? null : readNode(source);
-    },
-  });
-  const btnRef = node(nodes.root);
-  const glowRef = node(nodes.glow);
-  const localSvgRef = node(nodes.localSvg);
+  const btnRef = nodeRef(nodes.root);
+  const glowRef = nodeRef(nodes.glow);
+  const localSvgRef = nodeRef(nodes.localSvg);
   // useLiquidGlass's svgHost: the stage's SVG host, or the button's own.
   const svgHost = () => (stageController ? stageController.svgHost : localSvgRef.current);
 
@@ -171,20 +163,16 @@ export function createButtonController(
   let glass: LiquidGlassController | null = null;
   let glassCreatedThisCommit = false;
 
-  const invalidate = () => {
-    if (destroyed) return;
-    pending = true;
-    if (requestFlush) {
-      requestFlush();
-      return;
-    }
-    if (microtaskQueued) return;
-    microtaskQueued = true;
-    queueMicrotask(() => {
-      microtaskQueued = false;
-      if (pending) flush();
-    });
-  };
+  const { invalidate, flush } = createScheduler(
+    () => destroyed,
+    () => {
+      if (!hostRenders) rendered = latest;
+      const derived = derive(input, rendered);
+      current = derived;
+      commit(derived);
+    },
+    requestFlush,
+  );
   const setPressed = (next: boolean) => {
     if (Object.is(latest.pressed, next)) return;
     latest = { ...latest, pressed: next };
@@ -487,7 +475,6 @@ export function createButtonController(
         glassUpdateEffect,
         null,
         () => {
-          // The commit that created the glass already committed these options (F-1.1 trap 1).
           if (glassCreatedThisCommit) {
             glassCreatedThisCommit = false;
             return;
@@ -580,25 +567,6 @@ export function createButtonController(
     ]);
   }
 
-  function flush() {
-    if (destroyed) return;
-    if (flushing) {
-      invalidate();
-      return;
-    }
-    flushing = true;
-    pending = false;
-    try {
-      // A rendering host already took the state in render(); everyone else renders here.
-      if (!hostRenders) rendered = latest;
-      const derived = derive(input, rendered);
-      current = derived;
-      commit(derived);
-    } finally {
-      flushing = false;
-    }
-  }
-
   /** The last render's callbacks and values, as the host's event handlers of that render had them. */
   const lastRender = () => current ?? derive(input, rendered);
 
@@ -648,13 +616,7 @@ export function createButtonController(
       setPressed(true);
       animateGlow(1);
       releaseCleanupRef.current?.();
-      const onUp = () => releasePress();
-      window.addEventListener("pointerup", onUp, { once: true });
-      window.addEventListener("pointercancel", onUp, { once: true });
-      releaseCleanupRef.current = () => {
-        window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onUp);
-      };
+      releaseCleanupRef.current = bindPointerRelease(() => releasePress());
     },
     pointerMove(e) {
       if (destroyed) return;

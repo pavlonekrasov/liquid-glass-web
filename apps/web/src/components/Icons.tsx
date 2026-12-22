@@ -253,26 +253,6 @@ export function CheckIcon({ size = 14, ...rest }: IconProps) {
   );
 }
 
-export function FileTextIcon({ size = 14, ...rest }: IconProps) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" {...rest}>
-      <path
-        d="M14 3.5H7.5A2.5 2.5 0 0 0 5 6v12a2.5 2.5 0 0 0 2.5 2.5h9A2.5 2.5 0 0 0 19 18V8.5L14 3.5Z"
-        stroke="currentColor"
-        strokeWidth="1.65"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M14 3.5V8.5H19M8.5 12.5h7M8.5 16h5"
-        stroke="currentColor"
-        strokeWidth="1.65"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
 /** Minimal optical bezel mark for the floating Liquid Glass header. */
 export function LensMarkIcon({ size = 16, ...rest }: IconProps) {
   return (

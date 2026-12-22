@@ -45,11 +45,10 @@ import {
 } from "../engines/backdropSampler.ts";
 import { paintTouchGlow } from "../engines/touchGlow.ts";
 import type { ContainerController } from "./containerController.ts";
-import {
-  readNode,
-  type GlassController,
-  type GlassControllerScheduling,
-  type GlassNodeSource,
+import type {
+  GlassController,
+  GlassControllerScheduling,
+  GlassNodeSource,
 } from "./contract.ts";
 import {
   createGlassController,
@@ -57,7 +56,8 @@ import {
   type LiquidGlassController,
   type LiquidGlassDiagnostics,
 } from "./glassController.ts";
-import { commitEffects, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
+import { commitEffects, createScheduler, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
+import { nodeRef } from "./shared.ts";
 import type { StageController } from "./stageController.ts";
 import { NO_CONTAINER_VIEW, NO_STAGE_VIEW, type ContainerView, type StageView } from "./views.ts";
 
@@ -264,24 +264,16 @@ export function createTabBarController(
   } = hooks;
   let input: TabBarControllerOptions = options;
   let destroyed = false;
-  let flushing = false;
-  let pending = false;
-  let microtaskQueued = false;
 
-  const node = <T extends Element>(source: GlassNodeSource<T> | undefined) => ({
-    get current() {
-      return source === undefined ? null : readNode(source);
-    },
-  });
-  const wrapRef = node(nodes.root);
-  const pillRef = node(nodes.bar);
-  const barGlowRef = node(nodes.barGlow);
-  const loupeRef = node(nodes.loupe);
-  const loupeGlowRef = node(nodes.loupeGlow);
-  const ghostBarRef = node(nodes.ghostBar);
-  const trackRef = node(nodes.track);
-  const restThumbRef = node(nodes.thumb);
-  const localSvgRef = node(nodes.localSvg);
+  const wrapRef = nodeRef(nodes.root);
+  const pillRef = nodeRef(nodes.bar);
+  const barGlowRef = nodeRef(nodes.barGlow);
+  const loupeRef = nodeRef(nodes.loupe);
+  const loupeGlowRef = nodeRef(nodes.loupeGlow);
+  const ghostBarRef = nodeRef(nodes.ghostBar);
+  const trackRef = nodeRef(nodes.track);
+  const restThumbRef = nodeRef(nodes.thumb);
+  const localSvgRef = nodeRef(nodes.localSvg);
   const tabRefs = {
     get current(): readonly (HTMLElement | null)[] {
       return typeof nodes.tabs === "function" ? nodes.tabs() : nodes.tabs;
@@ -414,20 +406,17 @@ export function createTabBarController(
   let loupeGlassCreatedThisCommit = false;
   const syncIndicatorsRef: { current: (instant: boolean) => void } = { current: () => {} };
 
-  const invalidate = () => {
-    if (destroyed) return;
-    pending = true;
-    if (requestFlush) {
-      requestFlush();
-      return;
-    }
-    if (microtaskQueued) return;
-    microtaskQueued = true;
-    queueMicrotask(() => {
-      microtaskQueued = false;
-      if (pending) flush();
-    });
-  };
+  const { invalidate, flush } = createScheduler(
+    () => destroyed,
+    () => {
+      if (!hostRenders) rendered = latest;
+      const derived = derive(input, rendered);
+      current = derived;
+      if (!hostRenders) commitLayout(derived);
+      commit(derived);
+    },
+    requestFlush,
+  );
   const setState = <K extends keyof TabBarState>(key: K, next: TabBarState[K]) => {
     if (Object.is(latest[key], next)) return;
     latest = { ...latest, [key]: next };
@@ -1397,7 +1386,6 @@ export function createTabBarController(
         barGlassUpdateEffect,
         null,
         () => {
-          // The commit that created the glass already committed these options (F-1.1 trap 1).
           if (barGlassCreatedThisCommit) {
             barGlassCreatedThisCommit = false;
             return;
@@ -1603,26 +1591,6 @@ export function createTabBarController(
         },
       ],
     ]);
-  }
-
-  function flush() {
-    if (destroyed) return;
-    if (flushing) {
-      invalidate();
-      return;
-    }
-    flushing = true;
-    pending = false;
-    try {
-      // A rendering host already took the state in render() and ran layout(); everyone else does both here.
-      if (!hostRenders) rendered = latest;
-      const derived = derive(input, rendered);
-      current = derived;
-      if (!hostRenders) commitLayout(derived);
-      commit(derived);
-    } finally {
-      flushing = false;
-    }
   }
 
   /** The last render's callbacks and values, as the host's event handlers of that render had them. */

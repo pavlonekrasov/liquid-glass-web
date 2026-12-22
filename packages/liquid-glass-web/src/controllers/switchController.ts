@@ -21,11 +21,10 @@ import {
   type ResolvedGlassConfig,
 } from "../core/presets.ts";
 import { paintTouchGlow } from "../engines/touchGlow.ts";
-import {
-  readNode,
-  type GlassController,
-  type GlassControllerScheduling,
-  type GlassNodeSource,
+import type {
+  GlassController,
+  GlassControllerScheduling,
+  GlassNodeSource,
 } from "./contract.ts";
 import {
   createGlassController,
@@ -33,7 +32,8 @@ import {
   type LiquidGlassController,
   type LiquidGlassDiagnostics,
 } from "./glassController.ts";
-import { commitEffects, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
+import { commitEffects, createScheduler, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
+import { nodeRef } from "./shared.ts";
 import type { StageController } from "./stageController.ts";
 import { readStageView, type StageView } from "./views.ts";
 
@@ -161,23 +161,15 @@ export function createSwitchController(
   const { instanceId = `lgwsw${nextSwitchSeq++}`, idBase, hostRenders = false, requestFlush } = hooks;
   let input: SwitchControllerOptions = options;
   let destroyed = false;
-  let flushing = false;
-  let pending = false;
-  let microtaskQueued = false;
 
-  const node = <T extends Element>(source: GlassNodeSource<T> | undefined) => ({
-    get current() {
-      return source === undefined ? null : readNode(source);
-    },
-  });
-  const wrapRef = node(nodes.root);
-  const loupeRef = node(nodes.loupe);
-  const loupeGlowRef = node(nodes.loupeGlow);
-  const thumbRef = node(nodes.thumb);
-  const trackFillRef = node(nodes.trackFill);
-  const ghostTrackRef = node(nodes.ghostTrack);
-  const ghostFillRef = node(nodes.ghostFill);
-  const localSvgRef = node(nodes.localSvg);
+  const wrapRef = nodeRef(nodes.root);
+  const loupeRef = nodeRef(nodes.loupe);
+  const loupeGlowRef = nodeRef(nodes.loupeGlow);
+  const thumbRef = nodeRef(nodes.thumb);
+  const trackFillRef = nodeRef(nodes.trackFill);
+  const ghostTrackRef = nodeRef(nodes.ghostTrack);
+  const ghostFillRef = nodeRef(nodes.ghostFill);
+  const localSvgRef = nodeRef(nodes.localSvg);
   // useLiquidGlass's svgHost: the stage's SVG host, or the switch's own.
   const svgHost = () => (stageController ? stageController.svgHost : localSvgRef.current);
 
@@ -239,20 +231,17 @@ export function createSwitchController(
   let glass: LiquidGlassController | null = null;
   let glassCreatedThisCommit = false;
 
-  const invalidate = () => {
-    if (destroyed) return;
-    pending = true;
-    if (requestFlush) {
-      requestFlush();
-      return;
-    }
-    if (microtaskQueued) return;
-    microtaskQueued = true;
-    queueMicrotask(() => {
-      microtaskQueued = false;
-      if (pending) flush();
-    });
-  };
+  const { invalidate, flush } = createScheduler(
+    () => destroyed,
+    () => {
+      if (!hostRenders) rendered = latest;
+      const derived = derive(input, rendered);
+      current = derived;
+      if (!hostRenders) commitLayout(derived);
+      commit(derived);
+    },
+    requestFlush,
+  );
   const setPressed = (next: boolean) => {
     if (Object.is(latest.pressed, next)) return;
     latest = { ...latest, pressed: next };
@@ -577,7 +566,6 @@ export function createSwitchController(
         glassUpdateEffect,
         null,
         () => {
-          // The commit that created the glass already committed these options (F-1.1 trap 1).
           if (glassCreatedThisCommit) {
             glassCreatedThisCommit = false;
             return;
@@ -791,26 +779,6 @@ export function createSwitchController(
         },
       ],
     ]);
-  }
-
-  function flush() {
-    if (destroyed) return;
-    if (flushing) {
-      invalidate();
-      return;
-    }
-    flushing = true;
-    pending = false;
-    try {
-      // A rendering host already took the state in render() and ran layout(); everyone else does both here.
-      if (!hostRenders) rendered = latest;
-      const derived = derive(input, rendered);
-      current = derived;
-      if (!hostRenders) commitLayout(derived);
-      commit(derived);
-    } finally {
-      flushing = false;
-    }
   }
 
   /** The last render's callbacks and values, as the host's event handlers of that render had them. */

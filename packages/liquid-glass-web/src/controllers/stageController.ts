@@ -23,7 +23,7 @@ import type {
   HicStageControllerOptions,
   HicStageNodes,
 } from "./hicStageController.ts";
-import { commitEffects, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
+import { commitEffects, createScheduler, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
 
 /** What `createStageController` takes, and what `update()` changes (GlassStage's props). */
 export interface StageControllerOptions extends GlassMaterialProps {
@@ -146,9 +146,6 @@ export function createStageController(
   const { svgHost, hic, hostRenders = false, requestFlush } = hooks;
   let input: StageControllerOptions = options;
   let destroyed = false;
-  let flushing = false;
-  let pending = false;
-  let microtaskQueued = false;
 
   const hicBridge = createHicGlassBridge();
   const morphMapRef: { current: Map<string, number> } = { current: new Map() };
@@ -189,20 +186,17 @@ export function createStageController(
   let hicCreatedThisCommit = false;
   let latestHicInput: HicStageControllerOptions | null = null;
 
-  const invalidate = () => {
-    if (destroyed) return;
-    pending = true;
-    if (requestFlush) {
-      requestFlush();
-      return;
-    }
-    if (microtaskQueued) return;
-    microtaskQueued = true;
-    queueMicrotask(() => {
-      microtaskQueued = false;
-      if (pending) flush();
-    });
-  };
+  const { invalidate, flush } = createScheduler(
+    () => destroyed,
+    () => {
+      if (!hostRenders) rendered = latest;
+      const state = rendered;
+      const view = derive(input, state);
+      committed = { view, state };
+      commit(input, view);
+    },
+    requestFlush,
+  );
   const setState = <K extends keyof StageState>(
     key: K,
     next: (prev: StageState[K]) => StageState[K],
@@ -552,26 +546,6 @@ export function createStageController(
         },
       ],
     ]);
-  }
-
-  function flush() {
-    if (destroyed) return;
-    if (flushing) {
-      invalidate();
-      return;
-    }
-    flushing = true;
-    pending = false;
-    try {
-      // A rendering host already took the state in render(); everyone else renders here.
-      if (!hostRenders) rendered = latest;
-      const state = rendered;
-      const view = derive(input, state);
-      committed = { view, state };
-      commit(input, view);
-    } finally {
-      flushing = false;
-    }
   }
 
   const disconnect = () => {

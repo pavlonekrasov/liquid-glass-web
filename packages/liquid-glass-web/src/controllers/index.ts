@@ -90,7 +90,6 @@ export {
   type TabBarSnapshot,
   type TabBarStageView,
 } from "./tabBarController.ts";
-// F-1.9 ScrollEdge: GlassScrollEdge's scroll tracking, with its stage passed in explicitly.
 export {
   createScrollEdgeController,
   type ScrollEdgeController,

@@ -1,73 +1,6 @@
 import type { ResolvedGlassTier } from "@pavlonekrasov/liquid-glass-web";
 import { GITHUB_URL, NPM_URL, PACKAGE_VERSION, SITE_URL } from "./github";
 
-export interface DocSectionLink {
-  readonly id: string;
-  readonly num: string;
-  readonly label: string;
-  readonly group: "Engine" | "Toolkit" | "Reference";
-  readonly note: string;
-}
-
-export const DOC_SECTIONS: readonly DocSectionLink[] = [
-  {
-    id: "overview",
-    num: "01",
-    label: "Overview",
-    group: "Engine",
-    note: "Live optics, motion, and adaptive contrast",
-  },
-  {
-    id: "install",
-    num: "02",
-    label: "Installation",
-    group: "Engine",
-    note: "Package setup, peer dependency, and agent skill",
-  },
-  {
-    id: "stage",
-    num: "03",
-    label: "Stage & Surface",
-    group: "Engine",
-    note: "GlassStage, GlassContainer, and GlassSurface",
-  },
-  {
-    id: "controls",
-    num: "04",
-    label: "Controls",
-    group: "Toolkit",
-    note: "Tab bar, orb, button, switch, slider, scroll edge",
-  },
-  {
-    id: "lab",
-    num: "05",
-    label: "Material Lab",
-    group: "Toolkit",
-    note: "Tune every optical slider live and export code",
-  },
-  {
-    id: "engines",
-    num: "06",
-    label: "How it renders",
-    group: "Reference",
-    note: "Automatic 4-tier rendering across every browser",
-  },
-  {
-    id: "api",
-    num: "07",
-    label: "Props & Defaults",
-    group: "Reference",
-    note: "Shared material props and motion presets",
-  },
-  {
-    id: "accessibility",
-    num: "08",
-    label: "Accessibility",
-    group: "Reference",
-    note: "WCAG AA contrast, keyboard navigation, and reduced motion",
-  },
-];
-
 export type PackageManagerId = "npm" | "pnpm" | "yarn" | "bun";
 
 export const INSTALL_COMMANDS: Record<PackageManagerId, string> = {
@@ -151,7 +84,7 @@ export function buildQuickStartSnippet(
   return { code: lines.join("\n"), highlightLines };
 }
 
-export interface ComponentEntry {
+interface ComponentEntry {
   readonly name: string;
   readonly layer: "Primitive" | "Control";
   readonly role: string;
@@ -307,7 +240,7 @@ export const MATERIAL_PROPS: readonly PropRow[] = [
   },
 ];
 
-export type TierCell = "used" | "fallback" | "no" | "asked";
+type TierCell = "used" | "fallback" | "no" | "asked";
 
 export const ENGINE_BROWSERS: readonly {
   readonly name: string;
@@ -363,7 +296,7 @@ export const ENGINE_TIERS: readonly {
   },
 ];
 
-export const VARIANT_GUIDE = [
+const VARIANT_GUIDE = [
   {
     id: "regular" as const,
     name: "Regular",
@@ -384,7 +317,7 @@ export const VARIANT_GUIDE = [
   },
 ];
 
-export const ACCESSIBILITY_PILLARS = [
+const ACCESSIBILITY_PILLARS = [
   {
     title: "Keyboard & semantics",
     body: "Controls are real HTML buttons, tabs, switches, and range inputs with roving focus and arrow-key navigation. Every target is at least 44 × 44 px.",

@@ -1,6 +1,7 @@
 import { clamp01 } from "../core/motion.ts";
-import { readNode, type GlassController, type GlassControllerScheduling, type GlassNodeSource } from "./contract.ts";
-import { commitEffects, effectSlot, teardownEffects } from "./runtime.ts";
+import type { GlassController, GlassControllerScheduling, GlassNodeSource } from "./contract.ts";
+import { commitEffects, createScheduler, effectSlot, teardownEffects } from "./runtime.ts";
+import { nodeRef } from "./shared.ts";
 import type { StageController } from "./stageController.ts";
 import { readStageView, type StageView } from "./views.ts";
 
@@ -86,15 +87,8 @@ export function createScrollEdgeController(
   const { hostRenders = false, requestFlush } = hooks;
   let input: ScrollEdgeControllerOptions = options;
   let destroyed = false;
-  let flushing = false;
-  let pending = false;
-  let microtaskQueued = false;
 
-  const edgeRef = {
-    get current() {
-      return readNode(nodes.root);
-    },
-  };
+  const edgeRef = nodeRef(nodes.root);
 
   // GlassScrollEdge's useState(alwaysVisible ? 1 : 0). The setter bails out like React's.
   let intensity = options.alwaysVisible ? 1 : 0;
@@ -104,20 +98,15 @@ export function createScrollEdgeController(
 
   const scrollEffect = effectSlot();
 
-  const invalidate = () => {
-    if (destroyed) return;
-    pending = true;
-    if (requestFlush) {
-      requestFlush();
-      return;
-    }
-    if (microtaskQueued) return;
-    microtaskQueued = true;
-    queueMicrotask(() => {
-      microtaskQueued = false;
-      if (pending) flush();
-    });
-  };
+  const { invalidate, flush } = createScheduler(
+    () => destroyed,
+    () => {
+      const derived = derive(input);
+      commit(derived);
+      if (!hostRenders) paint(derived);
+    },
+    requestFlush,
+  );
   const setIntensity = (next: number | ((prev: number) => number)) => {
     const value = typeof next === "function" ? next(intensity) : next;
     if (Object.is(intensity, value)) return;
@@ -237,23 +226,6 @@ export function createScrollEdgeController(
     el.style.height = `${s.height}px`;
     el.style.setProperty("--lgw-edge-tint", s.tintColor);
     el.style.setProperty("--lgw-edge-opacity", s.opacity);
-  }
-
-  function flush() {
-    if (destroyed) return;
-    if (flushing) {
-      invalidate();
-      return;
-    }
-    flushing = true;
-    pending = false;
-    try {
-      const derived = derive(input);
-      commit(derived);
-      if (!hostRenders) paint(derived);
-    } finally {
-      flushing = false;
-    }
   }
 
   const disconnect = () => {

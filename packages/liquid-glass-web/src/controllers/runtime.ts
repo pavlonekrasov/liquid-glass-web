@@ -1,13 +1,4 @@
-/* ===========================================================================
-   Effect bookkeeping for L2 controllers.
-
-   The controllers are the bodies of the old React hooks, moved. To keep their timing and their
-   no-op guarantees identical, they keep the hooks' shape: a "render" step derives values from the
-   inputs and internal state, then a "commit" step runs effects whose dependency list changed. The
-   rules are React's: dependencies compare with `Object.is`, every changed effect's cleanup runs
-   before any changed effect's body, bodies run in declaration order, and teardown runs cleanups in
-   declaration order. Nothing here touches the DOM.
-   =========================================================================== */
+/* Effect, memo, and flush scheduler primitives for L2 controllers (no DOM). */
 
 export type EffectCleanup = void | (() => void);
 
@@ -78,4 +69,47 @@ export function memo<T>(slot: MemoSlot<T>, deps: readonly unknown[], factory: ()
     slot.deps = deps;
   }
   return slot.value as T;
+}
+
+/** Coalesces internal state updates into a host flush or a single microtask, with re-entrancy guard. */
+export function createScheduler(
+  isDestroyed: () => boolean,
+  runFlush: () => void,
+  requestFlush?: () => void,
+): { readonly invalidate: () => void; readonly flush: () => void } {
+  let flushing = false;
+  let pending = false;
+  let microtaskQueued = false;
+
+  const invalidate = () => {
+    if (isDestroyed()) return;
+    pending = true;
+    if (requestFlush) {
+      requestFlush();
+      return;
+    }
+    if (microtaskQueued) return;
+    microtaskQueued = true;
+    queueMicrotask(() => {
+      microtaskQueued = false;
+      if (pending) flush();
+    });
+  };
+
+  const flush = () => {
+    if (isDestroyed()) return;
+    if (flushing) {
+      invalidate();
+      return;
+    }
+    flushing = true;
+    pending = false;
+    try {
+      runFlush();
+    } finally {
+      flushing = false;
+    }
+  };
+
+  return { invalidate, flush };
 }
