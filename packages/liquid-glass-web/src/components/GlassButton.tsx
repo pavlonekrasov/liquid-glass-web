@@ -16,9 +16,12 @@ import {
   type ButtonControllerOptions,
 } from "../controllers/buttonController.ts";
 import type { GlassMaterialProps } from "../core/presets.ts";
-import { useGlassContainer, useGlassStage } from "../primitives/context.tsx";
-import { useContainerController } from "../primitives/containerControllerContext.ts";
-import { useStageController } from "../primitives/stageControllerContext.ts";
+import {
+  useContainerController,
+  useGlassContainer,
+  useGlassStage,
+  useStageController,
+} from "../primitives/context.tsx";
 import { hasIcon, iconSlotContent, type GlassAccessibleName, type GlassIconInput } from "./iconSlot.ts";
 
 export type GlassButtonSize = "sm" | "md" | "lg";

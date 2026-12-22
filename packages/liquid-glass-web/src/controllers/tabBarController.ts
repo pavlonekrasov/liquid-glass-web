@@ -43,7 +43,6 @@ import {
   sampleBackdropBehind,
   type MeteredBackdrop,
 } from "../engines/backdropSampler.ts";
-import { paintTouchGlow } from "../engines/touchGlow.ts";
 import type { ContainerController } from "./containerController.ts";
 import type {
   GlassController,
@@ -57,7 +56,7 @@ import {
   type LiquidGlassDiagnostics,
 } from "./glassController.ts";
 import { commitEffects, createScheduler, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
-import { nodeRef } from "./shared.ts";
+import { nodeRef, paintTouchGlow } from "./shared.ts";
 import type { StageController } from "./stageController.ts";
 import { NO_CONTAINER_VIEW, NO_STAGE_VIEW, type ContainerView, type StageView } from "./views.ts";
 

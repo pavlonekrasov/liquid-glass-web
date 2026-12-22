@@ -13,9 +13,12 @@ import {
 } from "react";
 import { createOrbController, type OrbControllerOptions } from "../controllers/orbController.ts";
 import type { GlassMaterialProps } from "../core/presets.ts";
-import { useGlassContainer, useGlassStage } from "../primitives/context.tsx";
-import { useContainerController } from "../primitives/containerControllerContext.ts";
-import { useStageController } from "../primitives/stageControllerContext.ts";
+import {
+  useContainerController,
+  useGlassContainer,
+  useGlassStage,
+  useStageController,
+} from "../primitives/context.tsx";
 import { hasIcon, iconSlotContent, type GlassAccessibleName, type GlassIconInput } from "./iconSlot.ts";
 
 export type GlassOrbSize = "sm" | "md" | "lg";

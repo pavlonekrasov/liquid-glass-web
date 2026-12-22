@@ -6,7 +6,6 @@ import {
   velocityStretch,
 } from "../core/motion.ts";
 import { resolveGlassConfig, type GlassMaterialProps, type ResolvedGlassConfig } from "../core/presets.ts";
-import { paintTouchGlow } from "../engines/touchGlow.ts";
 import type { ContainerController } from "./containerController.ts";
 import type {
   GlassController,
@@ -20,7 +19,7 @@ import {
   type LiquidGlassDiagnostics,
 } from "./glassController.ts";
 import { commitEffects, createScheduler, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
-import { bindPointerRelease, nodeRef } from "./shared.ts";
+import { bindPointerRelease, nodeRef, paintTouchGlow } from "./shared.ts";
 import type { StageController } from "./stageController.ts";
 import { NO_CONTAINER_VIEW, readStageView, type ContainerView, type StageView } from "./views.ts";
 

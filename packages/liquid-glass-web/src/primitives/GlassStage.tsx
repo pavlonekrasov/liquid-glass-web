@@ -20,8 +20,12 @@ import {
 import type { AdaptiveLegibilityResult } from "../core/legibility.ts";
 import type { GlassMaterialProps } from "../core/presets.ts";
 import type { ResolvedGlassTier } from "../engines/capabilities.ts";
-import { GlassStageContext, type GlassStageContextValue } from "./context.tsx";
-import { GlassStageBaseConfigContext, GlassStageControllerContext } from "./stageControllerContext.ts";
+import {
+  GlassStageBaseConfigContext,
+  GlassStageContext,
+  GlassStageControllerContext,
+  type GlassStageContextValue,
+} from "./context.tsx";
 
 const LazyHicStage = lazy(() =>
   import("../engines/HicStage.tsx").then((m) => ({ default: m.HicStage })),

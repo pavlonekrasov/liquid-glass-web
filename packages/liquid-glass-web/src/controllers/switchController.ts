@@ -20,7 +20,6 @@ import {
   type GlassMaterialProps,
   type ResolvedGlassConfig,
 } from "../core/presets.ts";
-import { paintTouchGlow } from "../engines/touchGlow.ts";
 import type {
   GlassController,
   GlassControllerScheduling,
@@ -33,7 +32,7 @@ import {
   type LiquidGlassDiagnostics,
 } from "./glassController.ts";
 import { commitEffects, createScheduler, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
-import { nodeRef } from "./shared.ts";
+import { nodeRef, paintTouchGlow } from "./shared.ts";
 import type { StageController } from "./stageController.ts";
 import { readStageView, type StageView } from "./views.ts";
 

@@ -14,9 +14,12 @@ import {
   type ContainerControllerOptions,
 } from "../controllers/containerController.ts";
 import { GLASS_PHYSICS } from "../core/motion.ts";
-import { GlassContainerContext, useGlassStage } from "./context.tsx";
-import { GlassContainerControllerContext } from "./containerControllerContext.ts";
-import { useStageController } from "./stageControllerContext.ts";
+import {
+  GlassContainerContext,
+  GlassContainerControllerContext,
+  useGlassStage,
+  useStageController,
+} from "./context.tsx";
 
 export interface GlassContainerProps {
   /** Group name (e.g. "nav"). */

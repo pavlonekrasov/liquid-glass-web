@@ -14,8 +14,7 @@ import {
   type SwitchControllerOptions,
 } from "../controllers/switchController.ts";
 import type { GlassMaterialProps } from "../core/presets.ts";
-import { useGlassStage } from "../primitives/context.tsx";
-import { useStageController } from "../primitives/stageControllerContext.ts";
+import { useGlassStage, useStageController } from "../primitives/context.tsx";
 import { hasIcon, iconSlotContent, type GlassIconInput } from "./iconSlot.ts";
 
 export interface GlassSwitchProps extends GlassMaterialProps {

@@ -32,8 +32,8 @@ import {
   type GlassMaterialProps,
   type ResolvedGlassConfig,
 } from "../core/presets.ts";
-import { paintTouchGlow } from "../engines/touchGlow.ts";
-import { useLiquidGlass } from "../engines/useLiquidGlass.ts";
+import { paintTouchGlow } from "../controllers/shared.ts";
+import { useLiquidGlass } from "../engines/hooks.ts";
 import { useGlassStage } from "../primitives/context.tsx";
 import { hasIcon, iconSlotContent, type GlassIconInput } from "./iconSlot.ts";
 

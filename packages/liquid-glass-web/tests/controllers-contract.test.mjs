@@ -154,8 +154,10 @@ test("no DOM or window at import time: built ./controllers imports in bare Node 
 });
 
 test("useLiquidGlass and useBackdropMirror are thin React callers of the L2 controllers", () => {
-  const hook = read("src/engines/useLiquidGlass.ts");
-  assert.match(hook, /createGlassController\(/, "useLiquidGlass creates a glass controller");
+  const hooks = read("src/engines/hooks.ts");
+  assert.match(hooks, /createGlassController\(/, "useLiquidGlass creates a glass controller");
+  assert.match(hooks, /createBackdropMirrorController\(/, "useBackdropMirror creates a mirror controller");
+  assert.doesNotMatch(hooks, /attachMirror\(/, "useBackdropMirror leaves attaching to the controller");
   for (const engineWork of [
     /new ResizeObserver/,
     /new MutationObserver/,
@@ -164,11 +166,8 @@ test("useLiquidGlass and useBackdropMirror are thin React callers of the L2 cont
     /LruCache/,
     /matchMedia/,
   ]) {
-    assert.doesNotMatch(hook, engineWork, `useLiquidGlass keeps no engine work (${engineWork})`);
+    assert.doesNotMatch(hooks, engineWork, `engines/hooks.ts keeps no engine work (${engineWork})`);
   }
-  const mirrorHook = read("src/engines/useBackdropMirror.ts");
-  assert.match(mirrorHook, /createBackdropMirrorController\(/, "useBackdropMirror creates a mirror controller");
-  assert.doesNotMatch(mirrorHook, /attachMirror\(/, "useBackdropMirror leaves attaching to the controller");
   assert.doesNotMatch(read("src/engines/backdropMirror.ts"), /from "react"/, "the mirror orchestrator is React-free");
 });
 

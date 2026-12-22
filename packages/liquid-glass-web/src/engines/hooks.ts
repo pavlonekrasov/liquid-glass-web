@@ -1,7 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
-import type { ResolvedGlassConfig } from "../core/presets.ts";
+import {
+  createBackdropMirrorController,
+  type BackdropMirrorController,
+} from "../controllers/backdropMirrorController.ts";
 import {
   createGlassController,
   type GlassControllerOptions,
@@ -9,10 +12,13 @@ import {
   type LiquidGlassDiagnostics,
   type LiquidGlassOptions,
 } from "../controllers/glassController.ts";
+import type { ResolvedGlassConfig } from "../core/presets.ts";
+import { getGlassTelemetry, type GlassTelemetryReport } from "../core/telemetry.ts";
+import type { BackdropMirrorOptics, BackdropMirrorState } from "./backdropMirror.ts";
 
 export type { LiquidGlassDiagnostics } from "../controllers/glassController.ts";
 
-// The public name stays an interface (declaration merging), with the controller's fields.
+// Keep public name as an interface (declaration merging) with the controller's fields.
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface UseLiquidGlassOptions extends LiquidGlassOptions {}
 
@@ -21,13 +27,7 @@ export interface UseLiquidGlassHandle {
   readonly setLiveScale: (multiplier: number) => void;
 }
 
-/**
- * Bakes the lighting, tint and refraction filters for Tier 1 and Tier 2. Does nothing on Tier 0.
- * A React caller of `createGlassController` (`./controllers`): the controller lives as long as the
- * component, and every commit hands it this render's options. When the controller's own state
- * changes (a resize, a media query, the mirror), it asks for a render, so the bake still runs in
- * React's effect phase, exactly when the hook's effects ran.
- */
+/** Bakes lighting, tint, and refraction filters for Tier 1 and Tier 2 via `createGlassController`. */
 export function useLiquidGlass(
   elRef: RefObject<HTMLElement | null>,
   svgHostRef: RefObject<SVGSVGElement | null>,
@@ -41,7 +41,6 @@ export function useLiquidGlass(
   const svgHost = useMemo(() => () => svgHostRef.current, [svgHostRef]);
   const controllerRef = useRef<LiquidGlassController | null>(null);
 
-  // Every option, every render: one the caller leaves out means its default, not the last value.
   const input: GlassControllerOptions = {
     config,
     svgHost,
@@ -57,9 +56,6 @@ export function useLiquidGlass(
   };
   const inputRef = useRef(input);
   inputRef.current = input;
-  // The commit that creates the controller has already committed this render's options. What
-  // the controller measures while it starts (its size, the media queries) is the hook's next
-  // render, so the first bake still lands one commit later, as the hook's own effects did.
   const createdThisCommitRef = useRef(false);
 
   useEffect(() => {
@@ -91,4 +87,59 @@ export function useLiquidGlass(
   }, []);
 
   return { diag, setLiveScale };
+}
+
+/** Drives Tier 2 GPU scene/backdrop refraction (`svg-content`) via `createBackdropMirrorController`. */
+export function useBackdropMirror(
+  elRef: RefObject<HTMLElement | null>,
+  eligible: boolean,
+  optics: BackdropMirrorOptics,
+  allowOnChromium = false,
+): BackdropMirrorState {
+  const [state, setState] = useState<BackdropMirrorState>({
+    active: false,
+    needsSvgFilter: false,
+  });
+  const controllerRef = useRef<BackdropMirrorController | null>(null);
+  const inputRef = useRef({ eligible, optics, allowOnChromium });
+  inputRef.current = { eligible, optics, allowOnChromium };
+
+  useEffect(() => {
+    const controller = createBackdropMirrorController(() => elRef.current, inputRef.current, {
+      onState: setState,
+    });
+    controllerRef.current = controller;
+    return () => {
+      controller.destroy();
+      controllerRef.current = null;
+    };
+  }, [elRef]);
+
+  useEffect(() => {
+    controllerRef.current?.update({ eligible, optics, allowOnChromium });
+  });
+
+  return eligible ? state : { active: false, needsSvgFilter: false };
+}
+
+/** Subscribes to live rendering telemetry while at least one subscriber is mounted. */
+export function useGlassTelemetry(enabled = true): GlassTelemetryReport | null {
+  const [report, setReport] = useState<GlassTelemetryReport | null>(null);
+
+  useEffect(() => {
+    if (!enabled) {
+      setReport(null);
+      return;
+    }
+    const telemetry = getGlassTelemetry();
+    const prevEnabled = telemetry.enabled;
+    telemetry.setEnabled(true);
+    const unsubscribe = telemetry.subscribe(setReport);
+    return () => {
+      unsubscribe();
+      if (!prevEnabled) telemetry.setEnabled(false);
+    };
+  }, [enabled]);
+
+  return report;
 }

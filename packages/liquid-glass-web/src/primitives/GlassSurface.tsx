@@ -16,9 +16,12 @@ import {
 } from "../controllers/surfaceController.ts";
 import type { GlassMaterialProps } from "../core/presets.ts";
 import type { LiquidGlassDiagnostics } from "../controllers/glassController.ts";
-import { useGlassContainer, useGlassStage } from "./context.tsx";
-import { useContainerController } from "./containerControllerContext.ts";
-import { useStageController } from "./stageControllerContext.ts";
+import {
+  useContainerController,
+  useGlassContainer,
+  useGlassStage,
+  useStageController,
+} from "./context.tsx";
 
 export interface GlassSurfaceProps
   extends GlassMaterialProps,

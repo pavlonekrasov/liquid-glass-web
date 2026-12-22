@@ -1,6 +1,8 @@
 "use client";
 
 import { createContext, useContext, type RefObject } from "react";
+import type { ContainerController } from "../controllers/containerController.ts";
+import type { StageController } from "../controllers/stageController.ts";
 import type { AdaptiveLegibilityResult, LegibilityPolarity } from "../core/legibility.ts";
 import { DEFAULT_GLASS_CONFIG, type ResolvedGlassConfig } from "../core/presets.ts";
 import type { GlassCapabilities, ResolvedGlassTier } from "../engines/capabilities.ts";
@@ -73,4 +75,20 @@ export function useGlassStage(): GlassStageContextValue {
 
 export function useGlassContainer(): GlassContainerContextValue {
   return useContext(GlassContainerContext);
+}
+
+/** Internal L2 controller contexts (not exported from the package root). */
+export const GlassStageControllerContext = createContext<StageController | null>(null);
+export function useStageController(): StageController | null {
+  return useContext(GlassStageControllerContext);
+}
+
+export const GlassStageBaseConfigContext = createContext<ResolvedGlassConfig | null>(null);
+export function useStageBaseConfig(): ResolvedGlassConfig | null {
+  return useContext(GlassStageBaseConfigContext);
+}
+
+export const GlassContainerControllerContext = createContext<ContainerController | null>(null);
+export function useContainerController(): ContainerController | null {
+  return useContext(GlassContainerControllerContext);
 }

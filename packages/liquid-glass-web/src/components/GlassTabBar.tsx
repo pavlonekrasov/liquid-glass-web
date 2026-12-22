@@ -17,9 +17,13 @@ import {
 import type { AdaptiveLegibilityResult } from "../core/legibility.ts";
 import type { GlassActivePillStyle, GlassMaterialProps } from "../core/presets.ts";
 import type { LiquidGlassDiagnostics } from "../controllers/glassController.ts";
-import { useGlassContainer, useGlassStage } from "../primitives/context.tsx";
-import { useContainerController } from "../primitives/containerControllerContext.ts";
-import { useStageBaseConfig, useStageController } from "../primitives/stageControllerContext.ts";
+import {
+  useContainerController,
+  useGlassContainer,
+  useGlassStage,
+  useStageBaseConfig,
+  useStageController,
+} from "../primitives/context.tsx";
 import type { GlassIconDescriptor } from "../core/icon.ts";
 import { iconSlotContent } from "./iconSlot.ts";
 

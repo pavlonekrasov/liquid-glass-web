@@ -5,8 +5,7 @@ import {
   createScrollEdgeController,
   type ScrollEdgeControllerOptions,
 } from "../controllers/scrollEdgeController.ts";
-import { useGlassStage } from "../primitives/context.tsx";
-import { useStageController } from "../primitives/stageControllerContext.ts";
+import { useGlassStage, useStageController } from "../primitives/context.tsx";
 
 export interface GlassScrollEdgeProps {
   /** Edge the effect sits on (default "bottom"). */
