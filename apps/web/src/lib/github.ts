@@ -2,7 +2,7 @@ const GITHUB_REPO = "pavlonekrasov/liquid-glass-web";
 export const GITHUB_URL = `https://github.com/${GITHUB_REPO}`;
 export const NPM_URL = "https://www.npmjs.com/package/@pavlonekrasov/liquid-glass-web";
 export const SITE_URL = "https://liquidglass.pavlonekrasov.com";
-export const PACKAGE_VERSION = "2.0.0";
+export const PACKAGE_VERSION = "2.2.0";
 
 interface GitHubRepoResponse {
   stargazers_count?: unknown;
