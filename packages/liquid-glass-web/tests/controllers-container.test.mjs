@@ -230,6 +230,90 @@ test("container render(): the context keeps GlassContainer's identities; mergeRa
   host.remove();
 });
 
+test("container (React host, Chromium auto): skips commit-1 Tier 2 union mirror & WebGL2 until stage settles", async (t) => {
+  if (skipUnlessBuilt(t) || !hasContainer) return assert.ok(hasContainer, "createContainerController exists");
+  chromium();
+
+  // Mount a fresh rendering-host stage so commit 1 sees the SSR pre-capabilities state (tier="svg-content").
+  const h1 = div("lgw-stage");
+  const s1 = dom.document.createElementNS(SVG_NS, "svg");
+  s1.className = "lgw-svg-host";
+  h1.append(s1);
+  dom.document.body.append(h1);
+  const reactStage = controllers.createStageController(() => h1, { engine: "auto" }, {
+    svgHost: () => s1,
+    hostRenders: true,
+    requestFlush: () => {},
+  });
+  const stageView1 = reactStage.render({ engine: "auto" });
+  assert.equal(stageView1.tier, "svg-content", "commit 1 starts in SSR-safe svg-content before capabilities run");
+  assert.equal(stageView1.capabilities.chromiumSvgBackdrop, false);
+
+  const nodes = containerMarkup(h1);
+  const a = surfaceMarkup(nodes.container, LEFT);
+  const b = surfaceMarkup(nodes.container, RIGHT);
+  const before = dom.resources();
+
+  const container = controllers.createContainerController(
+    nodes,
+    reactStage,
+    { id: "nav", stageView: stageView1 },
+    { hostRenders: true },
+  );
+  const snap1 = container.render({ id: "nav", stageView: stageView1 });
+  assert.equal(snap1.enableCssUnion, true, "SSR/hydration markup keeps enableCssUnion true (zero hydration mismatch)");
+  const sa = controllers.createSurfaceController(
+    a.el,
+    reactStage,
+    container,
+    { stageView: stageView1, containerView: snap1.view },
+    { glow: a.glow, hostRenders: true, requestFlush: () => {} },
+  );
+  const sb = controllers.createSurfaceController(
+    b.el,
+    reactStage,
+    container,
+    { stageView: stageView1, containerView: snap1.view },
+    { glow: b.glow, hostRenders: true, requestFlush: () => {} },
+  );
+  try {
+    sa.render({ stageView: stageView1, containerView: snap1.view });
+    sb.render({ stageView: stageView1, containerView: snap1.view });
+    container.layout({ id: "nav", stageView: stageView1 });
+    sa.update({ stageView: stageView1, containerView: snap1.view });
+    sb.update({ stageView: stageView1, containerView: snap1.view });
+    container.update({ id: "nav", stageView: stageView1 });
+
+    assert.equal(container.getDiagnostics().fused, false, "commit 1 on Chromium auto must not fuse prematurely as Tier 2");
+    assert.equal(nodes.container.hasAttribute("data-lgw-union"), false);
+    assert.equal(dom.resources().glContexts, before.glContexts, "0 WebGL2 contexts allocated during commit-1 Chromium hydration");
+    assert.equal(dom.resources().timeouts, before.timeouts, "0 settle timers scheduled during commit-1 Chromium hydration");
+
+    // Commit 2: parent GlassStage capabilities effect settles to Tier 1 (svg-backdrop).
+    reactStage.update({ engine: "auto" });
+    const stageView2 = reactStage.render({ engine: "auto" });
+    assert.equal(stageView2.tier, "svg-backdrop");
+    const snap2 = container.render({ id: "nav", stageView: stageView2 });
+    sa.render({ stageView: stageView2, containerView: snap2.view });
+    sb.render({ stageView: stageView2, containerView: snap2.view });
+    container.layout({ id: "nav", stageView: stageView2 });
+    sa.update({ stageView: stageView2, containerView: snap2.view });
+    sb.update({ stageView: stageView2, containerView: snap2.view });
+    container.update({ id: "nav", stageView: stageView2 });
+    await settleAll();
+
+    assert.equal(container.getDiagnostics().fused, true, "commit 2 fuses cleanly once Chromium tier settles to Tier 1");
+    assert.equal(container.getDiagnostics().displacement, "settled");
+    assert.equal(nodes.container.getAttribute("data-lgw-union"), "true");
+  } finally {
+    sb.destroy();
+    sa.destroy();
+    container.destroy();
+    reactStage.destroy();
+    h1.remove();
+  }
+});
+
 test("surface (React host): onDiagnostics sees a bake one commit after it lands; StrictMode re-runs effects", async (t) => {
   if (skipUnlessBuilt(t) || !hasContainer) return assert.ok(hasContainer, "createSurfaceController exists");
   chromium();

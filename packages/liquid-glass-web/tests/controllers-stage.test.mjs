@@ -6,7 +6,7 @@
 //    host's first update(). disconnect() + update() re-runs every effect with state kept (StrictMode).
 //  - G-F3 at unit level: 100 create/destroy cycles leave every counted resource at its baseline.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -370,6 +370,202 @@ test("createHicStageController: config, sceneKey and continuousScene drive the b
   hic.destroy();
   assert.equal(dom.resources().rafHandles, before.rafHandles, "destroy() cancels the loop");
   host.remove();
+});
+
+test("createHicStageController verifies uploaded textures asynchronously via PBO + fenceSync (0 sync readPixels stalls, 0 leaks)", async (t) => {
+  if (skipUnlessBuilt(t)) return;
+  chromium();
+  const { host } = stageHost();
+  const nodes = hicNodes(host);
+  nodes.canvas.box = { x: 0, y: 0, width: 320, height: 180, radius: 0 };
+  nodes.chrome.innerText = "Home";
+
+  const stats = {
+    syncReadPixels: 0,
+    pboReadPixels: 0,
+    fencesCreated: 0,
+    fencesDeleted: 0,
+    buffersCreated: 0,
+    buffersDeleted: 0,
+    draws: 0,
+  };
+  let fenceSignaled = false;
+  let boundPackBuffer = null;
+
+  const gl = {
+    RGBA8: 0x8058,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    LINEAR: 0x2601,
+    NEAREST: 0x2600,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE0: 0x84c0,
+    TEXTURE1: 0x84c1,
+    TEXTURE2: 0x84c2,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    CLAMP_TO_EDGE: 0x812f,
+    FRAMEBUFFER: 0x8d40,
+    COLOR_ATTACHMENT0: 0x8ce0,
+    FRAMEBUFFER_COMPLETE: 0x8cd5,
+    PIXEL_PACK_BUFFER: 0x88eb,
+    STREAM_READ: 0x88e1,
+    SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
+    SYNC_STATUS: 0x9114,
+    SIGNALED: 0x9119,
+    UNSIGNALED: 0x9118,
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    TRIANGLES: 0x0004,
+    COLOR_BUFFER_BIT: 0x4000,
+    NO_ERROR: 0,
+    UNPACK_FLIP_Y_WEBGL: 0x9240,
+    UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
+    isContextLost: () => false,
+    getError: () => 0,
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    deleteShader: () => {},
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    deleteProgram: () => {},
+    getUniformLocation: () => ({}),
+    createVertexArray: () => ({}),
+    bindVertexArray: () => {},
+    deleteVertexArray: () => {},
+    createTexture: () => ({}),
+    bindTexture: () => {},
+    texParameteri: () => {},
+    texImage2D: () => {},
+    deleteTexture: () => {},
+    createFramebuffer: () => ({}),
+    bindFramebuffer: () => {},
+    framebufferTexture2D: () => {},
+    checkFramebufferStatus: () => 0x8cd5,
+    deleteFramebuffer: () => {},
+    createBuffer: () => {
+      stats.buffersCreated += 1;
+      return { id: stats.buffersCreated };
+    },
+    bindBuffer: (target, buf) => {
+      if (target === 0x88eb) boundPackBuffer = buf;
+    },
+    bufferData: () => {},
+    deleteBuffer: () => {
+      stats.buffersDeleted += 1;
+    },
+    pixelStorei: () => {},
+    texElementSubImage2D: () => {},
+    readPixels: (_x, _y, _w, _h, _fmt, _type, dst) => {
+      if (typeof dst === "number" && boundPackBuffer !== null) stats.pboReadPixels += 1;
+      else stats.syncReadPixels += 1;
+    },
+    fenceSync: () => {
+      stats.fencesCreated += 1;
+      return { id: stats.fencesCreated };
+    },
+    flush: () => {},
+    getSyncParameter: () => (fenceSignaled ? 0x9119 : 0x9118),
+    deleteSync: () => {
+      stats.fencesDeleted += 1;
+    },
+    getBufferSubData: (_target, _offset, dst) => {
+      dst.fill(200);
+    },
+    viewport: () => {},
+    useProgram: () => {},
+    activeTexture: () => {},
+    uniform1i: () => {},
+    uniform1f: () => {},
+    uniform2f: () => {},
+    uniform2iv: () => {},
+    uniform3f: () => {},
+    uniform4f: () => {},
+    uniform4fv: () => {},
+    uniform1fv: () => {},
+    drawArrays: () => {
+      stats.draws += 1;
+    },
+    clearColor: () => {},
+    clear: () => {},
+    disable: () => {},
+    enable: () => {},
+    blendFunc: () => {},
+  };
+
+  nodes.canvas.getContext = (type) => (type === "webgl2" ? gl : null);
+  nodes.canvas.requestPaint = () => {};
+  nodes.canvas.updateElementGeometry = () => {};
+  nodes.canvas.getElementImageDefaultSize = () => ({ width: 320, height: 180 });
+
+  const bridge = {
+    legibility: { adaptiveA11y: false, fgDark: true, scrimRgb: [0, 0, 0], scrimAlpha: 0 },
+    getSurfaces: () => [{ cx: 160, cy: 90, w: 120, h: 48, radius: 24, morphGroup: 0, mergeK: 0, kind: "glass", applyScrim: false, tintAlpha: 0.1, pressScale: 1, touchX: 0, touchY: 0, touchGlow: 0 }],
+    getLoupes: () => [],
+    requestDraw: () => {},
+    requestPaint: () => {},
+    bind: () => () => {},
+  };
+
+  const before = dom.resources();
+  const stage = controllers.createStageController(host, { engine: "auto" }, { svgHost: host.children[0] });
+  const config = stage.getDiagnostics().config;
+  stage.destroy();
+
+  let fallbacks = 0;
+  const hic = controllers.createHicStageController(nodes, {
+    config,
+    bridge,
+    onFallbackNeeded: () => fallbacks++,
+  });
+  try {
+    nodes.canvas.onpaint({ changedElements: [] });
+
+    assert.equal(stats.syncReadPixels, 0, "texture verification must never perform synchronous gl.readPixels()");
+    assert.ok(stats.pboReadPixels > 0, "texture verification must pack pixels into PIXEL_PACK_BUFFER");
+    assert.equal(stats.fencesCreated, 1, "one fenceSync tracks both scene and chrome probe readbacks");
+    assert.equal(stats.draws, 0, "do not draw before the async texture fence signals");
+
+    // Still unsignaled on frame 1 -> still waiting cleanly.
+    dom.frames(1);
+    assert.equal(stats.draws, 0);
+
+    // Fence signals -> draws immediately and releases probe sync + buffers.
+    fenceSignaled = true;
+    dom.frames(1);
+    assert.ok(stats.draws >= 1, "draws once the async texture probe confirms populated textures");
+    assert.equal(stats.fencesDeleted, stats.fencesCreated, "probe fenceSync is deleted after collection");
+    assert.equal(stats.buffersDeleted, stats.buffersCreated, "one-time probe PBOs are deleted after verification");
+    assert.equal(fallbacks, 0);
+  } finally {
+    hic.destroy();
+    host.remove();
+  }
+  assert.equal(dom.resources().rafHandles, before.rafHandles, "no rAF leaked after destroy");
+  assert.equal(dom.resources().timeouts, before.timeouts, "no watchdog timeout leaked after destroy");
+});
+
+test("Tier 0 HicStage and hicStageController are lazy-loaded, not statically imported by GlassStage or stageController", () => {
+  const stageComp = readFileSync(path.join(pkgRoot, "src/primitives/GlassStage.tsx"), "utf8");
+  const stageCtrl = readFileSync(path.join(pkgRoot, "src/controllers/stageController.ts"), "utf8");
+  assert.doesNotMatch(
+    stageComp,
+    /^import\s+\{[^}]*\bHicStage\b[^}]*\}\s+from/m,
+    "GlassStage.tsx should lazy-load HicStage so non-Tier-0 browsers never download Tier 0 GLSL/WebGL2",
+  );
+  assert.doesNotMatch(
+    stageCtrl,
+    /^import\s+\{[^}]*\bcreateHicStageController\b[^}]*\}\s+from/m,
+    "stageController.ts should lazy-load createHicStageController on demand instead of statically bundling it",
+  );
 });
 
 const MODES = [
