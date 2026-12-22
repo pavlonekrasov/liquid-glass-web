@@ -1,14 +1,6 @@
 /**
- * Where Tier 2 GPU work runs. The mirror orchestrator (`backdropMirror.ts`) and the GPU scene's DOM
- * half (`gpuScene.ts`) stay on the main thread and reach everything that touches the lens context
- * or a mirror's canvas through a `RenderHost`: the lens pass, the GPU scene's GL side
- * (`SceneGpuPort`), and the mirror canvases themselves (surfaces), including clears and the SVG
- * fallback's blits. Calls carry ids, numbers, typed arrays and bitmap sources only.
- *
- * `LocalRenderHost` runs that work in the realm that calls it: on the main thread, or inside the
- * render worker (`worker/renderWorker.ts`), where `WorkerRenderHost` (`workerHost.ts`) forwards the
- * same calls. Outcomes come back through a callback, which the local host calls before it returns,
- * so on the main thread the orchestrator behaves exactly as when it called the lens renderer itself.
+ * Tier 2 GPU execution boundary (`LocalRenderHost` on main thread or inside `renderWorker.ts`,
+ * forwarded by `WorkerRenderHost`). Carries only ids, typed arrays, and bitmap sources.
  */
 
 import type { UnionCapsule } from "../core/union.ts";
@@ -25,14 +17,7 @@ import {
   type LensSurfaceContext,
 } from "./lensWebgl.ts";
 
-/**
- * Inside a Gecko (Firefox) Web Worker, transferred OffscreenCanvas 2D contexts hit a one-time
- * 30-70 ms accelerated-surface promotion stall per mirror (~450 ms across 12 mirrors during
- * initial scroll). Using `bitmaprenderer` + one `glCanvas.transferToImageBitmap()` + parallel
- * `createImageBitmap` slices eliminates all promotion stalls (~7.2 ms/frame). WebKit's 2D copy
- * is GPU-to-GPU (~0.12 ms/frame) and supports `{ desynchronized: true }` for ProMotion 120 Hz,
- * so WebKit, Chromium, and main-thread hosts keep `"2d"`.
- */
+/** Gecko worker 2D contexts hit a 30-70 ms promotion stall per mirror; `bitmaprenderer` avoids it (~7.2 ms/frame). WebKit/Chromium keep `"2d"` (`desynchronized` ProMotion). */
 function shouldUseWorkerBitmapRenderer(): boolean {
   if (typeof document !== "undefined") return false;
   if (typeof OffscreenCanvas === "undefined" || typeof createImageBitmap !== "function") return false;

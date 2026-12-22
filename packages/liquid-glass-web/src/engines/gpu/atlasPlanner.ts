@@ -1,16 +1,6 @@
-/**
- * Where the Tier 2 GPU scene's bitmaps (text, gradients, icons, images, video frames) live:
- * a few RGBA8 atlas pages packed in shelves, so a whole scene draws with a handful of texture
- * binds. This is the pure bookkeeping half: no WebGL, so it is unit-tested in Node. `atlas.ts`
- * mirrors its pages as textures and executes its compaction plans on the GPU.
- *
- * Pages grow from 1024 to 2048 (never 4096) and share one hard 32 MiB budget (a mobile Safari
- * tab is killed well before desktop limits); there are no dedicated oversize pages (the capture
- * scales sources down to fit 2048); a page whose bitmaps were all released is dropped at once;
- * and compaction moves texels on the GPU instead of re-uploading retained bitmaps.
- */
+/** Pure-JS shelf packer for Tier 2 GPU scene bitmaps (1024->2048 pages, 32 MiB mobile Safari cap). */
 
-export const ATLAS_PAGE_SIZES = [1024, 2048] as const;
+const ATLAS_PAGE_SIZES = [1024, 2048] as const;
 export const ATLAS_BUDGET_BYTES = 32 * 1024 * 1024;
 /** Empty space between bitmaps, so linear filtering at an edge never reads a neighbour. */
 export const ATLAS_GAP = 1;
@@ -36,7 +26,7 @@ export interface Shelf {
   x: number;
 }
 
-export interface ShelfPage {
+interface ShelfPage {
   readonly width: number;
   readonly height: number;
   readonly shelves: Shelf[];

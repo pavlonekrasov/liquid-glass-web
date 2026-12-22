@@ -420,7 +420,7 @@ void main() {
 }
 `;
 
-export interface SharedLensRenderer {
+interface SharedLensRenderer {
   /** The shared context: the Tier 2 GPU scene paints mirror backdrops into it. */
   readonly gl: WebGL2RenderingContext;
   renderBatch: (jobs: readonly BatchLensJob[]) => LensRenderOutcome[];

@@ -150,11 +150,31 @@ test("enabled=false releases observers, listeners and the filter; enabled=true r
   assert.equal(svg.children.length, 0, "disabled glass has no filter");
   assert.equal(dom.resources().resizeTargets, before.resizeTargets, "and no ResizeObserver");
   assert.deepEqual(dom.resources().windowListeners, before.windowListeners, "and no resize listener");
-  assert.equal(el.style.getPropertyValue("--lgw-lens-url").length > 0, true, "baked styles stay, as before");
+  assert.equal(el.hasAttribute("data-lgw-lit"), false, "data-lgw-lit stripped on disable");
+  assert.equal(el.hasAttribute("data-lgw-lens"), false, "data-lgw-lens stripped on disable");
+  for (const prop of [
+    "--lgw-light-mask",
+    "--lgw-light-color",
+    "--lgw-light-inset",
+    "--lgw-body-mask",
+    "--lgw-body-color",
+    "--lgw-body-inset",
+    "--lgw-lens-url",
+    "--lgw-content-filter",
+    "--lgw-backdrop",
+    "--lgw-mirror-filter",
+    "--lgw-border-width",
+    "--lgw-edge-color",
+    "--lgw-shadow",
+  ]) {
+    assert.equal(el.style.getPropertyValue(prop), "", `${prop} stripped on disable`);
+  }
 
   controller.update({ enabled: true });
   assert.equal(diags.length, 2, "re-enabling bakes at once with the size it already knows");
   assert.equal(svg.children.length, 1);
+  assert.equal(el.getAttribute("data-lgw-lit"), "");
+  assert.ok(el.style.getPropertyValue("--lgw-lens-url").length > 0);
   controller.destroy();
   assert.deepEqual(dom.resources(), before);
 });

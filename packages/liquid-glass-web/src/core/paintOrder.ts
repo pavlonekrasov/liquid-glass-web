@@ -1,33 +1,19 @@
 /**
- * Paint order for the Tier 2 GPU scene, computed from a record tree without touching the DOM.
- *
- * Within a stacking context CSS paints: the context's own background, then descendants with a
- * negative z-index, then in-flow content in tree order, then positioned descendants with
- * z-index auto or 0 and those with a positive z-index, sorted by z-index then tree order. A
- * positioned element without a z-index is not a stacking context: its own positioned
- * descendants are sorted in the same list as it. Top-layer elements come after everything.
- *
- * The approximation: in-flow content is painted element by element (each box, then its
- * children), where CSS paints all block backgrounds of a context before its inline content.
- * That only differs when an in-flow box overlaps the text of an earlier one.
- *
- * Orders are floats. After a change, the drafts that keep their relative order keep their
- * number (a longest increasing subsequence of the previous orders) and the rest are spread
- * between their neighbours, so inserting one card into a feed does not renumber every card
- * after it (and so does not re-upload their instances).
+ * Pure CSS stacking-context paint order for the Tier 2 GPU scene. Uses LIS-preserved float orders
+ * so inserting a card doesn't renumber/re-upload every sibling after it.
  */
 
-export interface OrderDraft {
+interface OrderDraft {
   /** Paint order; NaN until assigned. */
   order: number;
 }
 
-export interface OrderText<D extends OrderDraft = OrderDraft> {
+interface OrderText<D extends OrderDraft = OrderDraft> {
   readonly kind: "text";
   readonly drafts: readonly D[];
 }
 
-export type OrderState = "drawn" | "hidden" | "culled";
+type OrderState = "drawn" | "hidden" | "culled";
 
 export interface OrderElement<D extends OrderDraft = OrderDraft> {
   readonly kind: "element";

@@ -1,17 +1,7 @@
 /**
- * The GL side of the Tier 2 GPU scene's atlas: one WebGL2 texture per page the `AtlasPlanner`
- * holds, bitmap uploads into their placements, and compactions (page-to-page texel copies).
- * Placement itself is the planner's (`GpuAtlas` on the main thread); this class only executes,
- * so it can run wherever the renderer's context lives (the main thread or a render worker).
- *
- * Compaction copies texels page to page with `blitFramebuffer` instead of re-uploading retained
- * sources.
- *
- * Alpha: every page holds premultiplied color (the item painter blends ONE, 1 - SRC_ALPHA).
- * Sources are uploaded with UNPACK_PREMULTIPLY_ALPHA_WEBGL. WebKit can still upload some canvas
- * sources with straight alpha regardless, which leaves a dark fringe around anti-aliased text;
- * the first upload probes for that (10% white reads back 26 premultiplied, 255 straight) and,
- * if so, premultiplies on the GPU as each bitmap is placed.
+ * WebGL2 atlas textures for the Tier 2 GPU scene (`blitFramebuffer` compaction; premultiplied RGBA8).
+ * Probes first upload for WebKit straight-alpha canvas bug (10% white = 26 premul vs 255 straight)
+ * and premultiplies on GPU when detected to prevent dark text fringes.
  */
 
 import { createProgram, type WebGLProgramHandle } from "../webgl.ts";

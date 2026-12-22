@@ -74,6 +74,8 @@ export interface SwitchControllerOptions extends GlassMaterialProps {
   readonly checked: boolean;
   /** Asked for the next state on a click, or on the release of a drag. */
   readonly onCheckedChange?: (next: boolean) => void;
+  /** Called when an enclosing `<form>` fires `reset` (used for uncontrolled `defaultChecked`). */
+  readonly onFormReset?: () => void;
   readonly disabled?: boolean;
   /** The stage as this render sees it (React: the `GlassStageContext` value). Default: the stage's last commit. */
   readonly stageView?: StageView;
@@ -226,6 +228,7 @@ export function createSwitchController(
   const hicListenEffect = effectSlot();
   const hicPaintEffect = effectSlot();
   const checkedEffect = effectSlot();
+  const formResetEffect = effectSlot();
   const unmountEffect = effectSlot();
   let glass: LiquidGlassController | null = null;
   let glassCreatedThisCommit = false;
@@ -257,6 +260,7 @@ export function createSwitchController(
     const {
       checked,
       onCheckedChange,
+      onFormReset,
       disabled = false,
       variant,
       shapeProfile,
@@ -497,6 +501,7 @@ export function createSwitchController(
     return {
       checked,
       onCheckedChange,
+      onFormReset,
       disabled,
       stage,
       pressed,
@@ -538,7 +543,7 @@ export function createSwitchController(
 
   /** GlassSwitch's effects (useLiquidGlass's two first), in its order, with its dependency lists. */
   function commit(derived: Derived) {
-    const { checked, stage, pressed, baseConfig, deform, glassInput, paint, stopAnims } = derived;
+    const { checked, onFormReset, stage, pressed, baseConfig, deform, glassInput, paint, stopAnims } = derived;
 
     commitEffects([
       // useLiquidGlass: the loupe's glass controller lives as long as the switch.
@@ -769,6 +774,18 @@ export function createSwitchController(
         },
       ],
       [
+        formResetEffect,
+        [onFormReset],
+        () => {
+          if (!onFormReset) return;
+          const form = wrapRef.current?.closest("form");
+          if (!form) return;
+          const handler = () => onFormReset();
+          form.addEventListener("reset", handler);
+          return () => form.removeEventListener("reset", handler);
+        },
+      ],
+      [
         unmountEffect,
         [stopAnims],
         () => () => {
@@ -823,6 +840,7 @@ export function createSwitchController(
       hicListenEffect,
       hicPaintEffect,
       checkedEffect,
+      formResetEffect,
       unmountEffect,
     ]);
     glassCreatedThisCommit = false;

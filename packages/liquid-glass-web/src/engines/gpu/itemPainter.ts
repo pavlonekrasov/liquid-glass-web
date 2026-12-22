@@ -12,7 +12,7 @@ import { startProgram, type WebGLProgramHandle } from "../webgl.ts";
 import { DataTexture, type GL, type Target } from "./gl.ts";
 
 /** Atlas page textures by index (`AtlasPages`). */
-export interface PageTextures {
+interface PageTextures {
   texture(page: number): WebGLTexture | null;
 }
 

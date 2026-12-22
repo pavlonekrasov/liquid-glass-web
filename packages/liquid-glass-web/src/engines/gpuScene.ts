@@ -1,22 +1,7 @@
 /**
- * Tier 2 GPU scene (Phase 2 of the approved GPU plan): one retained display list per
- * `<GlassStage>` scene, repainted on the GPU into each mirror's backdrop texture in the shared
- * lens WebGL2 context. The lens pass then samples that texture directly: no Canvas 2D repaint
- * and no texture upload per mirror per frame.
- *
- * Per frame, a stage does at most:
- * - read each captured scroller's scroll position (no DOM walk) and upload one offsets table;
- * - refresh playing video / canvas bitmaps in place;
- * - paint each dirty mirror's crop from the retained display list (instanced quads).
- * The DOM is walked (`SceneCapture.capture`) only when the capture epoch moves (mutations,
- * resize, pointer, loads, visibility: see backdropMirror.ts), when a sticky element's scroller
- * moved, or when scrolling nears the edge of the captured window.
- *
- * A mirror uses the Canvas 2D `scenePainter` instead when this path cannot reproduce what it
- * would: explicit `data-lgw-backdrop` media, glass inside its own scene, overlays stacked
- * between the scene and the glass, `mix-blend-mode`, or cross-origin pixels. It also does while
- * the item shader compiles on first use, so the first frame that shows glass doesn't wait for it,
- * and while a stage's first capture is still being spread over the tasks between frames.
+ * Tier 2 GPU scene: maintains one retained display list per `<GlassStage>` and paints dirty mirror
+ * crops on the GPU (scroller offsets only on scroll; falls back to Canvas 2D `scenePainter` for
+ * `data-lgw-backdrop`, intervening overlays, `mix-blend-mode`, cross-origin pixels, or first-capture warm-up).
  */
 
 import type { Box } from "../core/backdrop.ts";
@@ -34,7 +19,7 @@ export interface GpuBackdropTexture {
   readonly height: number;
 }
 
-export interface GpuSceneBackdrop {
+interface GpuSceneBackdrop {
   /** Changes whenever what this mirror's crop shows may have changed. */
   readonly sourceKey: string;
   readonly isLive: boolean;
@@ -42,7 +27,7 @@ export interface GpuSceneBackdrop {
   paint(): SceneBackdropRef | null;
 }
 
-export interface GpuSceneRequest {
+interface GpuSceneRequest {
   readonly mirrorId: string;
   readonly glass: HTMLElement;
   readonly glassBox: Box;
@@ -354,7 +339,7 @@ export function releaseGpuSceneMirror(mirrorId: string): void {
   if (host && !host.gpu.isLost()) host.gpu.release(mirrorId);
 }
 
-export interface GpuSceneStats {
+interface GpuSceneStats {
   readonly stages: number;
   readonly items: number;
   readonly atlasBytes: number;
@@ -392,7 +377,7 @@ function encodePremulBackdrop(target: {
  * What the GPU scene last painted behind `glass`: its padded crop (viewport CSS px) and the
  * backdrop as a PNG data URL, before any refraction. For the verification gates only.
  */
-export function readGpuSceneBackdrop(glass: Element): { crop: Box; url: string } | null {
+function readGpuSceneBackdrop(glass: Element): { crop: Box; url: string } | null {
   if (!host || host.gpu.isLost() || typeof document === "undefined") return null;
   for (const [mirrorId, entry] of painted) {
     if (entry.glass !== glass) continue;
@@ -405,7 +390,7 @@ export function readGpuSceneBackdrop(glass: Element): { crop: Box; url: string }
 }
 
 /** Async version of `readGpuSceneBackdrop`: works both on the main thread and when GPU scene runs in a worker. */
-export async function readGpuSceneBackdropAsync(glass: Element): Promise<{ crop: Box; url: string } | null> {
+async function readGpuSceneBackdropAsync(glass: Element): Promise<{ crop: Box; url: string } | null> {
   if (!host || host.gpu.isLost() || typeof document === "undefined") return null;
   for (const [mirrorId, entry] of painted) {
     if (entry.glass !== glass) continue;
@@ -418,7 +403,7 @@ export async function readGpuSceneBackdropAsync(glass: Element): Promise<{ crop:
 }
 
 /** Numbers the verification gates read (`window.__lgwGpuScene.stats()`). */
-export function getGpuSceneStats(): GpuSceneStats {
+function getGpuSceneStats(): GpuSceneStats {
   let items = 0;
   for (const state of stages.values()) items += state.list.items.size;
   return {

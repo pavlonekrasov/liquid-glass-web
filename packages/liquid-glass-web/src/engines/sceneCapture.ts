@@ -1,33 +1,8 @@
 /**
- * Tier 2 GPU scene capture: the DOM under a stage's `.lgw-scene`, turned into a retained
- * display list (boxes + atlas bitmaps) that the GPU repaints behind every mirror.
- *
- * What is drawn matches `scenePainter.ts` (the Canvas 2D path this replaces for stage scenes),
- * reusing its helpers for background layers, inline SVG, media and text, so Tier 2 shows the
- * same content it did, plus what the stacking model fixes:
- * - Paint order honours stacking contexts (negative / positive z-index, positioned content,
- *   top layer), see `core/paintOrder.ts`; scenePainter paints in DOM order.
- * - Opacity multiplies down the tree; outer box-shadows are drawn (analytically, on the GPU).
- * - Per-corner radii and per-side border widths (one color: the first visible side's).
- *
- * Geometry is stored "normalised": in viewport coordinates as they were when each scroller was
- * first seen. A rect read now is shifted by how far its scroller chain has moved since, so a
- * recapture after scrolling finds the same rects (and sends nothing), and every frame only uploads
- * per-scroller offsets: no DOM walk while the page scrolls.
- *
- * A capture is a full walk, run only when something may have changed (DOM mutation, resize,
- * pointer, image or font load, visibility), when a sticky element's scroller moved, or when
- * scrolling nears the edge of the captured window (the viewport plus one viewport on each side).
- * Bitmaps are content-keyed, so a recapture re-rasterises only text, gradients or images whose
- * content changed.
- *
- * A stage's first capture rasterises every bitmap at once (129-215 ms in Firefox). Called with
- * `defer`, a capture only walks: new bitmaps are queued (text measured now, drawn later) and
- * `drain` draws and uploads them in slices after the walk; the stage shows the display list once
- * the queue is empty.
- *
- * Not supported here (the mirror falls back to scenePainter for the stage): `mix-blend-mode`
- * other than normal, and pixels the page cannot read (cross-origin media without CORS).
+ * Tier 2 GPU scene capture: walks `.lgw-scene` into a retained display list (boxes + content-keyed
+ * atlas bitmaps) normalised to initial scroller origins so scrolling uploads only offsets (0 walks).
+ * Supports deferred bitmap rasterisation (`defer`/`drain`); falls back to `scenePainter` for
+ * `mix-blend-mode` or cross-origin tainted media.
  */
 
 import { parseCssBackgroundLayers, type Box } from "../core/backdrop.ts";

@@ -22,12 +22,7 @@ export interface GlassScrollEdgeProps {
   readonly style?: CSSProperties;
 }
 
-/**
- * Progressive blur at a scroll edge that fades out as content reaches the boundary.
- * Turns off under prefers-reduced-transparency and forced-colors.
- * A React caller of `createScrollEdgeController` (`./controllers`): the controller lives as long
- * as the component, and measures the scroll where this component's effect did.
- */
+/** Progressive blur at a scroll edge that fades out near the scroll boundary. */
 export function GlassScrollEdge({
   position = "bottom",
   height = 112,
@@ -43,7 +38,6 @@ export function GlassScrollEdge({
   const [, setFlushRequests] = useState(0);
   const requestFlush = useCallback(() => setFlushRequests((n) => n + 1), []);
 
-  // Every option, every render: one the caller leaves out means its default, not the last value.
   const input: ScrollEdgeControllerOptions = {
     position,
     height,
@@ -61,7 +55,6 @@ export function GlassScrollEdge({
   );
   const snapshot = edge.render(input);
 
-  // StrictMode's extra unmount cleans the effect up; the next update() runs it again.
   useEffect(() => () => edge.disconnect(), [edge]);
   useEffect(() => {
     edge.update(input);

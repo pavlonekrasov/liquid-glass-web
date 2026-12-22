@@ -10,14 +10,7 @@
   color-scheme: light;
 
   --navy-50: oklch(0.972 0.006 255.5);
-  --navy-100: oklch(0.935 0.009 247.9);
-  --navy-200: oklch(0.87 0.012 248);
-  --navy-300: oklch(0.779 0.016 251.2);
-  --navy-400: oklch(0.665 0.02 250.7);
-  --navy-500: oklch(0.555 0.022 253);
-  --navy-600: oklch(0.453 0.02 251);
   --navy-700: oklch(0.356 0.015 248.3);
-  --navy-800: oklch(0.267 0.011 254);
   --navy-900: oklch(0.195 0.007 258.4);
   --navy-950: oklch(0.134 0.005 262.3);
 
@@ -78,7 +71,6 @@
      are 12/13/14/16; heading steps grow by ~1.4x and step down below 640px. */
   --text-micro: 0.75rem; /* 12 */
   --leading-micro: calc(18 / 12);
-  --tracking-micro: 0.04em;
 
   --text-ui: 0.8125rem; /* 13 */
   --leading-ui: calc(20 / 13);
@@ -86,7 +78,6 @@
 
   --text-meta: 0.875rem; /* 14 */
   --leading-meta: calc(22 / 14);
-  --tracking-meta: 0.01em;
 
   --text-body: 1rem; /* 16 */
   --leading-body: calc(26 / 16);
@@ -124,14 +115,9 @@
   --space-10: 40px;
   --space-12: 48px;
   --space-16: 64px;
-  --space-20: 80px;
   --space-24: 96px;
-  --space-32: 128px;
 
-  --measure: 660px;
   --gutter: clamp(20px, 4.5vw, 48px);
-  --space-section: clamp(72px, 56px + 3.2vw, 104px);
-  --heading-space: var(--space-6);
 
   --radius-sm: 6px;
   --radius-md: 12px;
@@ -143,9 +129,6 @@
   --duration-hover: 150ms;
   --duration-interaction: 220ms;
   --duration-panel: 340ms;
-  --duration-page-enter: 600ms;
-  --delay-content-enter: 80ms;
-  --delay-enter-stagger: 60ms;
 }
 
 /* Dark theme */

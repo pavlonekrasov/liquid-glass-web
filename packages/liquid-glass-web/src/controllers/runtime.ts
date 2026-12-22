@@ -3,7 +3,7 @@
 export type EffectCleanup = void | (() => void);
 
 /** One `useEffect` call site: its last dependency list and the cleanup its body returned. */
-export interface EffectSlot {
+interface EffectSlot {
   deps: readonly unknown[] | undefined;
   cleanup: (() => void) | undefined;
 }
@@ -13,7 +13,7 @@ export function effectSlot(): EffectSlot {
 }
 
 /** React's `areHookInputsEqual`, inverted: a missing or different-length list always counts as changed. */
-export function depsChanged(prev: readonly unknown[] | undefined, next: readonly unknown[] | null): boolean {
+function depsChanged(prev: readonly unknown[] | undefined, next: readonly unknown[] | null): boolean {
   if (next === null || prev === undefined || prev.length !== next.length) return true;
   for (let i = 0; i < next.length; i++) {
     if (!Object.is(prev[i], next[i])) return true;
@@ -22,7 +22,7 @@ export function depsChanged(prev: readonly unknown[] | undefined, next: readonly
 }
 
 /** `[slot, deps, body]`: deps `null` runs the body on every commit, like an effect without a list. */
-export type EffectEntry = readonly [EffectSlot, readonly unknown[] | null, () => EffectCleanup];
+type EffectEntry = readonly [EffectSlot, readonly unknown[] | null, () => EffectCleanup];
 
 /** Runs one commit: cleanups of every changed effect first, then their bodies, in order. */
 export function commitEffects(entries: readonly EffectEntry[]): void {
@@ -53,7 +53,7 @@ export function teardownEffects(slots: readonly EffectSlot[]): void {
 }
 
 /** One `useMemo` call site. */
-export interface MemoSlot<T> {
+interface MemoSlot<T> {
   deps: readonly unknown[] | undefined;
   value: T | undefined;
 }

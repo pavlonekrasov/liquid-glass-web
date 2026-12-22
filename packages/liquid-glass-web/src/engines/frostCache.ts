@@ -94,7 +94,7 @@ interface FrostEntry {
   usedAt: number;
 }
 
-export interface FrostResult {
+interface FrostResult {
   readonly texture: WebGLTexture;
   readonly cacheHit: boolean;
 }

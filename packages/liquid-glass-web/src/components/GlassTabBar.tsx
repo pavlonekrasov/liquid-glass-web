@@ -25,7 +25,7 @@ import {
   useStageController,
 } from "../primitives/context.tsx";
 import type { GlassIconDescriptor } from "../core/icon.ts";
-import { iconSlotContent } from "./iconSlot.ts";
+import { iconSlotContent, scrimStyleFor } from "./iconSlot.ts";
 
 export interface GlassTabItem {
   readonly id: string;
@@ -73,13 +73,7 @@ function tabIconContent(tab: GlassTabItem, active: boolean, idScope: string) {
 
 const hasTabIcon = (tab: GlassTabItem) => tab.icon !== undefined || tab.activeIcon !== undefined;
 
-/**
- * Glass tab bar (role="tablist"). The active tab rests under a pill that lifts into a refracting
- * loupe on press or drag.
- * A React caller of `createTabBarController` (`./controllers`): the controller lives as long as the
- * component, resolves the config while rendering, and runs the bakes, legibility, paint, springs,
- * drag, loupe cutout and Tier 0 work where this component's layout effect, effects and handlers ran them.
- */
+/** Glass tab bar (`role="tablist"`): resting pill that lifts into a refracting loupe on press/drag. */
 export function GlassTabBar({
   items,
   value,
@@ -106,8 +100,7 @@ export function GlassTabBar({
   const container = useGlassContainer();
   const stageController = useStageController();
   const containerController = useContainerController();
-  // Three ids, in the order GlassTabBar and then its two glass hooks called useId before, so all
-  // keep their values: the bridge and union key (and icon ids), the bar's and the loupe's filter seeds.
+  // Preserve useId order for bridge/union keys and bar/loupe filter seeds.
   const instanceId = useId();
   const barGlassId = useId();
   const loupeGlassId = useId();
@@ -128,7 +121,6 @@ export function GlassTabBar({
 
   const { hasStageSvg } = stage;
 
-  // Every option, every render: one the caller leaves out means its default, not the last value.
   const input: TabBarControllerOptions = {
     items,
     value,
@@ -187,19 +179,12 @@ export function GlassTabBar({
   useLayoutEffect(() => {
     tabBar.layout(input);
   });
-  // StrictMode's extra unmount cleans the effects up; the next update() runs them again.
   useEffect(() => () => tabBar.disconnect(), [tabBar]);
   useEffect(() => {
     tabBar.update(input);
   });
 
-  const scrimStyle: CSSProperties =
-    config.adaptiveContrast && activeLegibility
-      ? {
-          backgroundColor: `rgb(${activeLegibility.scrimRgb[0]} ${activeLegibility.scrimRgb[1]} ${activeLegibility.scrimRgb[2]})`,
-          opacity: activeLegibility.scrimAlpha > 0.005 ? activeLegibility.scrimAlpha : 0,
-        }
-      : { opacity: 0 };
+  const scrimStyle = scrimStyleFor(config.adaptiveContrast, activeLegibility);
 
   return (
     <div
