@@ -20,8 +20,6 @@ apps/web/src/components/studies/
 apps/web/src/lib/studiesCatalog.ts
 apps/web/src/lib/theme.ts
 apps/web/public/textures/grain.jpg
-packages/liquid-glass-web/tests/docs-demo-tint-contract.test.mjs
-packages/liquid-glass-web/tests/docs-pager-contract.test.mjs
 .vercel
 
 # Internal verification notes
