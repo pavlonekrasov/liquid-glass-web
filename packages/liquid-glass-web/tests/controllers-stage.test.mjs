@@ -125,6 +125,47 @@ test("createStageController (vanilla): commits on create, resolves the tier from
   host.remove();
 });
 
+test("chrome-only stage (hasScene: false, engine: auto) skips Tier 0 HicStage on Chromium and allocates 0 WebGL2 contexts", async (t) => {
+  if (skipUnlessBuilt(t)) return;
+  chromium();
+  await withHicApis(async () => {
+    const { host, svg } = stageHost();
+    const hic = hicNodes(host);
+    const before = dom.resources();
+    const chromeOnly = controllers.createStageController(
+      host,
+      { engine: "auto", hasScene: false },
+      { svgHost: svg, hic },
+    );
+    try {
+      await dom.settle();
+      const snap = chromeOnly.getDiagnostics();
+      assert.equal(snap.tier, "svg-backdrop", "chrome-only auto stage resolves straight to Tier 1");
+      assert.equal(snap.useHic, false, "chrome-only auto stage never boots HicStage");
+      assert.equal(snap.hicBridge, null);
+      assert.equal(dom.resources().glContexts, before.glContexts, "0 WebGL2 contexts created for chrome-only stage");
+    } finally {
+      chromeOnly.destroy();
+      host.remove();
+    }
+
+    // Explicit engine="html-in-canvas" still opts in even without scene children.
+    const { host: h2, svg: s2 } = stageHost();
+    const explicit = controllers.createStageController(
+      h2,
+      { engine: "html-in-canvas", hasScene: false },
+      { svgHost: s2, hic: hicNodes(h2) },
+    );
+    try {
+      await dom.settle();
+      assert.equal(dom.resources().glContexts, before.glContexts + 1, "explicit html-in-canvas still attempts Tier 0");
+    } finally {
+      explicit.destroy();
+      h2.remove();
+    }
+  });
+});
+
 test("render() derives with the same identities as GlassStage's memos; update() of equal values is a no-op", async (t) => {
   if (skipUnlessBuilt(t)) return;
   chromium();
