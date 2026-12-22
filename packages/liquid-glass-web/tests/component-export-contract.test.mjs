@@ -13,11 +13,13 @@ import { allResolvedToDist, compileSnippetsAgainstDist, jsxParseErrors } from ".
 
 register(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), "helpers/web-src-loader.mjs")));
 
-// The docs workbench (apps/web/src/components/studies/) is private and gitignored, so these checks skip in a
+// The docs workbench (apps/web/src/components/docs/) is private and gitignored, so these checks skip in a
 // public checkout.
-const exportModule = new URL("../../../apps/web/src/components/studies/componentExport.ts", import.meta.url);
+const docsExportModule = new URL("../../../apps/web/src/components/docs/componentExport.ts", import.meta.url);
+const legacyExportModule = new URL("../../../apps/web/src/components/studies/componentExport.ts", import.meta.url);
+const exportModule = existsSync(docsExportModule) ? docsExportModule : legacyExportModule;
 const hasDocsUi = existsSync(exportModule);
-const skipExport = hasDocsUi ? false : "private docs UI (apps/web/src/components/studies) not in this checkout";
+const skipExport = hasDocsUi ? false : "private docs UI (apps/web/src/components/docs) not in this checkout";
 const { createDefaultComponentLabState, generateComponentCode } = hasDocsUi ? await import(exportModule.href) : {};
 
 const SLUGS = [

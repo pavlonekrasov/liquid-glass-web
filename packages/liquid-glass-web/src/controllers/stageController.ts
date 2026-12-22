@@ -18,11 +18,10 @@ import {
   type GlassControllerScheduling,
   type GlassNodeSource,
 } from "./contract.ts";
-import {
-  createHicStageController,
-  type HicStageController,
-  type HicStageControllerOptions,
-  type HicStageNodes,
+import type {
+  HicStageController,
+  HicStageControllerOptions,
+  HicStageNodes,
 } from "./hicStageController.ts";
 import { commitEffects, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
 
@@ -188,6 +187,7 @@ export function createStageController(
   const legibilityEffect = effectSlot();
   let hicController: HicStageController | null = null;
   let hicCreatedThisCommit = false;
+  let latestHicInput: HicStageControllerOptions | null = null;
 
   const invalidate = () => {
     if (destroyed) return;
@@ -436,19 +436,25 @@ export function createStageController(
       sceneKey,
       onFallbackNeeded: handleFallbackNeeded,
     };
+    latestHicInput = hicInput;
 
     commitEffects([
-      // HicStage, for hosts that pass `hic`: it was the stage's child, so its effects ran first.
+      // HicStage, for hosts that pass `hic`: lazy-loaded so non-Tier-0 bundles never pull Tier 0 GLSL/WebGL2.
       [
         hicMountEffect,
         [useHic],
         () => {
           if (!useHic || !hic) return;
-          const controller = createHicStageController(hic, hicInput);
-          hicController = controller;
-          hicCreatedThisCommit = true;
+          let active = true;
+          void import("./hicStageController.ts").then(({ createHicStageController }) => {
+            if (!active || destroyed) return;
+            const controller = createHicStageController(hic, latestHicInput ?? hicInput);
+            hicController = controller;
+            hicCreatedThisCommit = true;
+          });
           return () => {
-            controller.destroy();
+            active = false;
+            hicController?.destroy();
             hicController = null;
           };
         },

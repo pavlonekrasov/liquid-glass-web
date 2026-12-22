@@ -46,7 +46,26 @@ export default defineConfig([
     entry: {
       index: "src/index.ts",
     },
-    format: ["esm", "cjs"],
+    format: ["esm"],
+    splitting: true,
+    dts: true,
+    sourcemap: true,
+    clean: false,
+    external: ["react", "react-dom", "motion", "motion/react"],
+    esbuildPlugins: [workerSource],
+    banner: {
+      js: '"use client";',
+    },
+    esbuildOptions(options) {
+      options.jsx = "automatic";
+    },
+  },
+  {
+    entry: {
+      index: "src/index.ts",
+    },
+    format: ["cjs"],
+    splitting: false,
     dts: true,
     sourcemap: true,
     clean: false,
@@ -63,7 +82,20 @@ export default defineConfig([
     entry: {
       "controllers/index": "src/controllers/index.ts",
     },
-    format: ["esm", "cjs"],
+    format: ["esm"],
+    splitting: true,
+    dts: true,
+    sourcemap: true,
+    clean: false,
+    external: ["react", "react-dom", "motion", "motion/react"],
+    esbuildPlugins: [workerSource],
+  },
+  {
+    entry: {
+      "controllers/index": "src/controllers/index.ts",
+    },
+    format: ["cjs"],
+    splitting: false,
     dts: true,
     sourcemap: true,
     clean: false,

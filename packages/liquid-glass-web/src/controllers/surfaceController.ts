@@ -16,6 +16,7 @@ import {
   type LiquidGlassDiagnostics,
 } from "./glassController.ts";
 import { commitEffects, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
+import { nodeRef } from "./shared.ts";
 import type { StageController } from "./stageController.ts";
 import { NO_CONTAINER_VIEW, readStageView, type ContainerView, type StageView } from "./views.ts";
 
@@ -119,16 +120,8 @@ export function createSurfaceController(
   let pending = false;
   let microtaskQueued = false;
 
-  const elRef = {
-    get current() {
-      return readNode(target);
-    },
-  };
-  const glowRef = {
-    get current() {
-      return glow === undefined ? null : readNode(glow);
-    },
-  };
+  const elRef = nodeRef(target);
+  const glowRef = nodeRef(glow);
   // useLiquidGlass's svgHost: the stage's SVG host, or the surface's own.
   const svgHost = () =>
     stageController ? stageController.svgHost : localSvg === undefined ? null : readNode(localSvg);

@@ -26,8 +26,9 @@ import {
 import { detectChromiumSvgBackdrop } from "../engines/capabilities.ts";
 import { onProMotionMidpoint } from "../engines/proMotion.ts";
 import { createUnionWebGLRenderer, type UnionWebGLRenderer } from "../engines/unionWebgl.ts";
-import { readNode, type GlassController, type GlassNodeSource } from "./contract.ts";
+import type { GlassController, GlassNodeSource } from "./contract.ts";
 import { commitEffects, effectSlot, memo, memoSlot, teardownEffects } from "./runtime.ts";
+import { nodeRef, REDUCED_MOTION_STRENGTH, SVG_NS } from "./shared.ts";
 import type { StageController } from "./stageController.ts";
 import { readStageView, type ContainerView, type StageView } from "./views.ts";
 
@@ -98,9 +99,7 @@ export interface ContainerController extends GlassController<ContainerController
   disconnect(): void;
 }
 
-const SVG_NS = "http://www.w3.org/2000/svg";
 const SHADOW_PAD = 28;
-const REDUCED_MOTION_STRENGTH = 0.5;
 const MAX_MOTION_TILE_CACHE = 24;
 
 let unionEncodeCanvas: HTMLCanvasElement | null = null;
@@ -138,15 +137,6 @@ function sameCapsules(a: readonly UnionCapsule[], b: readonly UnionCapsule[]): b
     }
   }
   return true;
-}
-
-/** A ref-shaped view of a node source, so the moved bodies keep reading `ref.current`. */
-function nodeRef<T extends Element>(source: GlassNodeSource<T> | undefined): { readonly current: T | null } {
-  return {
-    get current() {
-      return source === undefined ? null : readNode(source);
-    },
-  };
 }
 
 interface StageLive {
@@ -275,6 +265,14 @@ export function createContainerController(
     const useHic = Boolean(stage.hicBridge);
     const frostOnly = stage.tier === "frost" || stage.config.engine === "frost";
     const enableCssUnion = !useHic && !frostOnly && safeMergeRadius > 0;
+    // Commit-1 Chromium hydration starts in SSR-safe "svg-content" before GlassStage reads
+    // capabilities; defer union side effects until the resolved tier lands so we never boot
+    // the Tier 2 worker or allocate a union WebGL2 context that Tier 0/1 tears down next tick.
+    const awaitingChromiumTier =
+      stage.tier === "svg-content" &&
+      stage.config.engine === "auto" &&
+      !stage.capabilities.chromiumSvgBackdrop &&
+      detectChromiumSvgBackdrop();
 
     const morphGroup = memo(morphGroupMemo, [safeMergeRadius, registerMorphGroup, resolvedId], () =>
       safeMergeRadius > 0 ? registerMorphGroup(resolvedId) : 0,
@@ -293,7 +291,7 @@ export function createContainerController(
       );
     });
 
-    const useGpuUnionMirror = stage.tier === "svg-content";
+    const useGpuUnionMirror = stage.tier === "svg-content" && !awaitingChromiumTier;
 
     const applyBackdropCss = memo(applyBackdropCssMemo, [unionFilterId], () => (withDispFilter: boolean) => {
       const backdropEl = unionBackdropRef.current;
@@ -802,6 +800,7 @@ export function createContainerController(
     const syncUnion = memo(
       syncUnionMemo,
       [
+        awaitingChromiumTier,
         bakeSettledDisplacement,
         enableCssUnion,
         getLiveUnionMirrorCanvas,
@@ -834,7 +833,7 @@ export function createContainerController(
           if (wasFused) notifyBackdropMirrorsDirty();
         };
 
-        if (!enableCssUnion || elementsRef.current.size < 2) {
+        if (!enableCssUnion || awaitingChromiumTier || elementsRef.current.size < 2) {
           clearUnion();
           return;
         }
@@ -983,6 +982,7 @@ export function createContainerController(
       stage,
       resolvedId,
       enableCssUnion,
+      awaitingChromiumTier,
       unionMaskId,
       unionSurfaceId,
       useGpuUnionMirror,
@@ -1017,6 +1017,7 @@ export function createContainerController(
     const {
       stage,
       enableCssUnion,
+      awaitingChromiumTier,
       unionSurfaceId,
       useGpuUnionMirror,
       paintUnionBackdropMirror,
@@ -1031,9 +1032,9 @@ export function createContainerController(
     commitEffects([
       [
         unionEffect,
-        [enableCssUnion, paintUnionBackdropMirror, syncUnion, stage.layoutVersion, useGpuUnionMirror],
+        [awaitingChromiumTier, enableCssUnion, paintUnionBackdropMirror, syncUnion, stage.layoutVersion, useGpuUnionMirror],
         () => {
-          if (!enableCssUnion) {
+          if (!enableCssUnion || awaitingChromiumTier) {
             containerRef.current?.removeAttribute("data-lgw-union");
             containerRef.current?.removeAttribute("data-lgw-union-orb-cx");
             containerRef.current?.removeAttribute("data-lgw-union-count");

@@ -2,7 +2,9 @@
 
 import {
   Children,
+  Suspense,
   isValidElement,
+  lazy,
   useCallback,
   useEffect,
   useMemo,
@@ -18,9 +20,12 @@ import {
 import type { AdaptiveLegibilityResult } from "../core/legibility.ts";
 import type { GlassMaterialProps } from "../core/presets.ts";
 import type { ResolvedGlassTier } from "../engines/capabilities.ts";
-import { HicStage } from "../engines/HicStage.tsx";
 import { GlassStageContext, type GlassStageContextValue } from "./context.tsx";
 import { GlassStageBaseConfigContext, GlassStageControllerContext } from "./stageControllerContext.ts";
+
+const LazyHicStage = lazy(() =>
+  import("../engines/HicStage.tsx").then((m) => ({ default: m.HicStage })),
+);
 
 const CHROME_SLOT_SYMBOL = Symbol.for("liquid-glass-web.GlassStage.Chrome");
 
@@ -197,6 +202,18 @@ function GlassStageRoot({
     ],
   );
 
+  const nonHicContent = (
+    <>
+      <div
+        className={sceneClassName ? `lgw-scene ${sceneClassName}` : "lgw-scene"}
+        data-lgw-scroll-container="true"
+      >
+        {sceneNodes}
+      </div>
+      {chromeNodes}
+    </>
+  );
+
   return (
     <GlassStageControllerContext.Provider value={stage}>
       <GlassStageBaseConfigContext.Provider value={baseConfig}>
@@ -210,27 +227,21 @@ function GlassStageRoot({
             <svg ref={svgHostRef} className="lgw-svg-host" aria-hidden="true" focusable="false" />
 
             {useHic ? (
-              <HicStage
-                config={effectiveConfig}
-                bridge={stage.bridge}
-                continuousScene={continuousScene}
-                sceneKey={sceneKey}
-                sceneClassName={sceneClassName}
-                chromeClassName={chromeClassName}
-                onFallbackNeeded={handleFallbackNeeded}
-                sceneChildren={sceneNodes}
-                chromeChildren={chromeNodes}
-              />
+              <Suspense fallback={nonHicContent}>
+                <LazyHicStage
+                  config={effectiveConfig}
+                  bridge={stage.bridge}
+                  continuousScene={continuousScene}
+                  sceneKey={sceneKey}
+                  sceneClassName={sceneClassName}
+                  chromeClassName={chromeClassName}
+                  onFallbackNeeded={handleFallbackNeeded}
+                  sceneChildren={sceneNodes}
+                  chromeChildren={chromeNodes}
+                />
+              </Suspense>
             ) : (
-              <>
-                <div
-                  className={sceneClassName ? `lgw-scene ${sceneClassName}` : "lgw-scene"}
-                  data-lgw-scroll-container="true"
-                >
-                  {sceneNodes}
-                </div>
-                {chromeNodes}
-              </>
+              nonHicContent
             )}
           </div>
         </GlassStageContext.Provider>

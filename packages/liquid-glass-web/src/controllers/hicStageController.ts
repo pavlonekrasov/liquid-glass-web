@@ -23,6 +23,7 @@ import {
 import { createProgram, createTexture, type WebGLProgramHandle } from "../engines/webgl.ts";
 import { readNode, type GlassController, type GlassNodeSource } from "./contract.ts";
 import { commitEffects, effectSlot, teardownEffects, type EffectCleanup } from "./runtime.ts";
+import { nodeRef } from "./shared.ts";
 
 /** Chrome 157+ HTML-in-Canvas experimental DOM extensions (runtime-guarded). */
 interface HicCanvasElement extends HTMLCanvasElement {
@@ -79,12 +80,6 @@ function surfaceKindCode(kind: HicSurfaceKind): number {
   if (kind === "switch-track") return 2;
   return 3;
 }
-
-const nodeRef = <T extends Element>(source: GlassNodeSource<T>) => ({
-  get current() {
-    return readNode(source);
-  },
-});
 
 /**
  * Tier 0: renders the stage's glass in one WebGL2 HTML-in-canvas pass (Chrome 157+). The body of
@@ -307,7 +302,17 @@ export function createHicStageController(
     let drawRaf = 0;
     let retryRaf = 0;
     let fallbackTriggered = false;
-    const probePx = new Uint8Array(4);
+
+    interface ProbeReadback {
+      readonly sync: WebGLSync;
+      readonly sceneBuf: WebGLBuffer;
+      readonly chromeBuf: WebGLBuffer | null;
+      readonly chromeBytes: number;
+    }
+    let probeInFlight: ProbeReadback | null = null;
+    let probeRaf = 0;
+    const probeScenePx = new Uint8Array(9 * 4);
+    let probeChromePx: Uint8Array | null = null;
 
     // Legibility meter: copy the scene texels under the requested points into one row, read the
     // row into a pixel-pack buffer, fence it, and collect it on a later frame once the fence has
@@ -346,93 +351,195 @@ export function createHicStageController(
       for (const req of waiting) req.done(null);
     };
 
+    const disposeProbe = () => {
+      if (probeRaf) {
+        cancelAnimationFrame(probeRaf);
+        probeRaf = 0;
+      }
+      if (!probeInFlight) return;
+      gl.deleteSync(probeInFlight.sync);
+      gl.deleteBuffer(probeInFlight.sceneBuf);
+      if (probeInFlight.chromeBuf) gl.deleteBuffer(probeInFlight.chromeBuf);
+      probeInFlight = null;
+    };
+
     const triggerFallback = () => {
       if (fallbackTriggered) return;
       fallbackTriggered = true;
+      disposeProbe();
       abandonMeter();
       onFallbackRef.current();
     };
 
-    /** One-time GPU readback guard: detects silent black/empty texElementSubImage2D uploads. */
-    const verifySceneTexturePopulated = (): boolean => {
-      if (sceneTexW < 4 || sceneTexH < 4) return false;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, probeFbo);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sceneTex, 0);
-      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-      if (status !== gl.FRAMEBUFFER_COMPLETE) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        return false;
+    const failProbeAttempt = () => {
+      blankUploadRetries += 1;
+      if (blankUploadRetries >= 3) {
+        triggerFallback();
+        return;
       }
-      let maxAlpha = 0;
-      let maxRgb = 0;
-      const fracs = [0.15, 0.5, 0.85];
-      for (const fy of fracs) {
-        const y = Math.min(sceneTexH - 1, Math.max(0, Math.floor(sceneTexH * fy)));
-        for (const fx of fracs) {
-          const x = Math.min(sceneTexW - 1, Math.max(0, Math.floor(sceneTexW * fx)));
-          gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, probePx);
-          if (probePx[3] > maxAlpha) maxAlpha = probePx[3];
-          const rgb = Math.max(probePx[0], probePx[1], probePx[2]);
-          if (rgb > maxRgb) maxRgb = rgb;
-          if (maxAlpha > 0 && maxRgb > 0) break;
-        }
-        if (maxAlpha > 0 && maxRgb > 0) break;
-      }
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      return maxAlpha > 0 && maxRgb > 0;
+      cancelAnimationFrame(retryRaf);
+      retryRaf = requestAnimationFrame(() => requestPaint());
     };
 
-    const verifyChromeTexturePopulated = (): boolean => {
-      if (chromeTexW < 4 || chromeTexH < 4) return false;
-      const hasVisibleChrome =
-        chromeEl.innerText.trim().length > 0 || Boolean(chromeEl.querySelector("svg"));
-      if (!hasVisibleChrome) return true;
-      const surfaces = bridge.getSurfaces();
-      const canvasRect = rawCanvas.getBoundingClientRect();
-      const targets =
-        surfaces.length > 0
-          ? surfaces.map((s) => ({
-              cx:
-                canvasRect.width > 0
-                  ? Math.min(0.95, Math.max(0.05, (s.cx - canvasRect.left) / canvasRect.width))
-                  : 0.5,
-              cy:
-                canvasRect.height > 0
-                  ? Math.min(0.95, Math.max(0.05, 1 - (s.cy - canvasRect.top) / canvasRect.height))
-                  : 0.5,
-            }))
-          : [{ cx: 0.5, cy: 0.5 }];
+    /** One-time async PBO + fenceSync guard: detects blank texElementSubImage2D uploads without stalling the main thread. */
+    const startTextureProbe = (): boolean => {
+      if (probeInFlight) return true;
+      if (sceneTexW < 4 || sceneTexH < 4 || chromeTexW < 4 || chromeTexH < 4) return false;
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, probeFbo);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, chromeTex, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sceneTex, 0);
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         return false;
       }
-      const patchW = Math.min(chromeTexW, 64);
-      const patchH = Math.min(chromeTexH, 32);
-      const patch = new Uint8Array(patchW * patchH * 4);
-      let found = false;
-      for (const t of targets) {
-        const px0 = Math.min(
-          chromeTexW - patchW,
-          Math.max(0, Math.floor(chromeTexW * t.cx - patchW / 2)),
-        );
-        const py0 = Math.min(
-          chromeTexH - patchH,
-          Math.max(0, Math.floor(chromeTexH * t.cy - patchH / 2)),
-        );
-        gl.readPixels(px0, py0, patchW, patchH, gl.RGBA, gl.UNSIGNED_BYTE, patch);
-        for (let i = 3; i < patch.length; i += 4) {
-          if (patch[i] > 4) {
-            found = true;
+
+      const sceneBuf = gl.createBuffer();
+      if (!sceneBuf) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return false;
+      }
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, sceneBuf);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, 9 * 4, gl.STREAM_READ);
+      const fracs = [0.15, 0.5, 0.85];
+      let sampleIdx = 0;
+      for (const fy of fracs) {
+        const y = Math.min(sceneTexH - 1, Math.max(0, Math.floor(sceneTexH * fy)));
+        for (const fx of fracs) {
+          const x = Math.min(sceneTexW - 1, Math.max(0, Math.floor(sceneTexW * fx)));
+          gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sampleIdx * 4);
+          sampleIdx += 1;
+        }
+      }
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+
+      let chromeBuf: WebGLBuffer | null = null;
+      let chromeBytes = 0;
+      const hasVisibleChrome =
+        (chromeEl.innerText ?? "").trim().length > 0 || Boolean(chromeEl.querySelector("svg"));
+      if (hasVisibleChrome) {
+        const surfaces = bridge.getSurfaces();
+        const canvasRect = rawCanvas.getBoundingClientRect();
+        const targets =
+          surfaces.length > 0
+            ? surfaces.map((s) => ({
+                cx:
+                  canvasRect.width > 0
+                    ? Math.min(0.95, Math.max(0.05, (s.cx - canvasRect.left) / canvasRect.width))
+                    : 0.5,
+                cy:
+                  canvasRect.height > 0
+                    ? Math.min(0.95, Math.max(0.05, 1 - (s.cy - canvasRect.top) / canvasRect.height))
+                    : 0.5,
+              }))
+            : [{ cx: 0.5, cy: 0.5 }];
+
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, chromeTex, 0);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.deleteBuffer(sceneBuf);
+          return false;
+        }
+        const patchW = Math.min(chromeTexW, 64);
+        const patchH = Math.min(chromeTexH, 32);
+        const patchBytes = patchW * patchH * 4;
+        chromeBytes = targets.length * patchBytes;
+        chromeBuf = gl.createBuffer();
+        if (!chromeBuf) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.deleteBuffer(sceneBuf);
+          return false;
+        }
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, chromeBuf);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, chromeBytes, gl.STREAM_READ);
+        for (let i = 0; i < targets.length; i++) {
+          const t = targets[i];
+          const px0 = Math.min(
+            chromeTexW - patchW,
+            Math.max(0, Math.floor(chromeTexW * t.cx - patchW / 2)),
+          );
+          const py0 = Math.min(
+            chromeTexH - patchH,
+            Math.max(0, Math.floor(chromeTexH * t.cy - patchH / 2)),
+          );
+          gl.readPixels(px0, py0, patchW, patchH, gl.RGBA, gl.UNSIGNED_BYTE, i * patchBytes);
+        }
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      if (!sync) {
+        gl.deleteBuffer(sceneBuf);
+        if (chromeBuf) gl.deleteBuffer(chromeBuf);
+        return false;
+      }
+
+      probeInFlight = { sync, sceneBuf, chromeBuf, chromeBytes };
+      probeRaf = requestAnimationFrame(pollTextureProbe);
+      return true;
+    };
+
+    const pollTextureProbe = () => {
+      probeRaf = 0;
+      if (gl.isContextLost() || fallbackTriggered || !probeInFlight) {
+        disposeProbe();
+        return;
+      }
+      const p = probeInFlight;
+      if (gl.getSyncParameter(p.sync, gl.SYNC_STATUS) !== gl.SIGNALED) {
+        probeRaf = requestAnimationFrame(pollTextureProbe);
+        return;
+      }
+      probeInFlight = null;
+      gl.deleteSync(p.sync);
+
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, p.sceneBuf);
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, probeScenePx);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.deleteBuffer(p.sceneBuf);
+
+      let maxAlpha = 0;
+      let maxRgb = 0;
+      for (let i = 0; i < probeScenePx.length; i += 4) {
+        if (probeScenePx[i + 3] > maxAlpha) maxAlpha = probeScenePx[i + 3];
+        const rgb = Math.max(probeScenePx[i], probeScenePx[i + 1], probeScenePx[i + 2]);
+        if (rgb > maxRgb) maxRgb = rgb;
+      }
+      const scenePopulated = maxAlpha > 0 && maxRgb > 0;
+
+      let chromePopulated = true;
+      if (p.chromeBuf) {
+        if (!probeChromePx || probeChromePx.byteLength < p.chromeBytes) {
+          probeChromePx = new Uint8Array(p.chromeBytes);
+        }
+        const view = probeChromePx.subarray(0, p.chromeBytes);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, p.chromeBuf);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, view);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        gl.deleteBuffer(p.chromeBuf);
+        chromePopulated = false;
+        for (let i = 3; i < p.chromeBytes; i += 4) {
+          if (view[i] > 4) {
+            chromePopulated = true;
             break;
           }
         }
-        if (found) break;
       }
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      return found;
+
+      if (!scenePopulated || !chromePopulated) {
+        failProbeAttempt();
+        return;
+      }
+
+      verifiedLiveTexture = true;
+      uploadedOnce = true;
+      probeChromePx = null;
+      if (drawRaf) {
+        cancelAnimationFrame(drawRaf);
+        drawRaf = 0;
+      }
+      drawWebGL();
     };
 
     const profileIndex = (p: ResolvedGlassConfig["profile"]) =>
@@ -847,17 +954,6 @@ export function createHicStageController(
       let sceneUploaded = !sceneDirty;
       let chromeUploaded = !chromeDirty;
 
-      // gl.getError() waits for the GPU to finish, which stalls frames for tens of
-      // milliseconds. Only check it until the first upload is verified; after that a
-      // failed upload still throws, and the next paint uploads again.
-      const checkGlErrors = !verifiedLiveTexture;
-      const uploadSucceeded = () => !checkGlErrors || gl.getError() === gl.NO_ERROR;
-      if (checkGlErrors) {
-        while (gl.getError() !== gl.NO_ERROR) {
-          // drain
-        }
-      }
-
       // getElementImageDefaultSize may only be called inside canvas.onpaint.
       if (sceneDirty) {
         try {
@@ -873,12 +969,8 @@ export function createHicStageController(
             gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
             gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
             gl.texElementSubImage2D(gl.TEXTURE_2D, 0, 0, 0, sceneEl);
-            if (uploadSucceeded()) {
-              sceneUploaded = true;
-              sceneUploadEpoch += 1;
-            } else {
-              uploadThrew = true;
-            }
+            sceneUploaded = true;
+            sceneUploadEpoch += 1;
           }
         } catch {
           uploadThrew = true;
@@ -899,11 +991,7 @@ export function createHicStageController(
             gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
             gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
             gl.texElementSubImage2D(gl.TEXTURE_2D, 0, 0, 0, chromeEl);
-            if (uploadSucceeded()) {
-              chromeUploaded = true;
-            } else {
-              uploadThrew = true;
-            }
+            chromeUploaded = true;
           }
         } catch {
           uploadThrew = true;
@@ -911,24 +999,15 @@ export function createHicStageController(
       }
 
       if (!verifiedLiveTexture) {
-        const texturesPopulated =
-          !uploadThrew &&
-          sceneUploaded &&
-          chromeUploaded &&
-          verifySceneTexturePopulated() &&
-          verifyChromeTexturePopulated();
-
-        if (!texturesPopulated) {
-          blankUploadRetries += 1;
-          if (blankUploadRetries >= 3) {
-            triggerFallback();
-            return;
-          }
-          cancelAnimationFrame(retryRaf);
-          retryRaf = requestAnimationFrame(() => requestPaint());
+        if (uploadThrew || !sceneUploaded || !chromeUploaded) {
+          disposeProbe();
+          failProbeAttempt();
           return;
         }
-        verifiedLiveTexture = true;
+        if (!startTextureProbe()) {
+          failProbeAttempt();
+        }
+        return;
       }
 
       uploadedOnce = true;
@@ -953,6 +1032,7 @@ export function createHicStageController(
       cancelAnimationFrame(drawRaf);
       cancelAnimationFrame(retryRaf);
       cancelAnimationFrame(meterRaf);
+      disposeProbe();
       abandonMeter();
       for (const buf of meterFree) gl.deleteBuffer(buf);
       gl.deleteFramebuffer(meterFbo);

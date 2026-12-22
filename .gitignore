@@ -24,6 +24,7 @@ apps/web/src/components/studies/
 apps/web/src/lib/studiesCatalog.ts
 apps/web/src/lib/theme.ts
 apps/web/public/textures/grain.jpg
+apps/web/src/components/docs/
 .vercel
 
 # Internal verification notes

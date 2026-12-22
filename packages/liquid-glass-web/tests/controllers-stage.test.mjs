@@ -527,6 +527,7 @@ test("createHicStageController verifies uploaded textures asynchronously via PBO
     onFallbackNeeded: () => fallbacks++,
   });
   try {
+    stats.draws = 0;
     nodes.canvas.onpaint({ changedElements: [] });
 
     assert.equal(stats.syncReadPixels, 0, "texture verification must never perform synchronous gl.readPixels()");

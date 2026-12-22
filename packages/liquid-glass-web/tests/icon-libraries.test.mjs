@@ -60,7 +60,10 @@ test("the site has no DialKit icon controls and no icon pack modules", () => {
   }
   const lab = read(path.join(webSrc, "components/MaterialLab.tsx"));
   assert.doesNotMatch(lab, /\bIcons: \{|iconsFolder|type: "image"/, "the lab's DialKit panel has no Icons folder");
-  const workbench = path.join(webSrc, "components/studies/ComponentWorkbench.tsx");
+  const docsWorkbench = path.join(webSrc, "components/docs/ComponentWorkbench.tsx");
+  const workbench = existsSync(docsWorkbench)
+    ? docsWorkbench
+    : path.join(webSrc, "components/studies/ComponentWorkbench.tsx");
   if (existsSync(workbench)) {
     assert.doesNotMatch(read(workbench), /\bIcons: \{|iconsFolder|type: "image"/, "the docs workbench has no Icons folder");
   }
