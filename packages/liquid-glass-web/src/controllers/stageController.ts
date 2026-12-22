@@ -511,7 +511,7 @@ export function createStageController(
           return acquireProMotion120Hz();
         },
       ],
-      // Keep in-flow Tier 0 surfaces aligned while the page scrolls
+      // Keep in-flow Tier 0 surfaces aligned while the page scrolls (skip when scrolled off-screen).
       [
         scrollEffect,
         [fullscreen, useHic],
@@ -522,6 +522,11 @@ export function createStageController(
             if (raf) return;
             raf = requestAnimationFrame(() => {
               raf = 0;
+              const hostEl = readNode(host);
+              if (hostEl) {
+                const r = hostEl.getBoundingClientRect();
+                if (r.height > 0 && (r.bottom <= 0 || r.top >= window.innerHeight)) return;
+              }
               setScrollLayoutTick((t) => t + 1);
             });
           };

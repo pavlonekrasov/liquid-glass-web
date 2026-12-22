@@ -270,19 +270,45 @@ test("scroll ticks layoutVersion only for an in-flow Tier 0 stage", async (t) =>
   await withHicApis(async () => {
     const { host, svg } = stageHost();
     const before = dom.resources();
+    const scrollListeners = [];
+    const origAdd = dom.window.addEventListener;
+    dom.window.addEventListener = (type, fn, opts) => {
+      if (type === "scroll") scrollListeners.push(fn);
+      return origAdd(type, fn, opts);
+    };
     const opts = { engine: "html-in-canvas", fullscreen: false, layoutVersion: 2 };
     const stage = controllers.createStageController(host, opts, { svgHost: svg });
-    await dom.settle();
-    assert.equal(stage.getDiagnostics().tier, "html-in-canvas");
-    assert.equal(stage.getDiagnostics().useHic, true);
-    assert.equal(stage.getDiagnostics().hicBridge, stage.bridge);
-    assert.equal(stage.getDiagnostics().layoutVersion, 2);
-    assert.equal(dom.resources().windowListeners["scroll|false"], 1, "in-flow Tier 0 listens to scroll");
-    stage.update({ fullscreen: true });
-    assert.equal(dom.resources().windowListeners["scroll|false"], undefined, "fullscreen: no scroll listener");
-    stage.destroy();
+    try {
+      await dom.settle();
+      assert.equal(stage.getDiagnostics().tier, "html-in-canvas");
+      assert.equal(stage.getDiagnostics().useHic, true);
+      assert.equal(stage.getDiagnostics().hicBridge, stage.bridge);
+      assert.equal(stage.getDiagnostics().layoutVersion, 2);
+      assert.equal(dom.resources().windowListeners["scroll|false"], 1, "in-flow Tier 0 listens to scroll");
+      assert.equal(scrollListeners.length, 1);
+
+      // Off-screen in-flow Tier 0 stage skips layout ticks while scrolled past.
+      host.box = { x: 0, y: -500, width: 600, height: 300, radius: 0 };
+      scrollListeners[0]();
+      dom.frames(1);
+      await dom.settle();
+      assert.equal(stage.getDiagnostics().layoutVersion, 2, "off-screen stage skips scroll layout tick");
+
+      // Back in viewport: resumes ticking layoutVersion on scroll.
+      host.box = { x: 0, y: 40, width: 600, height: 300, radius: 0 };
+      scrollListeners[0]();
+      dom.frames(1);
+      await dom.settle();
+      assert.equal(stage.getDiagnostics().layoutVersion, 3, "visible stage ticks layoutVersion on scroll");
+
+      stage.update({ fullscreen: true });
+      assert.equal(dom.resources().windowListeners["scroll|false"], undefined, "fullscreen: no scroll listener");
+    } finally {
+      dom.window.addEventListener = origAdd;
+      stage.destroy();
+      host.remove();
+    }
     assert.deepEqual(dom.resources(), before);
-    host.remove();
   });
 });
 
