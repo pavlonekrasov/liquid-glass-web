@@ -5,7 +5,7 @@
 
 export const LEGIBILITY_SAMPLE_GAP_MS = 120;
 
-export interface LegibilityScheduleHost {
+interface LegibilityScheduleHost {
   now: () => number;
   frame: (cb: () => void) => number;
   cancelFrame: (id: number) => void;

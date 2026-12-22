@@ -122,7 +122,7 @@ export function snapTileToDevice(
 }
 
 /** A CSS px rect whose edges sit on whole device pixels, with its device px position and size. */
-export interface DeviceRect extends Rect {
+interface DeviceRect extends Rect {
   readonly deviceX: number;
   readonly deviceY: number;
   readonly deviceWidth: number;

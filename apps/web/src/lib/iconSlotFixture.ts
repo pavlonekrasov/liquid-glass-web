@@ -15,9 +15,9 @@ const gradientIcon = (from: string, to: string): GlassIconDescriptor => ({
 });
 
 /** Inactive tabs: red to blue. */
-export const FIXTURE_IDLE_ICON = gradientIcon("#ff0000", "#0000ff");
+const FIXTURE_IDLE_ICON = gradientIcon("#ff0000", "#0000ff");
 /** The active tab: green to magenta, so a glyph swap shows in pixels as well as markup. */
-export const FIXTURE_ACTIVE_ICON = gradientIcon("#00ff00", "#ff00ff");
+const FIXTURE_ACTIVE_ICON = gradientIcon("#00ff00", "#ff00ff");
 
 export const FIXTURE_TABS: readonly GlassTabItem[] = ["Home", "Search", "Saved", "Library"].map((label) => ({
   id: label.toLowerCase(),

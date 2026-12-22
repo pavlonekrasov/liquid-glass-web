@@ -1,4 +1,4 @@
-export const GITHUB_REPO = "pavlonekrasov/liquid-glass-web";
+const GITHUB_REPO = "pavlonekrasov/liquid-glass-web";
 export const GITHUB_URL = `https://github.com/${GITHUB_REPO}`;
 export const NPM_URL = "https://www.npmjs.com/package/@pavlonekrasov/liquid-glass-web";
 export const SITE_URL = "https://liquidglass.pavlonekrasov.com";

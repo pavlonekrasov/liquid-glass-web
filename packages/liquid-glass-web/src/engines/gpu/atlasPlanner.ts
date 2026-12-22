@@ -1,6 +1,6 @@
 /** Pure-JS shelf packer for Tier 2 GPU scene bitmaps (1024->2048 pages, 32 MiB mobile Safari cap). */
 
-export const ATLAS_PAGE_SIZES = [1024, 2048] as const;
+const ATLAS_PAGE_SIZES = [1024, 2048] as const;
 export const ATLAS_BUDGET_BYTES = 32 * 1024 * 1024;
 /** Empty space between bitmaps, so linear filtering at an edge never reads a neighbour. */
 export const ATLAS_GAP = 1;
@@ -26,7 +26,7 @@ export interface Shelf {
   x: number;
 }
 
-export interface ShelfPage {
+interface ShelfPage {
   readonly width: number;
   readonly height: number;
   readonly shelves: Shelf[];

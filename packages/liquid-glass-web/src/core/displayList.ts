@@ -20,7 +20,7 @@ export interface Rect {
 }
 
 /** [x0, y0, x1, y1] */
-export type Bounds = readonly [number, number, number, number];
+type Bounds = readonly [number, number, number, number];
 
 /** A scroll container whose content moves under glass without a recapture. Id 0 is the viewport. */
 export interface Scroller {
@@ -81,7 +81,7 @@ export interface BitmapItem extends ItemBase {
 
 export type SceneItem = BoxItem | BitmapItem;
 
-export interface DisplayListPatch {
+interface DisplayListPatch {
   readonly reset: boolean;
   readonly scrollers: readonly Scroller[];
   readonly clips: readonly Clip[];
@@ -89,7 +89,7 @@ export interface DisplayListPatch {
   readonly remove: readonly number[];
 }
 
-export interface AtlasPlacement {
+interface AtlasPlacement {
   readonly page: number;
   readonly x: number;
   readonly y: number;

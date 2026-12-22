@@ -71,7 +71,6 @@
      are 12/13/14/16; heading steps grow by ~1.4x and step down below 640px. */
   --text-micro: 0.75rem; /* 12 */
   --leading-micro: calc(18 / 12);
-  --tracking-micro: 0.04em;
 
   --text-ui: 0.8125rem; /* 13 */
   --leading-ui: calc(20 / 13);
@@ -79,7 +78,6 @@
 
   --text-meta: 0.875rem; /* 14 */
   --leading-meta: calc(22 / 14);
-  --tracking-meta: 0.01em;
 
   --text-body: 1rem; /* 16 */
   --leading-body: calc(26 / 16);
@@ -119,7 +117,6 @@
   --space-16: 64px;
   --space-24: 96px;
 
-  --measure: 660px;
   --gutter: clamp(20px, 4.5vw, 48px);
 
   --radius-sm: 6px;
@@ -132,9 +129,6 @@
   --duration-hover: 150ms;
   --duration-interaction: 220ms;
   --duration-panel: 340ms;
-  --duration-page-enter: 600ms;
-  --delay-content-enter: 80ms;
-  --delay-enter-stagger: 60ms;
 }
 
 /* Dark theme */

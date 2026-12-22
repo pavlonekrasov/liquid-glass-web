@@ -3,17 +3,17 @@
  * so inserting a card doesn't renumber/re-upload every sibling after it.
  */
 
-export interface OrderDraft {
+interface OrderDraft {
   /** Paint order; NaN until assigned. */
   order: number;
 }
 
-export interface OrderText<D extends OrderDraft = OrderDraft> {
+interface OrderText<D extends OrderDraft = OrderDraft> {
   readonly kind: "text";
   readonly drafts: readonly D[];
 }
 
-export type OrderState = "drawn" | "hidden" | "culled";
+type OrderState = "drawn" | "hidden" | "culled";
 
 export interface OrderElement<D extends OrderDraft = OrderDraft> {
   readonly kind: "element";

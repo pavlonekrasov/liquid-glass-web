@@ -151,7 +151,7 @@ export function buildQuickStartSnippet(
   return { code: lines.join("\n"), highlightLines };
 }
 
-export interface ComponentEntry {
+interface ComponentEntry {
   readonly name: string;
   readonly layer: "Primitive" | "Control";
   readonly role: string;
@@ -307,7 +307,7 @@ export const MATERIAL_PROPS: readonly PropRow[] = [
   },
 ];
 
-export type TierCell = "used" | "fallback" | "no" | "asked";
+type TierCell = "used" | "fallback" | "no" | "asked";
 
 export const ENGINE_BROWSERS: readonly {
   readonly name: string;
@@ -363,7 +363,7 @@ export const ENGINE_TIERS: readonly {
   },
 ];
 
-export const VARIANT_GUIDE = [
+const VARIANT_GUIDE = [
   {
     id: "regular" as const,
     name: "Regular",
@@ -384,7 +384,7 @@ export const VARIANT_GUIDE = [
   },
 ];
 
-export const ACCESSIBILITY_PILLARS = [
+const ACCESSIBILITY_PILLARS = [
   {
     title: "Keyboard & semantics",
     body: "Controls are real HTML buttons, tabs, switches, and range inputs with roving focus and arrow-key navigation. Every target is at least 44 × 44 px.",

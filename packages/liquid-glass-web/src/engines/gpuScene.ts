@@ -19,7 +19,7 @@ export interface GpuBackdropTexture {
   readonly height: number;
 }
 
-export interface GpuSceneBackdrop {
+interface GpuSceneBackdrop {
   /** Changes whenever what this mirror's crop shows may have changed. */
   readonly sourceKey: string;
   readonly isLive: boolean;
@@ -27,7 +27,7 @@ export interface GpuSceneBackdrop {
   paint(): SceneBackdropRef | null;
 }
 
-export interface GpuSceneRequest {
+interface GpuSceneRequest {
   readonly mirrorId: string;
   readonly glass: HTMLElement;
   readonly glassBox: Box;
@@ -339,7 +339,7 @@ export function releaseGpuSceneMirror(mirrorId: string): void {
   if (host && !host.gpu.isLost()) host.gpu.release(mirrorId);
 }
 
-export interface GpuSceneStats {
+interface GpuSceneStats {
   readonly stages: number;
   readonly items: number;
   readonly atlasBytes: number;
@@ -377,7 +377,7 @@ function encodePremulBackdrop(target: {
  * What the GPU scene last painted behind `glass`: its padded crop (viewport CSS px) and the
  * backdrop as a PNG data URL, before any refraction. For the verification gates only.
  */
-export function readGpuSceneBackdrop(glass: Element): { crop: Box; url: string } | null {
+function readGpuSceneBackdrop(glass: Element): { crop: Box; url: string } | null {
   if (!host || host.gpu.isLost() || typeof document === "undefined") return null;
   for (const [mirrorId, entry] of painted) {
     if (entry.glass !== glass) continue;
@@ -390,7 +390,7 @@ export function readGpuSceneBackdrop(glass: Element): { crop: Box; url: string }
 }
 
 /** Async version of `readGpuSceneBackdrop`: works both on the main thread and when GPU scene runs in a worker. */
-export async function readGpuSceneBackdropAsync(glass: Element): Promise<{ crop: Box; url: string } | null> {
+async function readGpuSceneBackdropAsync(glass: Element): Promise<{ crop: Box; url: string } | null> {
   if (!host || host.gpu.isLost() || typeof document === "undefined") return null;
   for (const [mirrorId, entry] of painted) {
     if (entry.glass !== glass) continue;
@@ -403,7 +403,7 @@ export async function readGpuSceneBackdropAsync(glass: Element): Promise<{ crop:
 }
 
 /** Numbers the verification gates read (`window.__lgwGpuScene.stats()`). */
-export function getGpuSceneStats(): GpuSceneStats {
+function getGpuSceneStats(): GpuSceneStats {
   let items = 0;
   for (const state of stages.values()) items += state.list.items.size;
   return {

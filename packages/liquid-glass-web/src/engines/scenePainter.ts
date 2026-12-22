@@ -31,7 +31,7 @@ import { snapTileToDevice } from "../core/sceneCaptureMath.ts";
 
 export type MirrorSource = HTMLImageElement | HTMLVideoElement | HTMLCanvasElement;
 
-export interface ScenePaintResult {
+interface ScenePaintResult {
   readonly painted: boolean;
   readonly sourceKind: "img" | "video" | "canvas" | "scene" | null;
   readonly isLive: boolean;
@@ -522,7 +522,7 @@ export function paintTextNodes(
 }
 
 /** Where `paintTextNodes` puts each piece of text, read from layout now (crop-relative CSS px). */
-export interface TextRuns {
+interface TextRuns {
   readonly fill: string;
   readonly font: string;
   readonly letterSpacing: string;
